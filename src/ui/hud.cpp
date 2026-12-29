@@ -10,6 +10,14 @@ namespace sandshot::ui {
 
 namespace {
 
+ImFont* getTitleFont() {
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.Fonts && io.Fonts->Fonts.Size > 1) {
+        return io.Fonts->Fonts[1];
+    }
+    return ImGui::GetFont();
+}
+
 void drawFireballIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     const float r = size * 0.24f;
     const float a = ready ? 1.0f : 0.45f;
@@ -17,7 +25,6 @@ void drawFireballIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     const ImU32 midCol   = ImGui::GetColorU32(ImVec4(1.00f, 0.62f, 0.10f, a));
     const ImU32 coreCol  = ImGui::GetColorU32(ImVec4(1.00f, 0.96f, 0.72f, a));
 
-    // Sweeping flame tail going left -> right (matching Q icon)
     ImVec2 tailPts[4] = {
         {center.x - size * 0.36f, center.y - size * 0.02f},
         {center.x + size * 0.06f, center.y - size * 0.20f},
@@ -55,28 +62,42 @@ void drawFlashIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     const ImU32 burstCol = ImGui::GetColorU32(ImVec4(0.95f, 0.92f, 0.14f, a));
     const ImU32 hotCol   = ImGui::GetColorU32(ImVec4(1.00f, 1.00f, 0.78f, a));
 
-    // Stylized golden starburst / teleport bolt (matching E Flash icon)
     constexpr int kSpikes = 10;
     ImVec2 pts[kSpikes * 2];
     for (int i = 0; i < kSpikes * 2; ++i) {
         const float ang = static_cast<float>(i) * (3.14159265f / static_cast<float>(kSpikes)) - 0.4f;
         const float rad = (i % 2 == 0) ? size * 0.36f : size * 0.15f;
-        const float sx = (i % 2 == 0 && (i == 0 || i == 10)) ? 1.15f : 0.95f;
-        pts[i] = {center.x + std::cos(ang) * rad * sx, center.y + std::sin(ang) * rad};
+        pts[i] = {center.x + std::cos(ang) * rad, center.y + std::sin(ang) * rad};
     }
     for (int i = 0; i < kSpikes * 2; ++i) {
-        const ImVec2 p0 = pts[i];
-        const ImVec2 p1 = pts[(i + 1) % (kSpikes * 2)];
-        dl->AddTriangleFilled(center, p0, p1, burstCol);
+        dl->AddTriangleFilled(center, pts[i], pts[(i + 1) % (kSpikes * 2)], burstCol);
     }
     dl->AddCircleFilled(center, size * 0.14f, hotCol);
+}
+
+void drawChaosIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
+    const float a = ready ? 1.0f : 0.42f;
+    const ImU32 ringCol  = ImGui::GetColorU32(ImVec4(0.98f, 0.18f, 0.12f, a));
+    const ImU32 flameCol = ImGui::GetColorU32(ImVec4(1.00f, 0.56f, 0.10f, a));
+    const ImU32 coreCol  = ImGui::GetColorU32(ImVec4(1.00f, 0.95f, 0.68f, a));
+
+    dl->AddCircle(center, size * 0.34f, ringCol, 24, 2.6f);
+    for (int i = 0; i < 8; ++i) {
+        const float ang = static_cast<float>(i) * (3.14159265f * 0.25f) + 0.2f;
+        const ImVec2 p0{center.x + std::cos(ang) * size * 0.10f, center.y + std::sin(ang) * size * 0.10f};
+        const ImVec2 p1{center.x + std::cos(ang) * size * 0.39f, center.y + std::sin(ang) * size * 0.39f};
+        dl->AddLine(p0, p1, flameCol, 3.0f);
+    }
+    dl->AddCircleFilled(center, size * 0.20f, ringCol);
+    dl->AddCircleFilled(center, size * 0.13f, flameCol);
+    dl->AddCircleFilled(center, size * 0.07f, coreCol);
 }
 
 void drawSkillSlot(
     ImDrawList* dl,
     ImVec2 topLeft,
     float boxSize,
-    const char* keyLabel,
+    const std::string& keyLabel,
     float cooldownLeft,
     float cooldownMax,
     int iconKind
@@ -85,38 +106,75 @@ void drawSkillSlot(
     const ImVec2 center{topLeft.x + boxSize * 0.5f, topLeft.y + boxSize * 0.5f};
     const bool ready = cooldownLeft <= 0.001f;
 
-    // Subtle dark drop shadow + deep LoL-style navy frame
     dl->AddRectFilled({topLeft.x + 2, topLeft.y + 3}, {botRight.x + 2, botRight.y + 3},
-                      IM_COL32(0, 0, 0, 150), 3.0f);
-    dl->AddRectFilled(topLeft, botRight, IM_COL32(10, 26, 44, 235), 2.0f);
+                      IM_COL32(0, 0, 0, 160), 4.0f);
+    const ImU32 bgCol = (iconKind == 3) ? IM_COL32(42, 14, 18, 242) : IM_COL32(12, 28, 48, 240);
+    dl->AddRectFilled(topLeft, botRight, bgCol, 4.0f);
 
     if (iconKind == 0) drawFireballIcon(dl, center, boxSize, ready);
     else if (iconKind == 1) drawVolleyIcon(dl, center, boxSize, ready);
-    else drawFlashIcon(dl, center, boxSize, ready);
+    else if (iconKind == 2) drawFlashIcon(dl, center, boxSize, ready);
+    else drawChaosIcon(dl, center, boxSize, ready);
 
-    // Cooldown sweep overlay
     if (!ready && cooldownMax > 0.001f) {
         const float frac = std::clamp(cooldownLeft / cooldownMax, 0.0f, 1.0f);
         const float sweepH = boxSize * frac;
-        dl->AddRectFilled(topLeft, {botRight.x, topLeft.y + sweepH}, IM_COL32(6, 10, 18, 178), 2.0f);
+        dl->AddRectFilled(topLeft, {botRight.x, topLeft.y + sweepH}, IM_COL32(6, 10, 18, 190), 4.0f);
 
         char cdBuf[16];
-        std::snprintf(cdBuf, sizeof(cdBuf), "%.1f", cooldownLeft);
+        if (cooldownLeft >= 9.95f) std::snprintf(cdBuf, sizeof(cdBuf), "%.0f", std::ceil(cooldownLeft));
+        else std::snprintf(cdBuf, sizeof(cdBuf), "%.1f", cooldownLeft);
         const ImVec2 txtSz = ImGui::CalcTextSize(cdBuf);
         const ImVec2 txtPos{center.x - txtSz.x * 0.5f, center.y - txtSz.y * 0.5f};
-        dl->AddText({txtPos.x + 1, txtPos.y + 1}, IM_COL32(0, 0, 0, 230), cdBuf);
-        dl->AddText(txtPos, IM_COL32(255, 240, 195, 255), cdBuf);
+        dl->AddText({txtPos.x + 1, txtPos.y + 1}, IM_COL32(0, 0, 0, 235), cdBuf);
+        dl->AddText(txtPos, IM_COL32(255, 244, 200, 255), cdBuf);
     }
 
-    // Crisp golden border (bright when ready, muted steel when cooling down)
-    const ImU32 borderCol = ready ? IM_COL32(236, 212, 76, 255) : IM_COL32(95, 108, 128, 220);
-    dl->AddRect(topLeft, botRight, borderCol, 2.0f, 0, ready ? 2.2f : 1.5f);
+    ImU32 borderCol = ready ? IM_COL32(242, 214, 82, 255) : IM_COL32(105, 118, 138, 220);
+    if (iconKind == 3 && ready) borderCol = IM_COL32(255, 128, 66, 255);
+    dl->AddRect(topLeft, botRight, borderCol, 4.0f, 0, ready ? 2.4f : 1.5f);
 
-    // Keycap pill at bottom-right corner
-    const ImVec2 kbMin{botRight.x - 19.0f, botRight.y - 18.0f};
-    dl->AddRectFilled(kbMin, {botRight.x - 2.0f, botRight.y - 2.0f}, IM_COL32(8, 12, 18, 220), 2.0f);
-    dl->AddText({kbMin.x + 5.0f, kbMin.y + 1.0f},
-                ready ? IM_COL32(255, 232, 120, 255) : IM_COL32(150, 160, 175, 220), keyLabel);
+    const std::string shortKey = (keyLabel.size() > 4) ? keyLabel.substr(0, 4) : keyLabel;
+    ImFont* font = ImGui::GetFont();
+    const float kSize = 13.0f;
+    const ImVec2 ksz = font->CalcTextSizeA(kSize, FLT_MAX, 0.0f, shortKey.c_str());
+    const float pillW = std::max(20.0f, ksz.x + 8.0f);
+    const ImVec2 kbMin{botRight.x - pillW - 2.0f, botRight.y - 19.0f};
+    dl->AddRectFilled(kbMin, {botRight.x - 2.0f, botRight.y - 2.0f}, IM_COL32(8, 13, 20, 235), 3.0f);
+    dl->AddText(font, kSize, {kbMin.x + (pillW - ksz.x) * 0.5f, kbMin.y + 2.0f},
+                ready ? IM_COL32(255, 232, 120, 255) : IM_COL32(150, 160, 175, 220), shortKey.c_str());
+}
+
+void drawRebindRow(const char* label, SDL_Scancode sc, RebindAction action, HudState& state) {
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+
+    ImGui::TableSetColumnIndex(1);
+    const bool listening = (state.rebinding == action);
+    std::string btnLabel = listening
+        ? std::string("Presiona tecla...##rb_") + label
+        : core::KeyBindings::keyName(sc) + "##rb_" + label;
+
+    if (listening) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.52f, 0.12f, 1.0f));
+    }
+    if (ImGui::Button(btnLabel.c_str(), ImVec2(148.0f, 30.0f))) {
+        state.rebinding = listening ? RebindAction::None : action;
+    }
+    if (listening) {
+        ImGui::PopStyleColor();
+    }
+}
+
+void drawCenteredText(ImFont* font, float size, const char* text, ImVec4 col) {
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const ImVec2 sz = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (avail - sz.x) * 0.5f));
+    ImGui::PushFont(font, size);
+    ImGui::TextColored(col, "%s", text);
+    ImGui::PopFont();
 }
 
 } // namespace
@@ -125,115 +183,308 @@ HudActions drawGameHudAndProfiler(
     game::ArenaWorld& world,
     const vk::VulkanEngine& engine,
     vk::SimTuning& tuning,
+    core::UserSettings& settings,
     HudState& state
 ) {
     HudActions actions{};
     const ImGuiIO& io = ImGui::GetIO();
     const ImVec2 disp = io.DisplaySize;
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    // Draw gameplay HUD on BackgroundDrawList so menus/modals ALWAYS sit crisply ABOVE it with zero dimming!
+    ImDrawList* bgDl = ImGui::GetBackgroundDrawList();
     const auto& p = world.player();
     const auto& cfg = world.config();
+    ImFont* titleFont = getTitleFont();
 
-    // --- 1. Top-center Score Counter (LoL Dodge Game aesthetic) ---
-    {
+    // --- 1. Gameplay HUD (hidden behind clean title screen until first start, visible while playing) ---
+    if (!state.showMainMenu || state.hasStartedOnce) {
+        // Top-center Score Counter
         char scoreBuf[32];
         std::snprintf(scoreBuf, sizeof(scoreBuf), "%u", world.score());
-        const float fontScale = 2.8f;
-        ImFont* font = ImGui::GetFont();
-        const float fontSize = ImGui::GetFontSize() * fontScale;
-        const ImVec2 sz = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, scoreBuf);
-        const ImVec2 pos{disp.x * 0.5f - sz.x * 0.5f, 16.0f};
-        dl->AddText(font, fontSize, {pos.x + 2.0f, pos.y + 3.0f}, IM_COL32(0, 0, 0, 210), scoreBuf);
-        dl->AddText(font, fontSize, pos, IM_COL32(248, 248, 244, 255), scoreBuf);
+        const float scorePx = 46.0f;
+        const ImVec2 sz = titleFont->CalcTextSizeA(scorePx, FLT_MAX, 0.0f, scoreBuf);
+        const ImVec2 pos{disp.x * 0.5f - sz.x * 0.5f, 12.0f};
+        bgDl->AddText(titleFont, scorePx, {pos.x + 2.0f, pos.y + 3.0f}, IM_COL32(0, 0, 0, 220), scoreBuf);
+        bgDl->AddText(titleFont, scorePx, pos, IM_COL32(252, 250, 244, 255), scoreBuf);
 
+        char subBuf[64];
         if (world.bestScore() > 0) {
-            char bestBuf[48];
-            std::snprintf(bestBuf, sizeof(bestBuf), "BEST %u", world.bestScore());
-            const ImVec2 bsz = ImGui::CalcTextSize(bestBuf);
-            const ImVec2 bpos{disp.x * 0.5f - bsz.x * 0.5f, pos.y + sz.y + 2.0f};
-            dl->AddText({bpos.x + 1, bpos.y + 1}, IM_COL32(0, 0, 0, 180), bestBuf);
-            dl->AddText(bpos, IM_COL32(228, 202, 110, 215), bestBuf);
+            std::snprintf(subBuf, sizeof(subBuf), "%s   |   MEJOR %u",
+                          game::difficultyLabel(world.difficulty()), world.bestScore());
+        } else {
+            std::snprintf(subBuf, sizeof(subBuf), "%s", game::difficultyLabel(world.difficulty()));
         }
-    }
+        ImFont* uiFont = ImGui::GetFont();
+        const ImVec2 bsz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, subBuf);
+        const ImVec2 bpos{disp.x * 0.5f - bsz.x * 0.5f, pos.y + sz.y - 2.0f};
+        bgDl->AddText(uiFont, 14.0f, {bpos.x + 1, bpos.y + 1}, IM_COL32(0, 0, 0, 200), subBuf);
+        bgDl->AddText(uiFont, 14.0f, bpos, IM_COL32(244, 212, 108, 240), subBuf);
 
-    // --- 2. Bottom-center 3-Skill Ability Bar (Q, W, E) ---
-    {
-        const float boxSize = std::clamp(disp.y * 0.088f, 54.0f, 76.0f);
+        // Bottom-center 4-Skill Ability Bar (Q, W, E, R Chaos)
+        const float boxSize = std::clamp(disp.y * 0.088f, 58.0f, 78.0f);
         const float gap = 12.0f;
-        const float totalW = boxSize * 3.0f + gap * 2.0f;
+        const float totalW = boxSize * 4.0f + gap * 3.0f;
         const float startX = disp.x * 0.5f - totalW * 0.5f;
         const float y = disp.y - boxSize - 18.0f;
 
-        drawSkillSlot(dl, {startX, y}, boxSize, "Q", p.qCooldownLeft, cfg.qCooldown, 0);
-        drawSkillSlot(dl, {startX + boxSize + gap, y}, boxSize, "W", p.wCooldownLeft, cfg.wCooldown, 1);
-        drawSkillSlot(dl, {startX + (boxSize + gap) * 2.0f, y}, boxSize, "E", p.eCooldownLeft, cfg.eCooldown, 2);
-    }
+        drawSkillSlot(bgDl, {startX, y}, boxSize, core::KeyBindings::keyName(settings.keys.castQ), p.qCooldownLeft, cfg.qCooldown, 0);
+        drawSkillSlot(bgDl, {startX + boxSize + gap, y}, boxSize, core::KeyBindings::keyName(settings.keys.castW), p.wCooldownLeft, cfg.wCooldown, 1);
+        drawSkillSlot(bgDl, {startX + (boxSize + gap) * 2.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castE), p.eCooldownLeft, cfg.eCooldown, 2);
+        drawSkillSlot(bgDl, {startX + (boxSize + gap) * 3.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castR), p.rCooldownLeft, cfg.rCooldown, 3);
 
-    // --- 3. Subtle Controls + Live FPS Chip (non-intrusive corners) ---
-    {
-        const char* hint = "RMB Move  |  Q Fireball  |  W Volley  |  E Flash  |  H Hitboxes  |  C Chaos  |  F1 GPU Profiler";
-        dl->AddText({15.0f, disp.y - 23.0f}, IM_COL32(0, 0, 0, 170), hint);
-        dl->AddText({14.0f, disp.y - 24.0f}, IM_COL32(215, 224, 232, 165), hint);
-
+        // Subtle FPS chip top-right
         const auto& t = engine.gpuTimings();
-        char perfChip[128];
-        std::snprintf(perfChip, sizeof(perfChip), "%.0f FPS | GPU %.2f ms | %.2fM cells",
-                      state.fpsSmoothed, t.totalGpuMs,
-                      static_cast<double>(engine.simWidth()) * engine.simHeight() / 1e6);
-        const ImVec2 psz = ImGui::CalcTextSize(perfChip);
-        const ImVec2 ppos{disp.x - psz.x - 14.0f, 12.0f};
-        dl->AddRectFilled({ppos.x - 8, ppos.y - 4}, {disp.x - 6, ppos.y + psz.y + 4}, IM_COL32(8, 12, 18, 155), 5.0f);
-        dl->AddText(ppos, IM_COL32(150, 235, 195, 230), perfChip);
+        char perfChip[96];
+        std::snprintf(perfChip, sizeof(perfChip), "%.0f FPS  |  GPU %.1f ms", state.fpsSmoothed, t.totalGpuMs);
+        const ImVec2 psz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, perfChip);
+        const ImVec2 ppos{disp.x - psz.x - 16.0f, 14.0f};
+        bgDl->AddRectFilled({ppos.x - 9, ppos.y - 4}, {disp.x - 7, ppos.y + psz.y + 4}, IM_COL32(8, 13, 20, 175), 6.0f);
+        bgDl->AddText(uiFont, 14.0f, ppos, IM_COL32(150, 240, 198, 240), perfChip);
     }
 
-    // --- 4. Game Over Overlay (Instant Replay) ---
-    if (!world.isAlive()) {
-        ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.46f}, ImGuiCond_Always, {0.5f, 0.5f});
-        ImGui::SetNextWindowBgAlpha(0.90f);
-        ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
-        if (ImGui::Begin("##GameOver", nullptr, flags)) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.36f, 0.24f, 1.0f));
-            ImGui::SetWindowFontScale(1.8f);
-            ImGui::Text("DEFEATED");
-            ImGui::SetWindowFontScale(1.0f);
-            ImGui::PopStyleColor();
+    // Clickable Top-Left Menu button while actively playing
+    if (!state.showMainMenu) {
+        ImGui::SetNextWindowPos({12.0f, 10.0f}, ImGuiCond_Always);
+        ImGuiWindowFlags pillFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                     ImGuiWindowFlags_NoBackground;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        if (ImGui::Begin("##TopLeftMenu", nullptr, pillFlags)) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.06f, 0.10f, 0.16f, 0.80f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.26f, 0.40f, 0.96f));
+            if (ImGui::Button("MENU  [ESC]", ImVec2(118.0f, 30.0f))) {
+                state.showMainMenu = true;
+                state.showSettingsSubmenu = false;
+            }
+            ImGui::PopStyleColor(2);
+        }
+        ImGui::End();
+        ImGui::PopStyleVar();
+    }
 
-            ImGui::Separator();
-            ImGui::Spacing();
-            ImGui::Text("Score:      %u", world.score());
-            ImGui::Text("Best Score: %u", world.bestScore());
-            ImGui::Text("Survived:   %.1f s", world.survivalTime());
-            ImGui::Spacing();
+    // --- 2. Sleek Game Menu (drawn cleanly ABOVE the softly dimmed background, NEVER covered by a dark veil!) ---
+    if (state.showMainMenu) {
+        bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(5, 10, 16, 108));
 
-            if (ImGui::Button("Play Again  [SPACE / R]", ImVec2(240, 38))) {
-                actions.requestRestart = true;
+        ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.50f}, ImGuiCond_Always, {0.5f, 0.5f});
+        const float winW = state.showSettingsSubmenu ? 450.0f : 380.0f;
+        ImGui::SetNextWindowSize({winW, 0.0f}, ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.95f);
+        ImGuiWindowFlags menuFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
+                                     ImGuiWindowFlags_NoSavedSettings;
+
+        if (ImGui::Begin("##SandshotGameMenu", nullptr, menuFlags)) {
+            // Subtle inner golden accent line at top of game card
+            ImDrawList* wdl = ImGui::GetWindowDrawList();
+            const ImVec2 wMin = ImGui::GetWindowPos();
+            const ImVec2 wSz  = ImGui::GetWindowSize();
+            wdl->AddRectFilledMultiColor(
+                {wMin.x + 12.0f, wMin.y + 3.0f},
+                {wMin.x + wSz.x - 12.0f, wMin.y + 6.0f},
+                IM_COL32(235, 130, 35, 0),
+                IM_COL32(255, 215, 85, 255),
+                IM_COL32(255, 215, 85, 255),
+                IM_COL32(235, 130, 35, 0)
+            );
+
+            if (!state.showSettingsSubmenu) {
+                // === CLEAN MAIN GAME MENU ===
+                ImGui::Spacing();
+                drawCenteredText(titleFont, 44.0f, "SANDSHOT", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
+                drawCenteredText(ImGui::GetFont(), 14.0f, "2.5D PIXEL-VOXEL ARENA", ImVec4(0.56f, 0.78f, 0.94f, 0.92f));
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                // Clean 3-button Difficulty Selector
+                drawCenteredText(ImGui::GetFont(), 14.0f, "DIFICULTAD", ImVec4(0.76f, 0.82f, 0.88f, 0.88f));
+                ImGui::Spacing();
+                const float btnW = (ImGui::GetContentRegionAvail().x - 16.0f) / 3.0f;
+                auto diffBtn = [&](const char* name, game::Difficulty d, ImVec4 activeCol, ImVec4 hoverCol) {
+                    const bool sel = (settings.difficulty == d);
+                    if (sel) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, activeCol);
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hoverCol);
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                    } else {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.16f, 0.24f, 0.92f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.26f, 0.38f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.74f, 0.80f, 0.86f, 0.95f));
+                    }
+                    if (ImGui::Button(name, ImVec2(btnW, 38.0f))) {
+                        if (settings.difficulty != d) {
+                            settings.difficulty = d;
+                            actions.difficultyChanged = true;
+                            actions.settingsChanged = true;
+                        }
+                    }
+                    ImGui::PopStyleColor(3);
+                };
+
+                diffBtn("FACIL",   game::Difficulty::Easy,   ImVec4(0.16f, 0.58f, 0.32f, 1.0f), ImVec4(0.20f, 0.68f, 0.38f, 1.0f));
+                ImGui::SameLine(0.0f, 8.0f);
+                diffBtn("MEDIO",   game::Difficulty::Medium, ImVec4(0.84f, 0.54f, 0.10f, 1.0f), ImVec4(0.94f, 0.64f, 0.16f, 1.0f));
+                ImGui::SameLine(0.0f, 8.0f);
+                diffBtn("DIFICIL", game::Difficulty::Hard,   ImVec4(0.78f, 0.18f, 0.18f, 1.0f), ImVec4(0.90f, 0.24f, 0.24f, 1.0f));
+
+                ImGui::Spacing();
+                ImGui::Spacing();
+
+                // Hero PLAY / RESUME button
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.16f, 0.56f, 0.82f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.66f, 0.92f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.12f, 0.48f, 0.72f, 1.0f));
+                const char* playLabel = state.hasStartedOnce ? "REANUDAR" : "JUGAR";
+                if (ImGui::Button(playLabel, ImVec2(-1.0f, 48.0f))) {
+                    state.showMainMenu = false;
+                    state.hasStartedOnce = true;
+                    state.rebinding = RebindAction::None;
+                }
+                ImGui::PopStyleColor(3);
+
+                if (state.hasStartedOnce) {
+                    if (ImGui::Button("NUEVA PARTIDA", ImVec2(-1.0f, 38.0f))) {
+                        actions.requestRestart = true;
+                        state.showMainMenu = false;
+                        state.rebinding = RebindAction::None;
+                    }
+                }
+
+                if (ImGui::Button("CONTROLES Y AJUSTES", ImVec2(-1.0f, 38.0f))) {
+                    state.showSettingsSubmenu = true;
+                    state.rebinding = RebindAction::None;
+                }
+
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.68f, 0.16f, 0.18f, 0.96f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.84f, 0.22f, 0.24f, 1.00f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.56f, 0.12f, 0.14f, 1.00f));
+                if (ImGui::Button("SALIR DEL JUEGO", ImVec2(-1.0f, 40.0f))) {
+                    actions.requestQuit = true;
+                }
+                ImGui::PopStyleColor(3);
+
+                ImGui::Spacing();
+                drawCenteredText(ImGui::GetFont(), 13.0f, "Click derecho: Mover  |  F1: GPU Profiler", ImVec4(0.62f, 0.70f, 0.78f, 0.78f));
+            } else {
+                // === CLEAN SETTINGS & KEYBINDS SUBMENU ===
+                drawCenteredText(titleFont, 26.0f, "CONTROLES Y AJUSTES", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                if (ImGui::BeginTable("##Keybinds", 2, ImGuiTableFlags_SizingStretchProp)) {
+                    ImGui::TableSetupColumn("Accion", ImGuiTableColumnFlags_WidthStretch);
+                    ImGui::TableSetupColumn("Tecla", ImGuiTableColumnFlags_WidthFixed, 154.0f);
+
+                    drawRebindRow("Bola de Fuego",       settings.keys.castQ,          RebindAction::CastQ,          state);
+                    drawRebindRow("Abanico",             settings.keys.castW,          RebindAction::CastW,          state);
+                    drawRebindRow("Destello / Flash",    settings.keys.castE,          RebindAction::CastE,          state);
+                    drawRebindRow("Caos Ultimate (30s)", settings.keys.castR,          RebindAction::CastR,          state);
+                    drawRebindRow("Detenerse (Stop)",    settings.keys.stopMove,       RebindAction::StopMove,       state);
+                    drawRebindRow("Hitboxes",            settings.keys.toggleHitboxes, RebindAction::ToggleHitboxes, state);
+                    drawRebindRow("Mutear Audio",        settings.keys.toggleMute,     RebindAction::ToggleMute,     state);
+                    ImGui::EndTable();
+                }
+
+                ImGui::Spacing();
+                if (ImGui::Button("Restaurar controles por defecto", ImVec2(-1.0f, 30.0f))) {
+                    settings.keys.resetDefaults();
+                    state.rebinding = RebindAction::None;
+                    actions.settingsChanged = true;
+                }
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                int volPct = static_cast<int>(std::round(settings.masterVolume * 100.0f));
+                if (ImGui::SliderInt("Volumen", &volPct, 0, 130, "%d%%")) {
+                    settings.masterVolume = static_cast<float>(volPct) * 0.01f;
+                    actions.settingsChanged = true;
+                }
+                if (ImGui::Checkbox("Silenciar", &settings.audioMuted)) {
+                    actions.settingsChanged = true;
+                }
+                ImGui::SameLine(205.0f);
+                if (ImGui::Checkbox("Pantalla Completa [F11]", &settings.fullscreen)) {
+                    actions.fullscreenChanged = true;
+                    actions.settingsChanged = true;
+                }
+
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.48f, 0.72f, 1.0f));
+                if (ImGui::Button("<  VOLVER AL MENU", ImVec2(-1.0f, 40.0f))) {
+                    state.showSettingsSubmenu = false;
+                    state.rebinding = RebindAction::None;
+                }
+                ImGui::PopStyleColor();
             }
         }
         ImGui::End();
     }
 
-    // --- 5. Collapsible GPU Profiler & Tuning Drawer (F1 / Tab) ---
+    // --- 3. Game Over Overlay (clean & punchy) ---
+    if (!world.isAlive() && !state.showMainMenu) {
+        bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(18, 4, 6, 110));
+        ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.48f}, ImGuiCond_Always, {0.5f, 0.5f});
+        ImGui::SetNextWindowSize({330.0f, 0.0f}, ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.95f);
+        ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+        if (ImGui::Begin("##GameOver", nullptr, flags)) {
+            drawCenteredText(titleFont, 34.0f, "DERROTADO", ImVec4(1.0f, 0.34f, 0.24f, 1.0f));
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            char stats[128];
+            std::snprintf(stats, sizeof(stats), "Puntuacion: %u   |   Mejor: %u", world.score(), world.bestScore());
+            drawCenteredText(ImGui::GetFont(), 18.0f, stats, ImVec4(1.0f, 0.96f, 0.85f, 1.0f));
+            std::snprintf(stats, sizeof(stats), "%s  |  Rocas: %u  |  %.1fs",
+                          game::difficultyLabel(world.difficulty()), world.rocksBrokenTotal(), world.survivalTime());
+            drawCenteredText(ImGui::GetFont(), 15.0f, stats, ImVec4(0.76f, 0.82f, 0.88f, 0.92f));
+            ImGui::Spacing();
+            ImGui::Spacing();
+
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.82f, 1.0f));
+            if (ImGui::Button("JUGAR DE NUEVO  [SPACE]", ImVec2(-1.0f, 44.0f))) {
+                actions.requestRestart = true;
+            }
+            ImGui::PopStyleColor();
+            if (ImGui::Button("MENU  [ESC]", ImVec2(-1.0f, 34.0f))) {
+                state.showMainMenu = true;
+                state.showSettingsSubmenu = false;
+            }
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.16f, 0.18f, 0.96f));
+            if (ImGui::Button("SALIR DEL JUEGO", ImVec2(-1.0f, 34.0f))) {
+                actions.requestQuit = true;
+            }
+            ImGui::PopStyleColor();
+        }
+        ImGui::End();
+    }
+
+    // --- 4. Collapsible Vulkan GPU Profiler & Tuning Drawer (F1 / Tab) ---
     if (state.showProfilerPanel) {
-        ImGui::SetNextWindowPos({14.0f, 14.0f}, ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize({355.0f, 0.0f}, ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Sandshot — Vulkan GPU Profiler [F1]", &state.showProfilerPanel)) {
+        ImGui::SetNextWindowPos({14.0f, 52.0f}, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize({375.0f, 0.0f}, ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Sandshot - Vulkan GPU Profiler [F1]", &state.showProfilerPanel)) {
             const auto& t = engine.gpuTimings();
-            ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.72f, 1.0f), "%s", engine.gpuName().c_str());
+            ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.74f, 1.0f), "%s", engine.gpuName().c_str());
             ImGui::Text("FPS: %.1f (%.2f ms CPU) | GPU: %.2f ms", state.fpsSmoothed, state.frameMsSmoothed, t.totalGpuMs);
             ImGui::Text("Grid: %ux%u (%.2fM cells) | Fluid: %ux%u",
                         engine.simWidth(), engine.simHeight(),
                         static_cast<double>(engine.simWidth()) * engine.simHeight() / 1e6,
                         engine.fluidWidth(), engine.fluidHeight());
-            ImGui::Text("NPCs: %zu | Projectiles: %zu | ValErr: %u",
-                        world.npcs().size(), world.projectiles().size(), engine.validationErrors());
+            ImGui::Text("NPCs: %zu | Rocas: %zu | ValErr: %u",
+                        world.npcs().size(), world.rocks().size(), engine.validationErrors());
 
             ImGui::SeparatorText("Vulkan Timestamp Queries (ms)");
             auto passBar = [&](const char* label, float ms) {
                 char ov[32];
                 std::snprintf(ov, sizeof(ov), "%.3f ms", ms);
                 const float frac = std::clamp(ms / 8.0f, 0.0f, 1.0f);
-                ImGui::ProgressBar(frac, ImVec2(145.0f, 0.0f), ov);
+                ImGui::ProgressBar(frac, ImVec2(140.0f, 0.0f), ov);
                 ImGui::SameLine();
                 ImGui::TextUnformatted(label);
             };
@@ -242,7 +493,7 @@ HudActions drawGameHudAndProfiler(
             passBar("Fluid Pressure",      t.fluidPressureMs);
             passBar("Sand CA (Margolus)",  t.sandCaMs);
             passBar("2.5D Particles",      t.particlesMs);
-            passBar("Composite + SDF Lit", t.compositeLightMs);
+            passBar("2.5D Voxel + SDF",    t.compositeLightMs);
             passBar("HDR Bloom + ACES",    t.bloomToneMapMs);
             passBar("ImGui HUD",           t.imguiHudMs);
 
@@ -269,11 +520,11 @@ HudActions drawGameHudAndProfiler(
             ImGui::SameLine();
             ImGui::Checkbox("Auto Chaos Stress", &state.chaosLoop);
 
-            if (ImGui::Button("Chaos Burst [C]", ImVec2(160, 28))) {
+            if (ImGui::Button("Stress Burst", ImVec2(165, 30))) {
                 actions.requestChaosBurst = true;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Reset Arena", ImVec2(160, 28))) {
+            if (ImGui::Button("Reset Arena", ImVec2(165, 30))) {
                 actions.requestResetTerrain = true;
             }
 
@@ -281,10 +532,10 @@ HudActions drawGameHudAndProfiler(
             ImGui::SliderFloat("Vorticity", &tuning.vorticity, 0.0f, 45.0f);
             ImGui::SliderFloat("Fire Spread", &tuning.fireSpread, 0.0f, 0.65f);
             ImGui::SliderFloat("Bloom", &tuning.bloomIntensity, 0.0f, 1.8f);
-            ImGui::SliderFloat("Ambient Light", &tuning.ambientLight, 0.12f, 0.90f);
+            ImGui::SliderFloat("Ambient Light", &tuning.ambientLight, 0.25f, 1.10f);
 
             ImGui::SeparatorText("Gameplay & Hitboxes");
-            ImGui::Checkbox("Show Hitboxes [H]", &tuning.showHitboxes);
+            ImGui::Checkbox("Show Hitboxes", &tuning.showHitboxes);
             ImGui::SameLine();
             ImGui::Checkbox("Fluid Debug [V]", &tuning.showFluidDebug);
 
@@ -299,14 +550,7 @@ HudActions drawGameHudAndProfiler(
             }
             ImGui::SliderFloat("Player Hitbox", &world.configMut().playerRadius, 8.0f, 24.0f);
             ImGui::SliderFloat("Q Hitbox", &world.configMut().qRadius, 6.0f, 22.0f);
-
-            ImGui::SeparatorText("NPC Cadence");
-            ImGui::SliderFloat("Base Spawn (s)", &world.configMut().baseSpawnInterval, 0.45f, 3.50f);
-            ImGui::SliderFloat("Min Spawn (s)", &world.configMut().minSpawnInterval, 0.20f, 1.50f);
-            ImGui::SliderFloat("Min Spawn Dist", &world.configMut().npcMinSpawnDist, 200.0f, 540.0f);
-            ImGui::SliderFloat("NPC Base Speed", &world.configMut().npcBaseSpeed, 50.0f, 160.0f);
-            ImGui::SliderInt("Max Active NPCs", &world.configMut().maxActiveNpcs, 4, 36);
-            ImGui::Text("Current Interval: %.2f s", world.currentSpawnInterval());
+            ImGui::SliderInt("Rock HP", &world.configMut().rockMaxHp, 1, 15);
         }
         ImGui::End();
     }

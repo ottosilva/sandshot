@@ -63,6 +63,10 @@ struct alignas(16) GpuSimParams {
     glm::vec2 flashGhostPos{480.0f, 270.0f};
     float flashGhostAlpha{0.0f};
     float playerInvuln{0.0f};
+
+    glm::vec2 chaosRingPos{480.0f, 270.0f};
+    float chaosRingAlpha{0.0f};
+    float chaosBlastRadius{265.0f};
 };
 static_assert(sizeof(GpuSimParams) % 16 == 0);
 

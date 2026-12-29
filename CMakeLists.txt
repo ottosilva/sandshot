@@ -106,6 +106,7 @@ add_custom_target(sandshot_shaders DEPENDS ${SANDSHOT_SPV_OUTPUTS})
 add_executable(sandshot
     src/main.cpp
     src/game/world.cpp
+    src/audio/sound_engine.cpp
     src/vk/vma_impl.cpp
     src/vk/vulkan_engine.cpp
     src/ui/hud.cpp

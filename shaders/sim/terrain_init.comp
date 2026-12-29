@@ -3,8 +3,7 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// Procedural Summoner's Rift forest clearing:
-// winding packed-dirt trails, mossy grass, puddles, beveled boulders, bone skulls, and cliff border
+// Procedural dark mossy forest clearing ground (rocks are rendered as dynamic destructible 2.5D voxels!)
 void main() {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     if (coord.x >= int(uParams.simWidth) || coord.y >= int(uParams.simHeight)) return;
@@ -12,91 +11,69 @@ void main() {
     vec2 uv = (vec2(coord) + 0.5) / vec2(uParams.simWidth, uParams.simHeight);
     vec2 arenaPos = uv * vec2(uParams.arenaWidth, uParams.arenaHeight);
 
-    float grain = hashFloat(uvec3(coord, 91u));
-    float nBig  = fbm(arenaPos * 0.011 + vec2(3.2, 7.4));
-    float nMid  = fbm(arenaPos * 0.036 + vec2(12.1, 4.9));
-    float nFine = valueNoise(arenaPos * 0.16);
+    // Subtle voxel-grain quantization for tactile Option 1 pixel-voxel aesthetic
+    vec2 qPos = floor(arenaPos / 2.2) * 2.2;
+    float grain = hashFloat(uvec3(ivec2(qPos), 91u));
+    float nBig  = fbm(qPos * 0.011 + vec2(3.2, 7.4));
+    float nMid  = fbm(qPos * 0.038 + vec2(12.1, 4.9));
+    float nFine = valueNoise(qPos * 0.17);
 
     uint matId = MAT_GRASS;
     uint heat  = 0u;
-    uint shade = uint(clamp((0.35 + 0.45 * nMid + 0.20 * grain) * 255.0, 0.0, 255.0));
-    uint aux   = uint(clamp((0.40 + 0.60 * nFine) * 255.0, 0.0, 255.0));
+    uint shade = uint(clamp((0.32 + 0.46 * nMid + 0.22 * grain) * 255.0, 0.0, 255.0));
+    uint aux   = uint(clamp((0.38 + 0.62 * nFine) * 255.0, 0.0, 255.0));
 
-    // Winding diagonal dirt trail (bottom-left to top-right + side branch, matching screenshot)
-    float diag = abs((uv.x * 0.92 + uv.y * 0.85 - 0.88) + (nBig - 0.5) * 0.26);
-    float branch = abs((uv.x * 0.40 - uv.y * 0.95 + 0.24) + (nBig - 0.5) * 0.22);
-    float pathField = min(diag, branch * 1.15);
+    // Winding forest dirt clearing trails (diagonal + central battle dirt patch like Option 1 preview!)
+    float diag = abs((uv.x * 0.88 + uv.y * 0.82 - 0.86) + (nBig - 0.5) * 0.26);
+    float branch = abs((uv.x * 0.42 - uv.y * 0.90 + 0.24) + (nBig - 0.5) * 0.20);
+    float centerPatch = length((uv - vec2(0.50, 0.52)) * vec2(1.4, 2.0)) + (nMid - 0.5) * 0.35;
+    float pathField = min(min(diag, branch * 1.15), centerPatch * 0.32);
 
-    if (pathField < 0.085 + (nMid - 0.5) * 0.045) {
+    if (pathField < 0.092 + (nMid - 0.5) * 0.045) {
         matId = MAT_DIRT;
-        float edge = smoothstep(0.03, 0.095, pathField);
-        shade = uint(clamp((0.42 + 0.36 * (1.0 - edge) + 0.22 * grain) * 255.0, 0.0, 255.0));
-        aux = uint(clamp((0.3 + 0.7 * nFine) * 255.0, 0.0, 255.0));
+        float edge = smoothstep(0.03, 0.10, pathField);
+        shade = uint(clamp((0.40 + 0.36 * (1.0 - edge) + 0.24 * grain) * 255.0, 0.0, 255.0));
+        aux = uint(clamp((0.30 + 0.70 * nFine) * 255.0, 0.0, 255.0));
     }
 
-    // Forest water puddles (conductive / extinguishes fire into steam!)
-    vec2 p1 = (arenaPos - vec2(uParams.arenaWidth * 0.16, uParams.arenaHeight * 0.48)) / vec2(46.0, 26.0);
-    vec2 p2 = (arenaPos - vec2(uParams.arenaWidth * 0.82, uParams.arenaHeight * 0.30)) / vec2(42.0, 24.0);
-    float puddleD = min(length(p1), length(p2)) + (nMid - 0.5) * 0.38;
-    if (puddleD < 0.92) {
+    // Forest water puddles (extinguish fire into steam & reflect glowing embers!)
+    vec2 p1 = (arenaPos - vec2(uParams.arenaWidth * 0.45, uParams.arenaHeight * 0.80)) / vec2(46.0, 20.0);
+    vec2 p2 = (arenaPos - vec2(uParams.arenaWidth * 0.56, uParams.arenaHeight * 0.28)) / vec2(40.0, 18.0);
+    float puddleD = min(length(p1), length(p2)) + (nMid - 0.5) * 0.36;
+    if (puddleD < 0.90) {
         matId = MAT_WATER;
-        float depth = clamp(1.0 - puddleD / 0.92, 0.0, 1.0);
-        shade = uint(clamp((0.35 + 0.50 * depth + 0.15 * grain) * 255.0, 0.0, 255.0));
+        float depth = clamp(1.0 - puddleD / 0.90, 0.0, 1.0);
+        shade = uint(clamp((0.36 + 0.50 * depth + 0.14 * grain) * 255.0, 0.0, 255.0));
         aux = uint(clamp(depth * 255.0, 0.0, 255.0));
     }
 
-    // Lush bushes / edge foliage near corners (highly flammable!)
+    // Lush bushes near edges (flammable!)
     float edgeDist = min(min(arenaPos.x, uParams.arenaWidth - arenaPos.x),
                          min(arenaPos.y, uParams.arenaHeight - arenaPos.y));
     float cornerWave = fbm(arenaPos * 0.025 + vec2(41.0, 19.0));
-    if (edgeDist < 26.0 + cornerWave * 28.0 && matId == MAT_GRASS) {
-        if (edgeDist < 12.0 + cornerWave * 14.0) {
-            matId = MAT_CLIFF;
-            shade = uint(clamp((0.25 + 0.45 * nMid + 0.25 * grain) * 255.0, 0.0, 255.0));
-            aux = uint(clamp((1.0 - edgeDist / 26.0) * 255.0, 0.0, 255.0));
-        } else if (nMid > 0.52) {
-            matId = MAT_BUSH;
-            shade = uint(clamp((0.30 + 0.55 * nFine + 0.15 * grain) * 255.0, 0.0, 255.0));
-        }
+    if (edgeDist < 34.0 + cornerWave * 24.0 && matId == MAT_GRASS && nMid > 0.50) {
+        matId = MAT_BUSH;
+        shade = uint(clamp((0.28 + 0.56 * nFine + 0.16 * grain) * 255.0, 0.0, 255.0));
     }
 
-    // Decorative skulls (matching Summoner's Rift clearing props)
+    // Decorative skulls & scattered bones on the clearing floor (matching Option 1 preview!)
     vec2 skullPos[3] = vec2[3](
-        vec2(uParams.arenaWidth * 0.30, uParams.arenaHeight * 0.49),
-        vec2(uParams.arenaWidth * 0.57, uParams.arenaHeight * 0.10),
-        vec2(uParams.arenaWidth * 0.90, uParams.arenaHeight * 0.70)
+        vec2(uParams.arenaWidth * 0.14, uParams.arenaHeight * 0.46),
+        vec2(uParams.arenaWidth * 0.78, uParams.arenaHeight * 0.16),
+        vec2(uParams.arenaWidth * 0.74, uParams.arenaHeight * 0.80)
     );
     for (int s = 0; s < 3; ++s) {
-        vec2 sp = arenaPos - skullPos[s];
+        vec2 sp = floor((arenaPos - skullPos[s]) / 1.4) * 1.4;
         float cranium = length(sp * vec2(1.0, 1.15) - vec2(0.0, -2.0));
         float jaw = length(sp * vec2(1.35, 1.1) - vec2(0.0, 5.0));
-        float eyeL = length(sp - vec2(-3.2, -0.5));
-        float eyeR = length(sp - vec2( 3.2, -0.5));
+        float eyeL = length(sp - vec2(-3.0, -0.5));
+        float eyeR = length(sp - vec2( 3.0, -0.5));
         float nose = length(sp - vec2(0.0, 2.2));
-        if (cranium < 8.5 || jaw < 5.5) {
+        if (cranium < 8.2 || jaw < 5.2) {
             matId = MAT_SKULL;
-            bool hollow = (eyeL < 2.2 || eyeR < 2.2 || nose < 1.3);
-            shade = hollow ? 30u : uint(clamp((0.68 + 0.25 * (1.0 - cranium / 9.0) + 0.07 * grain) * 255.0, 0.0, 255.0));
+            bool hollow = (eyeL < 2.1 || eyeR < 2.1 || nose < 1.3);
+            shade = hollow ? 28u : uint(clamp((0.68 + 0.25 * (1.0 - cranium / 9.0) + 0.07 * grain) * 255.0, 0.0, 255.0));
             aux = hollow ? 0u : 220u;
-        }
-    }
-
-    // Gameplay rock obstacles (synced 1:1 with ArenaWorld::rocks())
-    uint rockCount = pc.aux0;
-    for (uint i = 0u; i < rockCount; ++i) {
-        GpuEntity r = entities[i];
-        vec2 d = arenaPos - r.pos;
-        float ang = atan(d.y, d.x);
-        float wobble = 0.88 + 0.14 * sin(ang * 3.0 + float(i) * 2.1) + 0.08 * cos(ang * 5.0 - float(i));
-        float dist = length(d) / (r.radius * wobble);
-        if (dist < 1.0) {
-            matId = MAT_ROCK;
-            // Directional 3D top-left bevel shading baked into aux!
-            vec2 nrm = normalize(d + vec2(1e-4));
-            float bevel = clamp(dot(nrm, normalize(vec2(-0.65, -0.75))) * 0.5 + 0.5, 0.0, 1.0);
-            float ridge = clamp(1.0 - dist, 0.0, 1.0);
-            shade = uint(clamp((0.30 + 0.42 * bevel + 0.20 * nMid + 0.08 * grain) * 255.0, 0.0, 255.0));
-            aux   = uint(clamp((0.25 + 0.75 * ridge) * 255.0, 0.0, 255.0));
         }
     }
 

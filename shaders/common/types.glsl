@@ -1,4 +1,4 @@
-// Shared GPU data structures, bindings, cell packing, PCG hashes, and SDF helpers
+// Shared GPU data structures, bindings, 2.5D perspective camera, cell packing, PCG hashes, and SDF helpers
 // Strictly matched with src/sim/gpu_types.hpp
 
 const uint MAT_GRASS       = 0u;
@@ -24,6 +24,17 @@ const uint EV_FLASH_ORIGIN     = 6u;
 const uint EV_FLASH_DEST       = 7u;
 const uint EV_ROCK_HIT         = 8u;
 const uint EV_PLAYER_HIT       = 9u;
+const uint EV_CHAOS_EXPLOSION  = 10u;
+const uint EV_ROCK_DESTROY     = 11u;
+const uint EV_ROCK_SPAWN       = 12u;
+
+// --- Exact 2.5D Perspective Camera Constants (1:1 with VulkanEngine::screenToArena) ---
+const float kCamD0     = 1.24;
+const float kCamD1     = 0.78;
+const float kCamTopY   = 0.11;
+const float kCamBotY   = 0.94;
+const float kCamScaleX = 1.00;
+const float kCamLiftZ  = 0.92;
 
 struct GpuEmitter {
     vec2 prevPos;
@@ -39,11 +50,11 @@ struct GpuEmitter {
 
 struct GpuEntity {
     vec2 pos;
-    vec2 facing;
+    vec2 facing; // For rocks (kind==4): x = hpFraction, y = hitFlash
     float radius;
     float animPhase;
-    uint kind;  // 0=player, 1=npc, 2=Q, 3=W, 4=rock
-    uint flags;
+    uint kind;   // 0=player, 1=npc, 2=Q, 3=W, 4=rock
+    uint flags;  // For rocks: stable rock ID seed
 };
 
 struct GpuHitbox {
@@ -103,6 +114,10 @@ layout(std140, set = 0, binding = 0) uniform SimParamsUbo {
     vec2 flashGhostPos;
     float flashGhostAlpha;
     float playerInvuln;
+
+    vec2 chaosRingPos;
+    float chaosRingAlpha;
+    float chaosBlastRadius;
 } uParams;
 
 layout(std430, set = 0, binding = 1) readonly buffer EmitterBuf  { GpuEmitter  emitters[];  };
@@ -130,6 +145,7 @@ layout(set = 0, binding = 21)          uniform sampler2D sHdr;
 layout(set = 0, binding = 22, rgba16f) uniform image2D   uBloomA;
 layout(set = 0, binding = 23)          uniform sampler2D sBloomA;
 layout(set = 0, binding = 24, rgba8)   uniform image2D   uOutput;
+layout(set = 0, binding = 25, rgba16f) uniform image2D   uJfaScratch;
 
 layout(push_constant) uniform PushData {
     uint passIndex;
@@ -138,12 +154,7 @@ layout(push_constant) uniform PushData {
     uint aux1;
 } pc;
 
-// --- 32-bit Packed Cell Encoding (vulkan-sands + GPU-Falling-Sand-CA pattern) ---
-// bits [0..5]   matId (0..63)
-// bits [6..13]  heat / life (0..255)
-// bits [14..21] shade (0..255) — carried grain tint across moves!
-// bits [22..29] aux (0..255)   — rock bevel, grass blade, armor red/white, water depth
-// bits [30..31] flags          — bit 30 = onFire, bit 31 = displaced/fresh
+// --- 32-bit Packed Cell Encoding ---
 uint packCell(uint matId, uint heat, uint shade, uint aux, uint flags) {
     return (matId & 63u)
          | ((heat  & 255u) << 6u)
@@ -158,7 +169,7 @@ uint cellShade(uint c) { return (c >> 14u) & 255u; }
 uint cellAux(uint c)   { return (c >> 22u) & 255u; }
 uint cellFlags(uint c) { return (c >> 30u) & 3u; }
 
-// --- Fast Integer PCG Hash (no float sin degradation at large frame numbers) ---
+// --- Fast Integer PCG Hash ---
 uint pcgHash(uint v) {
     uint state = v * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
@@ -196,7 +207,6 @@ float fbm(vec2 p) {
     return v;
 }
 
-// Swept segment SDF (from GPU-Falling-Sand-CA: prevents fast projectile tunneling!)
 float sdSegment(vec2 p, vec2 a, vec2 b) {
     vec2 pa = p - a;
     vec2 ba = b - a;
@@ -204,7 +214,29 @@ float sdSegment(vec2 p, vec2 a, vec2 b) {
     return length(pa - ba * h);
 }
 
-// Coordinate conversions
+// --- 2.5D Perspective Projection Helpers ---
+vec2 projectArenaToScreenUv(vec2 arenaPos, float z, out float invDepth) {
+    float u = arenaPos.x / uParams.arenaWidth;
+    float v = arenaPos.y / uParams.arenaHeight;
+    float d = mix(kCamD0, kCamD1, clamp(v, -0.35, 1.35));
+    invDepth = 1.0 / max(d, 0.25);
+    float sx = 0.5 + (u - 0.5) * (kCamScaleX * invDepth);
+    float tNorm = (v * kCamD1) * invDepth;
+    float sy = mix(kCamTopY, kCamBotY, tNorm) - (z / uParams.arenaHeight) * (kCamLiftZ * invDepth);
+    return vec2(sx, sy);
+}
+
+vec2 unprojectScreenToArena(vec2 suv, out float invDepth) {
+    float tNorm = (suv.y - kCamTopY) / (kCamBotY - kCamTopY);
+    float denom = max(0.08, kCamD1 + tNorm * (kCamD0 - kCamD1));
+    float v = (tNorm * kCamD0) / denom;
+    float d = mix(kCamD0, kCamD1, v);
+    invDepth = 1.0 / max(d, 0.25);
+    float u = 0.5 + (suv.x - 0.5) * (d / kCamScaleX);
+    return vec2(u * uParams.arenaWidth, v * uParams.arenaHeight);
+}
+
+// Coordinate conversions (flat ground sim buffers)
 vec2 simToArena(vec2 simPos) {
     return simPos * vec2(uParams.arenaWidth / float(uParams.simWidth),
                          uParams.arenaHeight / float(uParams.simHeight));

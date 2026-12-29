@@ -34,11 +34,11 @@ void main() {
     vec3 hdr = imageLoad(uHdr, coord).rgb + bloom * uParams.bloomIntensity;
 
     // Subtle dark forest border vignette
-    vec2 vc = (uv - 0.5) * vec2(1.15, 1.0);
-    float vig = clamp(1.0 - dot(vc, vc) * 0.42, 0.62, 1.0);
+    vec2 vc = (uv - 0.5) * vec2(1.12, 1.0);
+    float vig = clamp(1.0 - dot(vc, vc) * 0.28, 0.76, 1.0);
     hdr *= vig;
 
-    vec3 mapped = acesToneMap(hdr * 1.06);
+    vec3 mapped = acesToneMap(hdr * 1.24);
     // Gamma encode to sRGB for UNORM swapchain presentation
     vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
 

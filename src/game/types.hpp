@@ -8,10 +8,26 @@ namespace sandshot::game {
 
 using Vec2 = glm::vec2;
 
+enum class Difficulty : std::uint8_t {
+    Easy = 0,
+    Medium = 1,
+    Hard = 2,
+};
+
+inline const char* difficultyLabel(Difficulty d) {
+    switch (d) {
+        case Difficulty::Easy:   return "Facil";
+        case Difficulty::Medium: return "Medio";
+        case Difficulty::Hard:   return "Dificil";
+    }
+    return "Medio";
+}
+
 enum class SkillKind : std::uint8_t {
     FireballQ = 0,
     VolleyW = 1,
     FlashE = 2,
+    ChaosR = 3,
 };
 
 enum class VisualEventKind : std::uint32_t {
@@ -25,17 +41,45 @@ enum class VisualEventKind : std::uint32_t {
     FlashDest = 7,
     RockHit = 8,
     PlayerHit = 9,
+    ChaosExplosion = 10,
+    RockDestroy = 11,
+    RockSpawn = 12,
+};
+
+enum class AudioCueKind : std::uint8_t {
+    CastQ = 0,
+    CastW = 1,
+    CastE = 2,
+    FireballImpact = 3,
+    VolleyImpact = 4,
+    NpcDeath = 5,
+    RockImpact = 6,
+    MoveClick = 7,
+    PlayerDefeated = 8,
+    CastR = 9,
+    RockBreak = 10,
+    RockSpawn = 11,
+};
+
+struct AudioCue {
+    AudioCueKind kind{AudioCueKind::CastQ};
+    Vec2 pos{0.0f, 0.0f};
+    float gain{1.0f};
 };
 
 struct RockObstacle {
+    std::uint32_t id{0};
     Vec2 pos{0.0f, 0.0f};
     float radius{22.0f};
+    int hp{5};
+    int maxHp{5};
+    float hitFlash{0.0f};
 };
 
 struct ArenaConfig {
     float width{960.0f};
     float height{540.0f};
-    float borderMargin{26.0f};
+    float borderMargin{28.0f};
 
     // Player tuning (snappy LoL-style kiting)
     float playerSpeed{225.0f};
@@ -54,21 +98,33 @@ struct ArenaConfig {
     float wRadius{8.5f};
     float wRange{480.0f};
     int wCount{5};
-    float wSpreadRadians{0.60f}; // ~34 deg cone
+    float wSpreadRadians{0.60f};
 
     // E: Flash / Arcane Shift
     float eCooldown{4.00f};
     float eMaxRange{180.0f};
     float eInvulnDuration{0.15f};
 
+    // R: Chaos Ultimate Explosion (30s cooldown)
+    float rCooldown{30.0f};
+    float rBlastRadius{265.0f};
+    float rInvulnDuration{0.28f};
+    int rRockDamage{4};
+
+    // Destructible rocks
+    int rockMaxHp{3};
+    int rockWaveCount{5};
+    float rockRespawnDelay{1.35f};
+
     // NPC wave & cadence tuning
     float npcBaseSpeed{88.0f};
     float npcMaxSpeed{165.0f};
     float npcRadius{13.5f};
-    float baseSpawnInterval{1.85f};
+    float baseSpawnInterval{1.80f};
     float minSpawnInterval{0.42f};
-    float npcMinSpawnDist{380.0f};     // always spawn far away from player
-    float npcSpawnOffscreen{24.0f};    // march in smoothly from beyond arena borders
+    float npcMinSpawnDist{380.0f};
+    float npcSpawnOffscreen{24.0f};
+    float pairChance{0.24f};
     int maxActiveNpcs{18};
 };
 
@@ -86,13 +142,17 @@ struct Player {
     float moveMarkerTimer{0.0f};
     Vec2 moveMarkerPos{480.0f, 270.0f};
 
-    // Flash afterimage effect
     Vec2 flashGhostPos{480.0f, 270.0f};
     float flashGhostTimer{0.0f};
+
+    // Chaos R shockwave ring visual state
+    Vec2 chaosRingPos{480.0f, 270.0f};
+    float chaosRingTimer{0.0f};
 
     float qCooldownLeft{0.0f};
     float wCooldownLeft{0.0f};
     float eCooldownLeft{0.0f};
+    float rCooldownLeft{0.0f};
 };
 
 struct Npc {
@@ -133,6 +193,8 @@ struct InputState {
     bool castQ{false};
     bool castW{false};
     bool castE{false};
+    bool castR{false};
+    bool stopMove{false};
     bool restart{false};
 };
 

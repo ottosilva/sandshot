@@ -399,13 +399,22 @@ game::Vec2 VulkanEngine::screenToArena(float mx, float my, float arenaW, float a
     const float px = mx * scaleX;
     const float py = my * scaleY;
 
-    const float u = (px - static_cast<float>(m_viewport.x)) / static_cast<float>(std::max(1, m_viewport.w));
-    const float v = (py - static_cast<float>(m_viewport.y)) / static_cast<float>(std::max(1, m_viewport.h));
+    const float sx = (px - static_cast<float>(m_viewport.x)) / static_cast<float>(std::max(1, m_viewport.w));
+    const float sy = (py - static_cast<float>(m_viewport.y)) / static_cast<float>(std::max(1, m_viewport.h));
 
-    return {
-        std::clamp(u, 0.0f, 1.0f) * arenaW,
-        std::clamp(v, 0.0f, 1.0f) * arenaH
-    };
+    // Exact inverse of the 2.5D tilted perspective projection (matches shaders/common/types.glsl!)
+    constexpr float kD0 = 1.24f;
+    constexpr float kD1 = 0.78f;
+    constexpr float kTopY = 0.11f;
+    constexpr float kBotY = 0.94f;
+    constexpr float kScaleX = 1.00f;
+
+    const float tNorm = std::clamp((sy - kTopY) / (kBotY - kTopY), 0.0f, 1.0f);
+    const float v = (tNorm * kD0) / (kD1 + tNorm * (kD0 - kD1));
+    const float d = kD0 + (kD1 - kD0) * v;
+    const float u = std::clamp(0.5f + (sx - 0.5f) * (d / kScaleX), 0.0f, 1.0f);
+
+    return {u * arenaW, v * arenaH};
 }
 
 bool VulkanEngine::initCommandsAndSync() {
@@ -511,6 +520,7 @@ bool VulkanEngine::initDescriptorsAndPipelines() {
     addBinding(22, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // uBloomA
     addBinding(23, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// sBloomA
     addBinding(24, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // uOutput
+    addBinding(25, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // uJfaScratch
 
     VkDescriptorSetLayoutCreateInfo dslInfo{};
     dslInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -583,16 +593,60 @@ bool VulkanEngine::initImGui() {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr; // keep workspace clean
+
+    // Load crisp TrueType game fonts across Arch/Omarchy, Debian/Ubuntu, and Fedora (with safe fallback)
+    namespace fs = std::filesystem;
+    auto findFirstFont = [&](std::initializer_list<const char*> candidates) -> const char* {
+        for (const char* path : candidates) {
+            if (fs::exists(path)) return path;
+        }
+        return nullptr;
+    };
+
+    const char* uiFontPath = findFirstFont({
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+    });
+    const char* titleFontPath = findFirstFont({
+        "/usr/share/fonts/noto/NotoSans-Black.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Black.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Black.ttf",
+        uiFontPath ? uiFontPath : "",
+    });
+
+    if (uiFontPath) {
+        io.Fonts->AddFontFromFileTTF(uiFontPath, 18.0f);
+    } else {
+        io.Fonts->AddFontDefault();
+    }
+    if (titleFontPath && titleFontPath[0] != '\0') {
+        io.Fonts->AddFontFromFileTTF(titleFontPath, 44.0f);
+    }
+
     ImGui::StyleColorsDark();
 
     ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 8.0f;
-    style.FrameRounding = 5.0f;
-    style.GrabRounding = 4.0f;
-    style.WindowBorderSize = 1.0f;
-    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.05f, 0.07f, 0.10f, 0.88f);
-    style.Colors[ImGuiCol_Border] = ImVec4(0.76f, 0.62f, 0.28f, 0.55f);
-    style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.10f, 0.15f, 0.22f, 0.96f);
+    style.WindowRounding = 12.0f;
+    style.FrameRounding = 7.0f;
+    style.GrabRounding = 6.0f;
+    style.WindowPadding = ImVec2(22.0f, 20.0f);
+    style.ItemSpacing = ImVec2(10.0f, 10.0f);
+    style.WindowBorderSize = 1.5f;
+    style.Colors[ImGuiCol_WindowBg]        = ImVec4(0.06f, 0.09f, 0.14f, 0.94f);
+    style.Colors[ImGuiCol_Border]          = ImVec4(0.86f, 0.70f, 0.30f, 0.78f);
+    style.Colors[ImGuiCol_TitleBgActive]   = ImVec4(0.10f, 0.16f, 0.24f, 0.98f);
+    style.Colors[ImGuiCol_Button]          = ImVec4(0.14f, 0.22f, 0.33f, 0.92f);
+    style.Colors[ImGuiCol_ButtonHovered]   = ImVec4(0.22f, 0.34f, 0.48f, 0.98f);
+    style.Colors[ImGuiCol_ButtonActive]    = ImVec4(0.18f, 0.30f, 0.44f, 1.00f);
+    style.Colors[ImGuiCol_FrameBg]         = ImVec4(0.11f, 0.17f, 0.26f, 0.92f);
+    style.Colors[ImGuiCol_FrameBgHovered]  = ImVec4(0.16f, 0.25f, 0.38f, 0.96f);
+    style.Colors[ImGuiCol_SliderGrab]      = ImVec4(0.92f, 0.75f, 0.28f, 1.00f);
+    style.Colors[ImGuiCol_CheckMark]       = ImVec4(0.96f, 0.80f, 0.32f, 1.00f);
+    style.Colors[ImGuiCol_Text]            = ImVec4(0.95f, 0.96f, 0.98f, 1.00f);
 
     if (!ImGui_ImplSDL3_InitForVulkan(m_window)) {
         std::cerr << "ImGui_ImplSDL3_InitForVulkan failed\n";
@@ -722,6 +776,7 @@ void VulkanEngine::createSimResources(std::uint32_t simW, std::uint32_t simH, st
     m_pressImg[0]        = createImage2D(fluidW, fluidH, VK_FORMAT_R32_SFLOAT, kStorageClear);
     m_pressImg[1]        = createImage2D(fluidW, fluidH, VK_FORMAT_R32_SFLOAT, kStorageClear);
     m_obstacleSdfImg     = createImage2D(fluidW, fluidH, VK_FORMAT_R16G16B16A16_SFLOAT, kStorageClear);
+    m_jfaScratchImg      = createImage2D(fluidW, fluidH, VK_FORMAT_R16G16B16A16_SFLOAT, kStorageClear);
 
     m_hdrImg             = createImage2D(simW, simH, VK_FORMAT_R16G16B16A16_SFLOAT, kStorageSampled);
     m_bloomAImg          = createImage2D(std::max(1u, simW / 2), std::max(1u, simH / 2),
@@ -759,6 +814,7 @@ void VulkanEngine::createSimResources(std::uint32_t simW, std::uint32_t simH, st
         toGeneral(m_pressImg[0]);
         toGeneral(m_pressImg[1]);
         toGeneral(m_obstacleSdfImg);
+        toGeneral(m_jfaScratchImg);
         toGeneral(m_hdrImg);
         toGeneral(m_bloomAImg);
         toGeneral(m_outputImg);
@@ -777,6 +833,7 @@ void VulkanEngine::destroySimResources() {
     destroyImage(m_pressImg[0]);
     destroyImage(m_pressImg[1]);
     destroyImage(m_obstacleSdfImg);
+    destroyImage(m_jfaScratchImg);
     destroyImage(m_hdrImg);
     destroyImage(m_bloomAImg);
     destroyImage(m_outputImg);
@@ -841,6 +898,7 @@ void VulkanEngine::updateDescriptorSets() {
         writeImg(22, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_bloomAImg,          VK_NULL_HANDLE);
         writeImg(23, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_bloomAImg,          m_linearClampSampler);
         writeImg(24, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_outputImg,          VK_NULL_HANDLE);
+        writeImg(25, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_jfaScratchImg,      VK_NULL_HANDLE);
 
         vkUpdateDescriptorSets(m_device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
@@ -966,8 +1024,10 @@ void VulkanEngine::resetTerrain(const std::vector<game::RockObstacle>& rocks) {
     for (std::uint32_t i = 0; i < initParams.entityCount; ++i) {
         sim::GpuEntity e{};
         e.pos = rocks[i].pos;
+        e.facing = {static_cast<float>(rocks[i].hp) / static_cast<float>(std::max(1, rocks[i].maxHp)), rocks[i].hitFlash};
         e.radius = rocks[i].radius;
         e.kind = 4u; // rock
+        e.flags = rocks[i].id;
         rockEntities.push_back(e);
     }
 
@@ -1018,20 +1078,18 @@ void VulkanEngine::resetTerrain(const std::vector<game::RockObstacle>& rocks) {
         vkCmdDispatch(cmd, divCeil(m_simW, 8), divCeil(m_simH, 8), 1);
         cmdComputeBarrier(cmd);
 
-        // 2. Bake 2D Obstacle SDF via Jump Flooding Algorithm (JFA) at fluid resolution
-        //    Pass 0 (aux0=0): seed obstacles into uDye0; JFA passes ping-pong uDye0<->uDye1;
-        //    Final pass (aux0=2): write clean Euclidean SDF + solid mask to uObstacleSdf, then zero uDye0/1.
+        // 2. Bake 2D Obstacle SDF via JFA using dedicated uObstacleSdf <-> uJfaScratch (never touches smoke!)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeJfaSdf);
         const std::uint32_t gx = divCeil(m_fluidW, 8);
         const std::uint32_t gy = divCeil(m_fluidH, 8);
 
-        // Seed pass
+        // Seed pass into uObstacleSdf
         pc = {0, 0, 0, initParams.entityCount};
         vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         vkCmdDispatch(cmd, gx, gy, 1);
         cmdComputeBarrier(cmd);
 
-        // JFA jumps: 128, 64, 32, 16, 8, 4, 2, 1 (8 passes -> ends in parity 0)
+        // 8 JFA jumps: 128 -> 1 (even count ends back in uObstacleSdf)
         std::uint32_t parity = 0;
         for (std::uint32_t step = 128; step >= 1; step >>= 1) {
             pc = {step, parity, 1, initParams.entityCount};
@@ -1041,23 +1099,10 @@ void VulkanEngine::resetTerrain(const std::vector<game::RockObstacle>& rocks) {
             parity ^= 1u;
         }
 
-        // Finalize SDF into uObstacleSdf
+        // Finalize clean signed distance + solid mask into uObstacleSdf
         pc = {0, parity, 2, initParams.entityCount};
         vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         vkCmdDispatch(cmd, gx, gy, 1);
-
-        // Clear temporary JFA scratch uDye0/uDye1 back to zero for clean smoke/fire start
-        VkMemoryBarrier2 postJfa{};
-        postJfa.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-        postJfa.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        postJfa.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        postJfa.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        postJfa.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        dep.pMemoryBarriers = &postJfa;
-        vkCmdPipelineBarrier2(cmd, &dep);
-
-        vkCmdClearColorImage(cmd, m_dyeImg[0].image, VK_IMAGE_LAYOUT_GENERAL, &zeroFloat, 1, &range);
-        vkCmdClearColorImage(cmd, m_dyeImg[1].image, VK_IMAGE_LAYOUT_GENERAL, &zeroFloat, 1, &range);
     });
 }
 
@@ -1105,6 +1150,7 @@ void VulkanEngine::renderFrame(
     const std::vector<sim::GpuEntity>& entities,
     const std::vector<sim::GpuHitbox>& hitboxes,
     const SimTuning& tuning,
+    bool refreshObstaclesSdf,
     const std::function<void()>& buildImGuiFn
 ) {
     if (m_resizePending) {
@@ -1186,6 +1232,29 @@ void VulkanEngine::renderFrame(
     const std::uint32_t fgy = divCeil(m_fluidH, 8);
     const std::uint32_t sgx = divCeil(m_simW, 8);
     const std::uint32_t sgy = divCeil(m_simH, 8);
+
+    // Inline zero-stall JFA Obstacle SDF refresh whenever a boulder breaks or new boulders spawn!
+    if (refreshObstaclesSdf) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeJfaSdf);
+        sim::PushConstants jpc{0, 0, 0, params.entityCount};
+        vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(jpc), &jpc);
+        vkCmdDispatch(cmd, fgx, fgy, 1);
+        cmdComputeBarrier(cmd);
+
+        std::uint32_t jpar = 0;
+        for (std::uint32_t step = 128; step >= 1; step >>= 1) {
+            jpc = {step, jpar, 1, params.entityCount};
+            vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(jpc), &jpc);
+            vkCmdDispatch(cmd, fgx, fgy, 1);
+            cmdComputeBarrier(cmd);
+            jpar ^= 1u;
+        }
+
+        jpc = {0, jpar, 2, params.entityCount};
+        vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(jpc), &jpc);
+        vkCmdDispatch(cmd, fgx, fgy, 1);
+        cmdComputeBarrier(cmd);
+    }
 
     // === STAGE 1: Fluid Inject + Semi-Lagrangian Advect ===
     {

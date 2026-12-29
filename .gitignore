@@ -27,3 +27,4 @@ compile_commands.json
 # OS / misc
 .DS_Store
 *.log
+sandshot_settings.cfg

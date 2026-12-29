@@ -3,8 +3,6 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// Injects swept-segment velocity impulses, radial shockwaves, and luminous fire/smoke dye
-// from Q/W/E abilities, NPC deaths, footsteps, and burning pixel-sand terrain cells!
 void main() {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     ivec2 dim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
@@ -24,7 +22,7 @@ void main() {
     vec2 arenaPos = fluidToArena(vec2(coord) + 0.5);
     float fluidScale = float(uParams.fluidWidth) / uParams.arenaWidth;
 
-    // 1. Continuous subtle thermal plumes rising from burning terrain pixels (sand <-> fluid coupling!)
+    // Continuous thermal smoke plumes rising from burning pixel-sand cells
     ivec2 sandCoord = clamp(ivec2(vec2(coord) * vec2(uParams.simWidth, uParams.simHeight) / vec2(dim)),
                             ivec2(0), ivec2(uParams.simWidth - 1u, uParams.simHeight - 1u));
     uint scell = (pc.aux0 == 0u) ? imageLoad(uSand0, sandCoord).r : imageLoad(uSand1, sandCoord).r;
@@ -32,24 +30,22 @@ void main() {
     if (smat == MAT_FIRE || smat == MAT_EMBER) {
         float heat = float(cellHeat(scell)) / 255.0;
         float swirl = (hashFloat(uvec3(coord, uParams.frameIndex)) - 0.5) * 2.0;
-        // Subtle rising smoky swirl from burning grass/embers
-        vel += vec2(swirl * 0.45, -0.55) * heat;
+        vel += vec2(swirl * 0.48, -0.75) * heat;
         if (smat == MAT_FIRE) {
-            dye.rgb += vec3(0.45, 0.16, 0.03) * heat * 0.35;
-            dye.a   += 0.24 * heat;
+            dye.rgb += vec3(0.45, 0.16, 0.03) * heat * 0.36;
+            dye.a   += 0.28 * heat;
         } else {
-            dye.rgb += vec3(0.10, 0.08, 0.09) * heat * 0.25;
-            dye.a   += 0.12 * heat;
+            dye.rgb += vec3(0.09, 0.08, 0.10) * heat * 0.24;
+            dye.a   += 0.14 * heat;
         }
     }
 
-    // 2. Active gameplay emitters (swept sdSegment prevents tunneling on fast projectiles!)
     uint count = uParams.emitterCount;
     for (uint i = 0u; i < count; ++i) {
         GpuEmitter e = emitters[i];
         float r = max(e.radius, 2.0);
         float d = sdSegment(arenaPos, e.prevPos, e.pos);
-        if (d > r * 2.6) continue;
+        if (d > r * 2.8) continue;
 
         float g = exp(-(d * d) / (2.0 * (r * 0.58) * (r * 0.58)));
         vec2 fromCenter = arenaPos - e.pos;
@@ -57,32 +53,41 @@ void main() {
         vec2 radial = (distC > 1e-4) ? (fromCenter / distC) : e.dir;
 
         if (e.kind == EV_FIREBALL_TRAIL) {
-            // Blazing jet wake + slight lateral curl for twin smoke vortices!
             vec2 perp = vec2(-e.dir.y, e.dir.x);
             float side = sign(dot(fromCenter, perp));
-            vel += (e.dir * 20.0 + perp * side * 6.5) * g * e.strength * fluidScale;
-            dye.rgb += vec3(2.8, 0.95, 0.18) * g * e.strength;
-            dye.a   += 1.25 * g * e.strength;
+            vel += (e.dir * 21.0 + perp * side * 7.5) * g * e.strength * fluidScale;
+            dye.rgb += vec3(2.9, 0.96, 0.18) * g * e.strength;
+            dye.a   += 1.40 * g * e.strength;
         } else if (e.kind == EV_VOLLEY_TRAIL) {
-            vel += e.dir * 15.0 * g * e.strength * fluidScale;
-            dye.rgb += vec3(2.2, 1.15, 0.24) * g * e.strength;
-            dye.a   += 0.85 * g * e.strength;
+            vel += e.dir * 16.0 * g * e.strength * fluidScale;
+            dye.rgb += vec3(2.2, 1.18, 0.26) * g * e.strength;
+            dye.a   += 0.90 * g * e.strength;
         } else if (e.kind == EV_FIREBALL_EXPLODE || e.kind == EV_PLAYER_HIT) {
             float ring = exp(-pow((distC - r * 0.45) / (r * 0.42), 2.0));
-            vel += radial * 38.0 * (g + ring * 0.7) * e.strength * fluidScale;
-            dye.rgb += vec3(3.4, 1.15, 0.22) * g * e.strength;
-            dye.a   += 2.0 * (g + ring * 0.5) * e.strength;
+            vel += radial * 40.0 * (g + ring * 0.75) * e.strength * fluidScale;
+            dye.rgb += vec3(3.5, 1.15, 0.22) * g * e.strength;
+            dye.a   += 2.2 * (g + ring * 0.55) * e.strength;
+        } else if (e.kind == EV_CHAOS_EXPLOSION) {
+            // Massive Chaos R shockwave vortex ring!
+            float ring = exp(-pow((distC - r * 0.62) / (r * 0.34), 2.0));
+            vec2 tang = vec2(-radial.y, radial.x);
+            vel += (radial * 42.0 * (g + ring) + tang * 18.0 * ring) * e.strength * fluidScale;
+            dye.rgb += mix(vec3(3.6, 0.45, 0.18), vec3(3.8, 1.85, 0.35), g) * (g + ring * 0.9) * e.strength;
+            dye.a   += 3.0 * (g + ring * 0.85) * e.strength;
         } else if (e.kind == EV_VOLLEY_HIT || e.kind == EV_ROCK_HIT) {
             vel += (radial * 20.0 + e.dir * 8.0) * g * e.strength * fluidScale;
-            dye.rgb += vec3(2.0, 0.85, 0.22) * g * e.strength;
-            dye.a   += 1.15 * g * e.strength;
+            dye.rgb += vec3(2.0, 0.88, 0.22) * g * e.strength;
+            dye.a   += 1.20 * g * e.strength;
+        } else if (e.kind == EV_ROCK_DESTROY || e.kind == EV_ROCK_SPAWN) {
+            float ring = exp(-pow((distC - r * 0.50) / (r * 0.36), 2.0));
+            vel += radial * 30.0 * (g + ring * 0.6) * e.strength * fluidScale;
+            dye.rgb += vec3(0.45, 0.40, 0.34) * (g + ring * 0.4) * e.strength;
+            dye.a   += 1.85 * (g + ring * 0.5) * e.strength;
         } else if (e.kind == EV_NPC_DEATH) {
-            // Shatter burst: crimson/fiery smoke plume + strong radial blast
-            vel += (radial * 28.0 + e.dir * 12.0) * g * e.strength * fluidScale;
-            dye.rgb += vec3(2.1, 0.34, 0.18) * g * e.strength;
-            dye.a   += 1.75 * g * e.strength;
+            vel += (radial * 29.0 + e.dir * 12.0) * g * e.strength * fluidScale;
+            dye.rgb += vec3(2.2, 0.36, 0.18) * g * e.strength;
+            dye.a   += 1.85 * g * e.strength;
         } else if (e.kind == EV_FLASH_ORIGIN || e.kind == EV_FLASH_DEST) {
-            // Iconic golden Flash vortex ring!
             vec2 flashPt = (e.kind == EV_FLASH_ORIGIN) ? e.prevPos : e.pos;
             vec2 fc = arenaPos - flashPt;
             float fd = length(fc);
@@ -93,7 +98,7 @@ void main() {
                 vec2 ftang = vec2(-frad.y, frad.x);
                 vel += (frad * 30.0 * fring + ftang * 14.0 * fg) * e.strength * fluidScale;
                 dye.rgb += vec3(2.6, 2.35, 0.42) * (fg + fring * 0.85) * e.strength;
-                dye.a   += 1.45 * (fg + fring * 0.6) * e.strength;
+                dye.a   += 1.50 * (fg + fring * 0.6) * e.strength;
             }
         } else if (e.kind == EV_FOOTSTEP) {
             vel += e.dir * 5.0 * g * e.strength * fluidScale;
@@ -102,10 +107,9 @@ void main() {
         }
     }
 
-    // Clamp peak velocity to guarantee rock-solid CFL stability
     float spd = length(vel);
     if (spd > 42.0) vel = vel * (42.0 / spd);
-    dye = min(dye, vec4(8.0, 8.0, 8.0, 4.5));
+    dye = min(dye, vec4(8.5, 8.5, 8.5, 4.8));
 
     imageStore(uVel0, coord, vec4(vel, 0.0, 0.0));
     if (pc.srcParity == 0u) imageStore(uDye0, coord, dye);

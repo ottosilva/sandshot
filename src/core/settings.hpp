@@ -1,0 +1,87 @@
+#pragma once
+
+#include "game/types.hpp"
+
+#include <SDL3/SDL_scancode.h>
+#include <SDL3/SDL_keyboard.h>
+
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+namespace sandshot::core {
+
+struct KeyBindings {
+    SDL_Scancode castQ{SDL_SCANCODE_Q};
+    SDL_Scancode castW{SDL_SCANCODE_W};
+    SDL_Scancode castE{SDL_SCANCODE_E};
+    SDL_Scancode castR{SDL_SCANCODE_R};
+    SDL_Scancode stopMove{SDL_SCANCODE_S};
+    SDL_Scancode toggleHitboxes{SDL_SCANCODE_H};
+    SDL_Scancode toggleMute{SDL_SCANCODE_M};
+    SDL_Scancode restart{SDL_SCANCODE_F5};
+
+    void resetDefaults() {
+        *this = KeyBindings{};
+    }
+
+    static std::string keyName(SDL_Scancode sc) {
+        const char* name = SDL_GetScancodeName(sc);
+        if (!name || !name[0]) return "?";
+        return std::string(name);
+    }
+};
+
+struct UserSettings {
+    game::Difficulty difficulty{game::Difficulty::Medium};
+    KeyBindings keys{};
+    float masterVolume{0.72f};
+    bool audioMuted{false};
+    bool fullscreen{true};
+
+    void save(const std::string& path = "sandshot_settings.cfg") const {
+        std::ofstream f(path);
+        if (!f) return;
+        f << "difficulty=" << static_cast<int>(difficulty) << "\n"
+          << "key_q=" << static_cast<int>(keys.castQ) << "\n"
+          << "key_w=" << static_cast<int>(keys.castW) << "\n"
+          << "key_e=" << static_cast<int>(keys.castE) << "\n"
+          << "key_r=" << static_cast<int>(keys.castR) << "\n"
+          << "key_stop=" << static_cast<int>(keys.stopMove) << "\n"
+          << "key_hitboxes=" << static_cast<int>(keys.toggleHitboxes) << "\n"
+          << "key_mute=" << static_cast<int>(keys.toggleMute) << "\n"
+          << "key_restart=" << static_cast<int>(keys.restart) << "\n"
+          << "volume=" << masterVolume << "\n"
+          << "muted=" << (audioMuted ? 1 : 0) << "\n"
+          << "fullscreen=" << (fullscreen ? 1 : 0) << "\n";
+    }
+
+    void load(const std::string& path = "sandshot_settings.cfg") {
+        std::ifstream f(path);
+        if (!f) return;
+        std::string line;
+        while (std::getline(f, line)) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string k = line.substr(0, eq);
+            const std::string v = line.substr(eq + 1);
+            try {
+                if (k == "difficulty") difficulty = static_cast<game::Difficulty>(std::clamp(std::stoi(v), 0, 2));
+                else if (k == "key_q") keys.castQ = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "key_w") keys.castW = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "key_e") keys.castE = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "key_r") keys.castR = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "key_stop") keys.stopMove = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "key_hitboxes") keys.toggleHitboxes = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "key_mute") keys.toggleMute = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "key_restart") keys.restart = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "volume") masterVolume = std::clamp(std::stof(v), 0.0f, 1.5f);
+                else if (k == "muted") audioMuted = (std::stoi(v) != 0);
+                else if (k == "fullscreen") fullscreen = (std::stoi(v) != 0);
+            } catch (...) {}
+        }
+    }
+};
+
+} // namespace sandshot::core

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <glm/geometric.hpp>
 
 namespace sandshot::game {
@@ -22,7 +23,6 @@ Vec2 rotateVec(Vec2 v, float angleRad) {
     return {v.x * c - v.y * s, v.x * s + v.y * c};
 }
 
-// Segment-circle intersection test to prevent high-speed projectile tunneling
 bool segmentCircleHit(Vec2 a, Vec2 b, Vec2 c, float radius) {
     const Vec2 ab = b - a;
     const float abLenSq = glm::dot(ab, ab);
@@ -37,32 +37,141 @@ bool segmentCircleHit(Vec2 a, Vec2 b, Vec2 c, float radius) {
 
 } // namespace
 
-ArenaWorld::ArenaWorld(ArenaConfig config, std::uint32_t seed)
-    : m_config(config), m_seed(seed ? seed : 0x5A17D507u) {
-    buildDefaultRocks();
+ArenaWorld::ArenaWorld(Difficulty diff, std::uint32_t seed)
+    : m_difficulty(diff) {
+    if (seed != 0) {
+        m_seed = seed;
+    } else {
+        std::random_device rd;
+        m_seed = rd() ^ 0x5A17D507u;
+        if (m_seed == 0) m_seed = 0x5A17D507u;
+    }
+    applyDifficultyConfig(diff);
     reset(m_seed);
+}
+
+void ArenaWorld::applyDifficultyConfig(Difficulty diff) {
+    m_difficulty = diff;
+    switch (diff) {
+        case Difficulty::Easy:
+            m_config.playerSpeed       = 240.0f;
+            m_config.npcBaseSpeed      = 68.0f;
+            m_config.npcMaxSpeed       = 128.0f;
+            m_config.baseSpawnInterval = 2.35f;
+            m_config.minSpawnInterval  = 0.72f;
+            m_config.npcMinSpawnDist   = 410.0f;
+            m_config.maxActiveNpcs     = 11;
+            m_config.pairChance        = 0.12f;
+            m_config.rockMaxHp         = 2;
+            break;
+        case Difficulty::Medium:
+            m_config.playerSpeed       = 225.0f;
+            m_config.npcBaseSpeed      = 88.0f;
+            m_config.npcMaxSpeed       = 165.0f;
+            m_config.baseSpawnInterval = 1.80f;
+            m_config.minSpawnInterval  = 0.42f;
+            m_config.npcMinSpawnDist   = 380.0f;
+            m_config.maxActiveNpcs     = 18;
+            m_config.pairChance        = 0.24f;
+            m_config.rockMaxHp         = 3;
+            break;
+        case Difficulty::Hard:
+            m_config.playerSpeed       = 225.0f;
+            m_config.npcBaseSpeed      = 114.0f;
+            m_config.npcMaxSpeed       = 208.0f;
+            m_config.baseSpawnInterval = 1.15f;
+            m_config.minSpawnInterval  = 0.25f;
+            m_config.npcMinSpawnDist   = 350.0f;
+            m_config.maxActiveNpcs     = 28;
+            m_config.pairChance        = 0.42f;
+            m_config.rockMaxHp         = 4;
+            break;
+    }
+}
+
+void ArenaWorld::setDifficulty(Difficulty diff, bool resetNow) {
+    applyDifficultyConfig(diff);
+    if (resetNow) {
+        reset();
+    } else {
+        for (auto& r : m_rocks) {
+            r.maxHp = m_config.rockMaxHp;
+            r.hp = std::min(r.hp, r.maxHp);
+        }
+    }
 }
 
 void ArenaWorld::buildDefaultRocks() {
     m_rocks.clear();
-    // Forest clearing boulders matching the Summoner's Rift clearing feel
     const float w = m_config.width;
     const float h = m_config.height;
-    m_rocks.push_back({{w * 0.625f, h * 0.455f}, 24.0f});
-    m_rocks.push_back({{w * 0.555f, h * 0.365f}, 14.0f});
-    m_rocks.push_back({{w * 0.255f, h * 0.285f}, 19.0f});
-    m_rocks.push_back({{w * 0.220f, h * 0.760f}, 22.0f});
-    m_rocks.push_back({{w * 0.765f, h * 0.720f}, 20.0f});
+    const int hp = m_config.rockMaxHp;
+    m_rocks.push_back({m_nextEntityId++, {w * 0.635f, h * 0.455f}, 24.0f, hp, hp, 0.0f});
+    m_rocks.push_back({m_nextEntityId++, {w * 0.555f, h * 0.340f}, 17.0f, hp, hp, 0.0f});
+    m_rocks.push_back({m_nextEntityId++, {w * 0.255f, h * 0.295f}, 20.0f, hp, hp, 0.0f});
+    m_rocks.push_back({m_nextEntityId++, {w * 0.220f, h * 0.745f}, 22.0f, hp, hp, 0.0f});
+    m_rocks.push_back({m_nextEntityId++, {w * 0.765f, h * 0.720f}, 21.0f, hp, hp, 0.0f});
+}
+
+void ArenaWorld::spawnRandomRocks(int count) {
+    m_rocks.clear();
+    const float w = m_config.width;
+    const float h = m_config.height;
+    const float marginX = 95.0f;
+    const float marginY = 82.0f;
+    const int hp = m_config.rockMaxHp;
+
+    for (int i = 0; i < count; ++i) {
+        const float radius = 17.0f + nextRandFloat() * 8.0f;
+        Vec2 chosen{w * 0.25f + nextRandFloat() * w * 0.5f, h * 0.25f + nextRandFloat() * h * 0.5f};
+
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            Vec2 cand{
+                marginX + nextRandFloat() * (w - 2.0f * marginX),
+                marginY + nextRandFloat() * (h - 2.0f * marginY)
+            };
+            if (glm::length(cand - m_player.pos) < 105.0f + radius) continue;
+
+            bool tooClose = false;
+            for (const auto& other : m_rocks) {
+                if (glm::length(cand - other.pos) < (radius + other.radius + 58.0f)) {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (!tooClose) {
+                chosen = cand;
+                break;
+            }
+        }
+
+        m_rocks.push_back({m_nextEntityId++, chosen, radius, hp, hp, 0.35f});
+        m_events.push_back({VisualEventKind::RockSpawn, chosen, chosen, {0.0f, -1.0f}, radius * 1.45f, 1.5f});
+        m_audioCues.push_back({AudioCueKind::RockSpawn, chosen, 0.65f});
+    }
+
+    // Push any NPCs cleanly out of newly emerged rocks
+    for (auto& npc : m_npcs) {
+        npc.pos = resolveRockCollision(npc.pos, npc.radius);
+    }
+    m_screenShake = std::max(m_screenShake, 0.38f);
+    m_obstaclesDirty = true;
 }
 
 void ArenaWorld::reset(std::uint32_t newSeed) {
     if (newSeed != 0) {
         m_seed = newSeed;
+        m_rngState = m_seed;
+    } else {
+        std::random_device rd;
+        m_seed = (m_rngState ^ rd() ^ 0x9E3779B9u);
+        if (m_seed == 0) m_seed = 0x5A17D507u;
+        m_rngState = m_seed;
     }
-    m_rngState = m_seed;
+    m_nextEntityId = 1;
 
     m_player = Player{};
-    m_player.pos = {m_config.width * 0.48f, m_config.height * 0.48f};
+    m_player.pos = {m_config.width * 0.48f, m_config.height * 0.50f};
     m_player.prevPos = m_player.pos;
     m_player.moveTarget = m_player.pos;
     m_player.radius = m_config.playerRadius;
@@ -71,20 +180,39 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_npcs.clear();
     m_projectiles.clear();
     m_events.clear();
+    m_audioCues.clear();
+
+    buildDefaultRocks();
+    m_obstaclesDirty = false; // caller runs resetTerrain()
 
     m_alive = true;
     m_score = 0;
+    m_rocksBrokenTotal = 0;
     m_survivalTime = 0.0f;
     m_spawnTimer = 1.65f;
+    m_rockRespawnTimer = 0.0f;
     m_screenShake = 0.0f;
-    m_nextEntityId = 1;
 
-    // Opening lancers march in from the far outer edges so the player has clear reaction room
+    // Opening 3 lancers enter from shuffled distinct outer edges so every run feels fresh & unpredictable
     if (m_autoSpawn) {
         const float off = m_config.npcSpawnOffscreen;
-        spawnNpcAt({m_config.width * 0.14f, -off}, m_config.npcBaseSpeed);
-        spawnNpcAt({m_config.width + off, m_config.height * 0.16f}, m_config.npcBaseSpeed * 0.98f);
-        spawnNpcAt({m_config.width * 0.86f, m_config.height + off}, m_config.npcBaseSpeed * 1.02f);
+        int sides[4]{0, 1, 2, 3};
+        for (int i = 3; i > 0; --i) {
+            const int j = static_cast<int>(nextRandFloat() * static_cast<float>(i + 1)) % (i + 1);
+            std::swap(sides[i], sides[j]);
+        }
+        for (int k = 0; k < 3; ++k) {
+            const float u = 0.10f + nextRandFloat() * 0.80f;
+            Vec2 pos{0.0f, 0.0f};
+            switch (sides[k]) {
+                case 0:  pos = {u * m_config.width, -off}; break;
+                case 1:  pos = {u * m_config.width, m_config.height + off}; break;
+                case 2:  pos = {-off, u * m_config.height}; break;
+                default: pos = {m_config.width + off, u * m_config.height}; break;
+            }
+            const float spd = m_config.npcBaseSpeed * (0.94f + 0.12f * nextRandFloat());
+            spawnNpcAt(pos, spd);
+        }
     }
 }
 
@@ -98,7 +226,8 @@ float ArenaWorld::nextRandFloat() {
 }
 
 float ArenaWorld::currentSpawnInterval() const {
-    const float difficulty = m_survivalTime * 0.015f + static_cast<float>(m_score) * 0.012f;
+    const float rampMult = (m_difficulty == Difficulty::Hard) ? 1.35f : (m_difficulty == Difficulty::Easy ? 0.70f : 1.0f);
+    const float difficulty = (m_survivalTime * 0.015f + static_cast<float>(m_score) * 0.012f) * rampMult;
     return std::max(m_config.minSpawnInterval, m_config.baseSpawnInterval / (1.0f + difficulty));
 }
 
@@ -122,6 +251,33 @@ Vec2 ArenaWorld::resolveRockCollision(Vec2 pos, float radius) const {
     return pos;
 }
 
+void ArenaWorld::damageRock(std::size_t rockIndex, int dmg, Vec2 hitPos, Vec2 hitDir) {
+    if (rockIndex >= m_rocks.size()) return;
+    auto& rock = m_rocks[rockIndex];
+    rock.hp -= dmg;
+    rock.hitFlash = 0.20f;
+
+    if (rock.hp <= 0) {
+        const Vec2 rpos = rock.pos;
+        const float rrad = rock.radius;
+        m_events.push_back({VisualEventKind::RockDestroy, rpos, rpos, hitDir, rrad * 1.55f, 2.2f});
+        m_audioCues.push_back({AudioCueKind::RockBreak, rpos, 0.96f});
+        m_screenShake = std::max(m_screenShake, 0.42f);
+
+        m_rocks.erase(m_rocks.begin() + static_cast<std::ptrdiff_t>(rockIndex));
+        ++m_rocksBrokenTotal;
+        m_obstaclesDirty = true;
+
+        if (m_rocks.empty()) {
+            m_rockRespawnTimer = m_config.rockRespawnDelay;
+        }
+    } else {
+        m_events.push_back({VisualEventKind::RockHit, hitPos, hitPos, hitDir, 20.0f, 1.35f});
+        m_audioCues.push_back({AudioCueKind::RockImpact, hitPos, 0.80f});
+        m_screenShake = std::max(m_screenShake, 0.16f);
+    }
+}
+
 bool ArenaWorld::tryCastQ(Vec2 targetWorld) {
     if (!m_alive || m_player.qCooldownLeft > 0.0f) {
         return false;
@@ -143,6 +299,7 @@ bool ArenaWorld::tryCastQ(Vec2 targetWorld) {
     m_projectiles.push_back(proj);
 
     m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 15.0f, 1.5f});
+    m_audioCues.push_back({AudioCueKind::CastQ, m_player.pos, 0.90f});
     m_screenShake = std::max(m_screenShake, 0.14f);
     return true;
 }
@@ -177,6 +334,7 @@ bool ArenaWorld::tryCastW(Vec2 targetWorld) {
 
         m_events.push_back({VisualEventKind::VolleyTrail, proj.prevPos, proj.pos, dir, 11.0f, 1.15f});
     }
+    m_audioCues.push_back({AudioCueKind::CastW, m_player.pos, 0.92f});
     m_screenShake = std::max(m_screenShake, 0.26f);
     return true;
 }
@@ -209,12 +367,77 @@ bool ArenaWorld::tryCastE(Vec2 targetWorld) {
 
     m_events.push_back({VisualEventKind::FlashOrigin, origin, dest, dir, 38.0f, 1.9f});
     m_events.push_back({VisualEventKind::FlashDest, origin, dest, dir, 42.0f, 2.2f});
+    m_audioCues.push_back({AudioCueKind::CastE, dest, 0.95f});
     m_screenShake = std::max(m_screenShake, 0.34f);
     return true;
 }
 
+bool ArenaWorld::tryCastR() {
+    if (!m_alive || m_player.rCooldownLeft > 0.0f) {
+        return false;
+    }
+
+    const Vec2 center = m_player.pos;
+    const float blastR = m_config.rBlastRadius;
+
+    m_player.rCooldownLeft = m_config.rCooldown;
+    m_player.invulnTimer = std::max(m_player.invulnTimer, m_config.rInvulnDuration);
+    m_player.castAnimTimer = 0.36f;
+    m_player.chaosRingPos = center;
+    m_player.chaosRingTimer = 0.72f;
+
+    // Massive GPU chaos detonation (shockwave + vortex fire + thousands of sparks)
+    m_events.push_back({VisualEventKind::ChaosExplosion, center, center, m_player.facing, blastR * 0.48f, 3.0f});
+    m_audioCues.push_back({AudioCueKind::CastR, center, 1.0f});
+    m_screenShake = std::max(m_screenShake, 0.95f);
+
+    // 1. Obliterate every NPC caught inside the primary chaos blast
+    std::vector<Npc> surviving;
+    surviving.reserve(m_npcs.size());
+    for (const auto& npc : m_npcs) {
+        const Vec2 d = npc.pos - center;
+        const float r = blastR + npc.radius;
+        if (glm::dot(d, d) <= r * r) {
+            ++m_score;
+            m_bestScore = std::max(m_bestScore, m_score);
+            m_events.push_back({VisualEventKind::NpcDeath, npc.pos, npc.pos, safeNormalize(d), 30.0f, 2.0f});
+            m_audioCues.push_back({AudioCueKind::NpcDeath, npc.pos, 0.72f});
+        } else {
+            surviving.push_back(npc);
+        }
+    }
+    m_npcs = std::move(surviving);
+
+    // 2. Crack or shatter rocks inside the blast wave (iterate backward to allow safe erase)
+    for (int i = static_cast<int>(m_rocks.size()) - 1; i >= 0; --i) {
+        const auto& rock = m_rocks[static_cast<std::size_t>(i)];
+        const Vec2 d = rock.pos - center;
+        const float r = blastR + rock.radius;
+        if (glm::dot(d, d) <= r * r) {
+            damageRock(static_cast<std::size_t>(i), m_config.rRockDamage, rock.pos, safeNormalize(d));
+        }
+    }
+
+    // 3. Unleash 12 radial blazing chaos fireballs outward across the entire clearing!
+    for (int i = 0; i < 12; ++i) {
+        const float a = static_cast<float>(i) * (6.2831853f / 12.0f);
+        const Vec2 dir{std::cos(a), std::sin(a)};
+        Projectile proj{};
+        proj.id = m_nextEntityId++;
+        proj.kind = SkillKind::FireballQ;
+        proj.prevPos = center + dir * 10.0f;
+        proj.pos = center + dir * 24.0f;
+        proj.vel = dir * (m_config.qSpeed * 0.92f);
+        proj.radius = m_config.qRadius * 1.15f;
+        proj.distanceLeft = m_config.qRange * 0.85f;
+        m_projectiles.push_back(proj);
+        m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 16.0f, 1.9f});
+    }
+
+    return true;
+}
+
 void ArenaWorld::triggerChaosBurst() {
-    // Fires 12 fireballs outward and spawns 8 perimeter NPCs for GPU stress testing
     for (int i = 0; i < 12; ++i) {
         const float a = static_cast<float>(i) * (6.2831853f / 12.0f);
         const Vec2 dir{std::cos(a), std::sin(a)};
@@ -232,6 +455,7 @@ void ArenaWorld::triggerChaosBurst() {
     for (int i = 0; i < 8; ++i) {
         spawnWaveNpc();
     }
+    m_audioCues.push_back({AudioCueKind::CastR, m_player.pos, 0.85f});
     m_screenShake = std::max(m_screenShake, 0.45f);
 }
 
@@ -253,7 +477,6 @@ void ArenaWorld::spawnNpcAt(Vec2 pos, float speedOverride) {
 }
 
 void ArenaWorld::spawnWaveNpc() {
-    // Soft progressive cap so the arena keeps clean rhythmic pacing
     const int allowedNow = std::min(m_config.maxActiveNpcs, 5 + static_cast<int>(m_score / 2));
     if (static_cast<int>(m_npcs.size()) >= allowedNow) {
         return;
@@ -266,14 +489,13 @@ void ArenaWorld::spawnWaveNpc() {
 
     auto sampleEdge = [&](int side, float u) -> Vec2 {
         switch (side) {
-            case 0:  return {u * w, -off};           // beyond top edge
-            case 1:  return {u * w, h + off};        // beyond bottom edge
-            case 2:  return {-off, u * h};           // beyond left edge
-            default: return {w + off, u * h};        // beyond right edge
+            case 0:  return {u * w, -off};
+            case 1:  return {u * w, h + off};
+            case 2:  return {-off, u * h};
+            default: return {w + off, u * h};
         }
     };
 
-    // Sample perimeter candidates and pick one strictly far from the player (and not stacked on another NPC)
     Vec2 bestPos = sampleEdge(0, 0.5f);
     int bestSide = 0;
     float bestScore = -1.0f;
@@ -289,7 +511,6 @@ void ArenaWorld::spawnWaveNpc() {
             minNpcDist = std::min(minNpcDist, glm::length(cand - existing.pos));
         }
 
-        // Strongly prefer spots past minDist and separated from other incoming NPCs
         const float score = distPlayer + std::min(minNpcDist, 140.0f) * 0.85f;
         if (distPlayer >= minDist && minNpcDist >= 72.0f) {
             bestPos = cand;
@@ -305,8 +526,7 @@ void ArenaWorld::spawnWaveNpc() {
 
     spawnNpcAt(bestPos);
 
-    // Occasional flank pair at higher score, offset cleanly along the same outer edge
-    if (m_score >= 8 && static_cast<int>(m_npcs.size()) < allowedNow && nextRandFloat() < 0.24f) {
+    if (m_score >= 6 && static_cast<int>(m_npcs.size()) < allowedNow && nextRandFloat() < m_config.pairChance) {
         const Vec2 edgeTangent = (bestSide == 0 || bestSide == 1) ? Vec2{1.0f, 0.0f} : Vec2{0.0f, 1.0f};
         const float sign = (nextRandFloat() < 0.5f) ? -1.0f : 1.0f;
         Vec2 pairPos = bestPos + edgeTangent * (sign * 48.0f);
@@ -326,20 +546,31 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     m_player.qCooldownLeft = std::max(0.0f, m_player.qCooldownLeft - dt);
     m_player.wCooldownLeft = std::max(0.0f, m_player.wCooldownLeft - dt);
     m_player.eCooldownLeft = std::max(0.0f, m_player.eCooldownLeft - dt);
+    m_player.rCooldownLeft = std::max(0.0f, m_player.rCooldownLeft - dt);
     m_player.invulnTimer = std::max(0.0f, m_player.invulnTimer - dt);
     m_player.castAnimTimer = std::max(0.0f, m_player.castAnimTimer - dt);
     m_player.moveMarkerTimer = std::max(0.0f, m_player.moveMarkerTimer - dt);
     m_player.flashGhostTimer = std::max(0.0f, m_player.flashGhostTimer - dt);
+    m_player.chaosRingTimer = std::max(0.0f, m_player.chaosRingTimer - dt);
 
-    if (input.rightClickPressed || input.rightClickHeld) {
+    if (input.stopMove) {
+        if (m_player.hasMoveTarget) {
+            m_events.push_back({VisualEventKind::Footstep, m_player.prevPos, m_player.pos, -m_player.facing, 7.5f, 0.55f});
+        }
+        m_player.hasMoveTarget = false;
+        m_player.moveTarget = m_player.pos;
+        m_player.moveMarkerTimer = 0.0f;
+    } else if (input.rightClickPressed || input.rightClickHeld) {
         m_player.moveTarget = clampToArena(input.cursorWorld, m_player.radius);
         m_player.hasMoveTarget = true;
         if (input.rightClickPressed) {
             m_player.moveMarkerPos = m_player.moveTarget;
             m_player.moveMarkerTimer = 0.40f;
+            m_audioCues.push_back({AudioCueKind::MoveClick, m_player.moveTarget, 0.55f});
         }
     }
 
+    if (input.castR) tryCastR();
     if (input.castE) tryCastE(input.cursorWorld);
     if (input.castQ) tryCastQ(input.cursorWorld);
     if (input.castW) tryCastW(input.cursorWorld);
@@ -389,11 +620,11 @@ void ArenaWorld::updateProjectiles(float dt) {
                        proj.pos.y < 6.0f || proj.pos.y > m_config.height - 6.0f;
 
         if (!destroy) {
-            for (const auto& rock : m_rocks) {
+            for (std::size_t rIdx = 0; rIdx < m_rocks.size(); ++rIdx) {
+                const auto& rock = m_rocks[rIdx];
                 if (segmentCircleHit(proj.prevPos, proj.pos, rock.pos, proj.radius + rock.radius)) {
                     destroy = true;
-                    m_events.push_back({VisualEventKind::RockHit, proj.prevPos, proj.pos, -dir, 20.0f, 1.3f});
-                    m_screenShake = std::max(m_screenShake, 0.16f);
+                    damageRock(rIdx, 1, proj.pos, -dir);
                     break;
                 }
             }
@@ -408,6 +639,7 @@ void ArenaWorld::updateProjectiles(float dt) {
 
                     if (proj.kind == SkillKind::FireballQ) {
                         m_events.push_back({VisualEventKind::FireballExplode, proj.prevPos, proj.pos, dir, 34.0f, 2.0f});
+                        m_audioCues.push_back({AudioCueKind::FireballImpact, proj.pos, 1.0f});
                         m_screenShake = std::max(m_screenShake, 0.35f);
                         for (std::size_t j = 0; j < m_npcs.size(); ++j) {
                             if (npcKilled[j]) continue;
@@ -419,6 +651,7 @@ void ArenaWorld::updateProjectiles(float dt) {
                         }
                     } else {
                         m_events.push_back({VisualEventKind::VolleyHit, proj.prevPos, proj.pos, dir, 22.0f, 1.4f});
+                        m_audioCues.push_back({AudioCueKind::VolleyImpact, proj.pos, 0.82f});
                         m_screenShake = std::max(m_screenShake, 0.22f);
                     }
                     break;
@@ -447,6 +680,7 @@ void ArenaWorld::updateProjectiles(float dt) {
             m_bestScore = std::max(m_bestScore, m_score);
             const Vec2 awayDir = safeNormalize(m_npcs[i].pos - m_player.pos);
             m_events.push_back({VisualEventKind::NpcDeath, m_npcs[i].pos, m_npcs[i].pos, awayDir, 28.0f, 1.85f});
+            m_audioCues.push_back({AudioCueKind::NpcDeath, m_npcs[i].pos, 0.88f});
         } else {
             survivingNpcs.push_back(m_npcs[i]);
         }
@@ -476,7 +710,6 @@ void ArenaWorld::updateNpcs(float dt) {
         npc.vel = moveDir * npc.speed;
         npc.pos += npc.vel * dt;
         npc.pos = resolveRockCollision(npc.pos, npc.radius);
-        // Allow NPCs to enter smoothly from beyond the border without snapping inside
         const float outerPad = m_config.npcSpawnOffscreen + 20.0f;
         npc.pos.x = std::clamp(npc.pos.x, -outerPad, m_config.width + outerPad);
         npc.pos.y = std::clamp(npc.pos.y, -outerPad, m_config.height + outerPad);
@@ -496,8 +729,22 @@ void ArenaWorld::updateNpcs(float dt) {
                 m_alive = false;
                 m_screenShake = 0.85f;
                 m_events.push_back({VisualEventKind::PlayerHit, m_player.pos, m_player.pos, safeNormalize(d), 46.0f, 2.5f});
+                m_audioCues.push_back({AudioCueKind::PlayerDefeated, m_player.pos, 1.0f});
                 break;
             }
+        }
+    }
+}
+
+void ArenaWorld::updateRocks(float dt) {
+    for (auto& rock : m_rocks) {
+        rock.hitFlash = std::max(0.0f, rock.hitFlash - dt);
+    }
+
+    if (m_rocks.empty() && m_rockRespawnTimer > 0.0f) {
+        m_rockRespawnTimer -= dt;
+        if (m_rockRespawnTimer <= 0.0f) {
+            spawnRandomRocks(m_config.rockWaveCount);
         }
     }
 }
@@ -518,6 +765,7 @@ void ArenaWorld::step(float dt, const InputState& input) {
     updatePlayer(dt, input);
     updateProjectiles(dt);
     updateNpcs(dt);
+    updateRocks(dt);
 
     if (m_alive && m_autoSpawn) {
         m_spawnTimer -= dt;
@@ -532,6 +780,18 @@ std::vector<VisualEvent> ArenaWorld::consumeEvents() {
     std::vector<VisualEvent> out;
     out.swap(m_events);
     return out;
+}
+
+std::vector<AudioCue> ArenaWorld::consumeAudioCues() {
+    std::vector<AudioCue> out;
+    out.swap(m_audioCues);
+    return out;
+}
+
+bool ArenaWorld::consumeObstaclesDirty() {
+    const bool dirty = m_obstaclesDirty;
+    m_obstaclesDirty = false;
+    return dirty;
 }
 
 std::vector<HitboxDebug> ArenaWorld::collectHitboxes() const {

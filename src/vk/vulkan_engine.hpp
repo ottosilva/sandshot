@@ -40,8 +40,8 @@ struct SimTuning {
     float fluidDissipation{0.988f};
     float dyeDissipation{0.960f};
     float fireSpread{0.24f};
-    float bloomIntensity{0.78f};
-    float ambientLight{0.44f};
+    float bloomIntensity{0.76f};
+    float ambientLight{0.66f};
     bool showHitboxes{false};
     bool showFluidDebug{false};
     bool vsync{false};
@@ -88,6 +88,7 @@ public:
         const std::vector<sim::GpuEntity>& entities,
         const std::vector<sim::GpuHitbox>& hitboxes,
         const SimTuning& tuning,
+        bool refreshObstaclesSdf,
         const std::function<void()>& buildImGuiFn
     );
 
@@ -201,6 +202,7 @@ private:
     AllocatedImage m_divCurlImg{};
     AllocatedImage m_pressImg[2];
     AllocatedImage m_obstacleSdfImg{};
+    AllocatedImage m_jfaScratchImg{};
     AllocatedImage m_hdrImg{};
     AllocatedImage m_bloomAImg{};
     AllocatedImage m_outputImg{};

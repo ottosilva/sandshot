@@ -9,7 +9,10 @@ namespace sandshot::game {
 
 class ArenaWorld {
 public:
-    explicit ArenaWorld(ArenaConfig config = {}, std::uint32_t seed = 0x5A17D507u);
+    explicit ArenaWorld(Difficulty diff = Difficulty::Medium, std::uint32_t seed = 0);
+
+    void setDifficulty(Difficulty diff, bool resetNow = false);
+    Difficulty difficulty() const { return m_difficulty; }
 
     void reset(std::uint32_t newSeed = 0);
     void step(float dt, const InputState& input);
@@ -17,12 +20,17 @@ public:
     bool tryCastQ(Vec2 targetWorld);
     bool tryCastW(Vec2 targetWorld);
     bool tryCastE(Vec2 targetWorld);
+    bool tryCastR(); // Chaos Ultimate Explosion (30s CD)
 
     void spawnNpcAt(Vec2 pos, float speedOverride = -1.0f);
-    void triggerChaosBurst(); // Stress-test helper: spawns ring of fireballs + NPCs
+    void triggerChaosBurst(); // Stress-test helper
 
     std::vector<VisualEvent> consumeEvents();
+    std::vector<AudioCue> consumeAudioCues();
     std::vector<HitboxDebug> collectHitboxes() const;
+
+    // Signals VulkanEngine to refresh obstacle SDF + terrain rubble/rocks
+    bool consumeObstaclesDirty();
 
     const ArenaConfig& config() const { return m_config; }
     ArenaConfig& configMut() { return m_config; }
@@ -34,6 +42,7 @@ public:
     bool isAlive() const { return m_alive; }
     std::uint32_t score() const { return m_score; }
     std::uint32_t bestScore() const { return m_bestScore; }
+    std::uint32_t rocksBrokenTotal() const { return m_rocksBrokenTotal; }
     float survivalTime() const { return m_survivalTime; }
     float screenShake() const { return m_screenShake; }
     float currentSpawnInterval() const;
@@ -44,29 +53,38 @@ public:
     bool godMode() const { return m_godMode; }
 
 private:
+    void applyDifficultyConfig(Difficulty diff);
     void buildDefaultRocks();
+    void spawnRandomRocks(int count);
+    void damageRock(std::size_t rockIndex, int dmg, Vec2 hitPos, Vec2 hitDir);
     void updatePlayer(float dt, const InputState& input);
     void updateProjectiles(float dt);
     void updateNpcs(float dt);
+    void updateRocks(float dt);
     void spawnWaveNpc();
     Vec2 resolveRockCollision(Vec2 pos, float radius) const;
     Vec2 clampToArena(Vec2 pos, float radius) const;
     float nextRandFloat();
 
+    Difficulty m_difficulty{Difficulty::Medium};
     ArenaConfig m_config;
     Player m_player;
     std::vector<Npc> m_npcs;
     std::vector<Projectile> m_projectiles;
     std::vector<RockObstacle> m_rocks;
     std::vector<VisualEvent> m_events;
+    std::vector<AudioCue> m_audioCues;
 
     bool m_alive{true};
     bool m_autoSpawn{true};
     bool m_godMode{false};
+    bool m_obstaclesDirty{false};
     std::uint32_t m_score{0};
     std::uint32_t m_bestScore{0};
+    std::uint32_t m_rocksBrokenTotal{0};
     float m_survivalTime{0.0f};
     float m_spawnTimer{0.0f};
+    float m_rockRespawnTimer{0.0f};
     float m_screenShake{0.0f};
     std::uint32_t m_nextEntityId{1};
     std::uint32_t m_seed{0x5A17D507u};
