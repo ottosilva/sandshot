@@ -311,9 +311,10 @@ void ArenaWorld::spawnHeartPickup() {
     m_heart.pos = bestPos;
     m_heart.radius = m_config.heartPickupRadius;
     m_heart.age = 0.0f;
+    m_heart.shimmerAccum = 0.0f;
 
-    m_events.push_back({VisualEventKind::HeartSpawn, bestPos, bestPos, {0.0f, -1.0f}, 36.0f, 1.8f});
-    m_audioCues.push_back({AudioCueKind::HeartPickup, bestPos, 0.72f});
+    m_events.push_back({VisualEventKind::HeartSpawn, bestPos, bestPos, {0.0f, -1.0f}, 44.0f, 2.0f});
+    m_audioCues.push_back({AudioCueKind::HeartSpawn, bestPos, 0.85f});
 }
 
 void ArenaWorld::triggerReviveAwakening() {
@@ -669,6 +670,7 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     m_player.flashGhostTimer = std::max(0.0f, m_player.flashGhostTimer - dt);
     m_player.chaosRingTimer = std::max(0.0f, m_player.chaosRingTimer - dt);
     m_player.reviveAnimTimer = std::max(0.0f, m_player.reviveAnimTimer - dt);
+    m_player.heartGrabAnimTimer = std::max(0.0f, m_player.heartGrabAnimTimer - dt);
 
     if (input.stopMove) {
         if (m_player.hasMoveTarget) {
@@ -718,15 +720,23 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     m_player.pos = resolveRockCollision(m_player.pos, m_player.radius);
     m_player.pos = clampToArena(m_player.pos, m_player.radius);
 
-    // Heart pickup check
+    // Heart pickup check + continuous shimmering beacon motes while on the ground!
     if (m_heart.active) {
         m_heart.age += dt;
+        m_heart.shimmerAccum += dt;
+        if (m_heart.shimmerAccum >= 0.16f) {
+            m_heart.shimmerAccum = 0.0f;
+            m_events.push_back({VisualEventKind::HeartSpawn, m_heart.pos, m_heart.pos, {0.0f, -1.0f}, 24.0f, 0.75f});
+        }
         const float grabR = m_player.radius + m_heart.radius;
         const Vec2 dh = m_player.pos - m_heart.pos;
         if (glm::dot(dh, dh) <= grabR * grabR) {
             m_heart.active = false;
             m_extraLives = 1;
-            m_events.push_back({VisualEventKind::HeartPickup, m_heart.pos, m_heart.pos, {0.0f, -1.0f}, 36.0f, 2.0f});
+            m_player.heartGrabPos = m_heart.pos;
+            m_player.heartGrabAnimTimer = 1.30f;
+            m_screenShake = std::max(m_screenShake, 0.24f);
+            m_events.push_back({VisualEventKind::HeartPickup, m_heart.pos, m_heart.pos, {0.0f, -1.0f}, 68.0f, 2.8f});
             m_audioCues.push_back({AudioCueKind::HeartPickup, m_heart.pos, 1.0f});
         }
     }
@@ -972,6 +982,9 @@ std::vector<HitboxDebug> ArenaWorld::collectHitboxes() const {
     }
     for (const auto& rock : m_rocks) {
         out.push_back({rock.pos, rock.radius, 4u});
+    }
+    if (m_heart.active) {
+        out.push_back({m_heart.pos, m_heart.radius, 5u});
     }
     return out;
 }

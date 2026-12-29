@@ -534,6 +534,62 @@ HudActions drawGameHudAndProfiler(
             bgDl->AddText(uiFont, 14.0f, stPos, statusCol, statusBuf);
         }
 
+        // High-Contrast Screen-Space Heart Locator (immune to bright terrain / bloom!)
+        if (world.heartPickup().active && !state.showMainMenu) {
+            const float tNow = static_cast<float>(ImGui::GetTime());
+            const float bobPx = std::sin(tNow * 6.5f) * 6.0f;
+            const auto hTop = engine.arenaToScreen(world.heartPickup().pos, 34.0f, cfg.width, cfg.height);
+            const auto hBase = engine.arenaToScreen(world.heartPickup().pos, 6.0f, cfg.width, cfg.height);
+
+            // 1. Crisp pulsing black+crimson target ring around the Heart
+            const float cyc = std::fmod(tNow * 1.15f, 1.0f);
+            const float ringR = 22.0f + cyc * 32.0f;
+            const int ringA = static_cast<int>((1.0f - cyc) * 235.0f);
+            bgDl->AddCircle({hBase.x, hBase.y}, ringR + 1.5f, IM_COL32(8, 4, 12, ringA), 32, 4.0f);
+            bgDl->AddCircle({hBase.x, hBase.y}, ringR,        IM_COL32(255, 36, 92, ringA), 32, 2.2f);
+
+            // 2. Floating dark-obsidian badge + bold downward crimson arrow right over the Heart
+            const char* tag = "VIDA EXTRA";
+            const ImVec2 tsz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, tag);
+            const ImVec2 badgeC{hTop.x, hTop.y - 26.0f + bobPx};
+            const ImVec2 bMin{badgeC.x - tsz.x * 0.5f - 10.0f, badgeC.y - tsz.y * 0.5f - 4.0f};
+            const ImVec2 bMax{badgeC.x + tsz.x * 0.5f + 10.0f, badgeC.y + tsz.y * 0.5f + 4.0f};
+            bgDl->AddRectFilled(bMin, bMax, IM_COL32(14, 6, 20, 238), 6.0f);
+            bgDl->AddRect(bMin, bMax, IM_COL32(255, 48, 102, 255), 6.0f, 0, 2.2f);
+            bgDl->AddText(uiFont, 14.0f, {badgeC.x - tsz.x * 0.5f, badgeC.y - tsz.y * 0.5f},
+                          IM_COL32(255, 236, 150, 255), tag);
+
+            // Bold downward pointer chevron below badge
+            const ImVec2 tip{hTop.x, bMax.y + 12.0f};
+            const ImVec2 lPt{hTop.x - 9.0f, bMax.y + 2.0f};
+            const ImVec2 rPt{hTop.x + 9.0f, bMax.y + 2.0f};
+            bgDl->AddTriangleFilled({lPt.x - 2, lPt.y - 1}, {rPt.x + 2, rPt.y - 1}, {tip.x, tip.y + 2.5f}, IM_COL32(8, 4, 12, 245));
+            bgDl->AddTriangleFilled(lPt, rPt, tip, IM_COL32(255, 42, 98, 255));
+
+            // 3. Orbiting crimson compass pointer around the Player pointing straight to the Heart!
+            if (world.isAlive()) {
+                const auto pScr = engine.arenaToScreen(p.pos, 12.0f, cfg.width, cfg.height);
+                const float dx = hBase.x - pScr.x;
+                const float dy = hBase.y - pScr.y;
+                const float distScr = std::hypot(dx, dy);
+                if (distScr > 78.0f) {
+                    const float ux = dx / distScr;
+                    const float uy = dy / distScr;
+                    const float px = -uy;
+                    const float py = ux;
+                    const float orbit = 46.0f + std::sin(tNow * 8.0f) * 4.0f;
+                    const ImVec2 aTip{pScr.x + ux * (orbit + 14.0f), pScr.y + uy * (orbit + 14.0f)};
+                    const ImVec2 aL{pScr.x + ux * orbit + px * 8.5f, pScr.y + uy * orbit + py * 8.5f};
+                    const ImVec2 aR{pScr.x + ux * orbit - px * 8.5f, pScr.y + uy * orbit - py * 8.5f};
+                    bgDl->AddTriangleFilled({aTip.x + ux * 2.5f, aTip.y + uy * 2.5f},
+                                            {aL.x + px * 2.0f - ux * 1.5f, aL.y + py * 2.0f - uy * 1.5f},
+                                            {aR.x - px * 2.0f - ux * 1.5f, aR.y - py * 2.0f - uy * 1.5f},
+                                            IM_COL32(10, 4, 14, 245));
+                    bgDl->AddTriangleFilled(aTip, aL, aR, IM_COL32(255, 38, 94, 255));
+                }
+            }
+        }
+
         // Bottom-center 4-Skill Ability Bar (Q, W, E, R Chaos)
         const float boxSize = std::clamp(disp.y * 0.088f, 58.0f, 78.0f);
         const float gap = 12.0f;

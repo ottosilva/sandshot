@@ -66,6 +66,7 @@ enum class AudioCueKind : std::uint8_t {
     HeartPickup = 12,
     ReviveExplosion = 13,
     RicochetQ = 14,
+    HeartSpawn = 15,
 };
 
 struct AudioCue {
@@ -121,7 +122,7 @@ struct ArenaConfig {
 
     // Second Wind / Heart Milestone
     std::uint32_t heartScoreThreshold{30};
-    float heartPickupRadius{18.0f};
+    float heartPickupRadius{28.0f};
     float awakenedEInvulnDuration{4.0f};
     float awakenedSpeedMult{1.12f};
     float awakenedQSpeedMult{1.12f};
@@ -170,6 +171,10 @@ struct Player {
     Vec2 revivePos{480.0f, 270.0f};
     float reviveAnimTimer{0.0f};
 
+    // Glorious environmental wave animation when grabbing the Heart
+    Vec2 heartGrabPos{480.0f, 270.0f};
+    float heartGrabAnimTimer{0.0f};
+
     float qCooldownLeft{0.0f};
     float wCooldownLeft{0.0f};
     float eCooldownLeft{0.0f};
@@ -179,8 +184,9 @@ struct Player {
 struct HeartPickup {
     bool active{false};
     Vec2 pos{480.0f, 270.0f};
-    float radius{16.0f};
+    float radius{28.0f};
     float age{0.0f};
+    float shimmerAccum{0.0f};
 };
 
 struct Npc {

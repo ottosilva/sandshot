@@ -126,6 +126,10 @@ layout(std140, set = 0, binding = 0) uniform SimParamsUbo {
     vec2 revivePos;
     float reviveAlpha;
     uint playerAwakened;
+
+    vec2 heartGrabPos;
+    float heartGrabAlpha;
+    float heartGrabPad;
 } uParams;
 
 layout(std430, set = 0, binding = 1) readonly buffer EmitterBuf  { GpuEmitter  emitters[];  };

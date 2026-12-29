@@ -80,6 +80,11 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
             if (normD < 0.78 && mat != MAT_WATER && rnd < 0.45) {
                 return packCell(MAT_EMBER, uint(190.0 + 60.0 * rnd), 230u, 254u, 1u);
             }
+        } else if (e.kind == EV_HEART_PICKUP) {
+            // Golden celestial embers glittering in a ring around the grabbed Heart!
+            if (normD < 1.0 && normD > 0.28 && mat != MAT_WATER && rnd < 0.42) {
+                return packCell(MAT_EMBER, uint(205.0 + 50.0 * rnd), 245u, 255u, 1u);
+            }
         } else if (e.kind == EV_VOLLEY_HIT) {
             if (normD < 0.85 && mat != MAT_WATER && rnd < 0.60) {
                 return packCell(MAT_EMBER, uint(180.0 + 60.0 * rnd), shade, aux, 1u);

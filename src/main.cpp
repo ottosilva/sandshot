@@ -517,6 +517,8 @@ int main(int argc, char** argv) {
         params.revivePos = world.player().revivePos;
         params.reviveAlpha = std::clamp(world.player().reviveAnimTimer / 0.95f, 0.0f, 1.0f);
         params.playerAwakened = world.isAwakened() ? 1u : 0u;
+        params.heartGrabPos = world.player().heartGrabPos;
+        params.heartGrabAlpha = std::clamp(world.player().heartGrabAnimTimer / 1.30f, 0.0f, 1.0f);
 
         const float shake = world.screenShake();
         if (shake > 0.001f) {

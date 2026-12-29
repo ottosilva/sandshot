@@ -382,26 +382,85 @@ std::vector<float> synthRockSpawn(float sr) {
     return buf;
 }
 
-// 12. Heart Pickup: radiant crystalline 3-note ascending chime
+// 12. Heart Pickup: GLORIOUS heavenly triumph fanfare (rapid golden harp arpeggio + warm choir/brass chord swell + bell shimmer!)
 std::vector<float> synthHeartPickup(float sr) {
-    auto buf = makeClip(0.45f);
-    const float notes[3]{587.33f, 880.0f, 1174.66f}; // D5 -> A5 -> D6
-    const float starts[3]{0.0f, 0.065f, 0.13f};
-    float ph[3]{0.0f, 0.0f, 0.0f};
+    auto buf = makeClip(1.25f);
+    NoiseGen rng{0x8E0Eu};
+    SvfFilter filtAir{};
+
+    // Sparkling D-major triumphant arpeggio (D5 -> F#5 -> A5 -> D6 -> F#6)
+    const float arpNotes[5]{587.33f, 739.99f, 880.00f, 1174.66f, 1479.98f};
+    const float arpStarts[5]{0.000f, 0.048f, 0.096f, 0.148f, 0.210f};
+    float arpPh[5]{};
+
+    // Glorious swelling angelic choir / brass chord (D3 + A3 + D4 + F#4 + A4 + D5, detuned pair for lush chorus!)
+    const float padFreqs[6]{146.83f, 220.00f, 293.66f, 369.99f, 440.00f, 587.33f};
+    float padPhA[6]{};
+    float padPhB[6]{};
 
     for (std::size_t i = 0; i < buf.size(); ++i) {
         const float t = static_cast<float>(i) / sr;
+
+        // 1. Crystalline golden harp/celesta cascade
+        float arp = 0.0f;
+        for (int k = 0; k < 5; ++k) {
+            const float lt = t - arpStarts[k];
+            if (lt < 0.0f) continue;
+            arpPh[k] += kTwoPi * arpNotes[k] / sr;
+            const float env = std::min(1.0f, lt / 0.003f) * std::exp(-lt * (k == 4 ? 3.2f : 5.2f));
+            const float bell = std::sin(arpPh[k]) * 0.62f
+                             + std::sin(arpPh[k] * 2.0f) * 0.26f
+                             + std::sin(arpPh[k] * 3.0f) * 0.12f;
+            arp += bell * env * (k == 4 ? 0.52f : 0.36f);
+        }
+
+        // 2. Radiant heavenly chord swell (blooms open then sustains gloriously!)
+        const float swellAttack = std::min(1.0f, t / 0.14f);
+        const float swellTail   = std::exp(-std::max(0.0f, t - 0.26f) * 2.35f);
+        const float padEnv      = swellAttack * swellTail;
+        float pad = 0.0f;
+        for (int k = 0; k < 6; ++k) {
+            // Subtle warm chorus detuning (+-0.35%)
+            padPhA[k] += kTwoPi * (padFreqs[k] * 0.9965f) / sr;
+            padPhB[k] += kTwoPi * (padFreqs[k] * 1.0035f) / sr;
+            const float voice = 0.5f * (std::sin(padPhA[k]) + std::sin(padPhB[k]))
+                              + 0.22f * std::sin(padPhA[k] * 2.0f) * (0.4f + 0.6f * swellAttack)
+                              + 0.08f * std::sin(padPhB[k] * 3.0f);
+            const float weight = (k == 0) ? 0.34f : (k == 5 ? 0.22f : 0.26f);
+            pad += voice * weight;
+        }
+        pad *= padEnv * 0.68f;
+
+        // 3. Soft shimmering celestial air halo
+        float lp, bp, hp;
+        filtAir.step(rng.next(), 3400.0f + 2200.0f * swellAttack, 1.8f, sr, lp, bp, hp);
+        const float halo = (bp * 0.55f + hp * 0.35f) * std::min(1.0f, t / 0.05f) * std::exp(-t * 3.4f) * 0.22f;
+
+        buf[i] = softSat(arp + pad + halo, 1.25f);
+    }
+    normalizePeak(buf, 0.94f);
+    return buf;
+}
+
+// 15. Heart Spawn Alert: crisp mystical 2-note crystalline bell so you notice the Heart dropped!
+std::vector<float> synthHeartSpawn(float sr) {
+    auto buf = makeClip(0.38f);
+    const float notes[2]{783.99f, 1174.66f}; // G5 -> D6
+    const float starts[2]{0.0f, 0.075f};
+    float ph[2]{};
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
         float sig = 0.0f;
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 2; ++k) {
             const float lt = t - starts[k];
             if (lt < 0.0f) continue;
             ph[k] += kTwoPi * notes[k] / sr;
-            const float env = std::min(1.0f, lt / 0.004f) * std::exp(-lt * 8.5f);
-            sig += (std::sin(ph[k]) * 0.65f + std::sin(ph[k] * 2.0f) * 0.25f + std::sin(ph[k] * 3.0f) * 0.10f) * env;
+            const float env = std::min(1.0f, lt / 0.003f) * std::exp(-lt * 8.5f);
+            sig += (std::sin(ph[k]) * 0.72f + std::sin(ph[k] * 2.0f) * 0.28f) * env;
         }
-        buf[i] = softSat(sig * 0.75f, 1.15f);
+        buf[i] = softSat(sig * 0.70f, 1.15f);
     }
-    normalizePeak(buf, 0.85f);
+    normalizePeak(buf, 0.78f);
     return buf;
 }
 
@@ -520,6 +579,7 @@ void SoundEngine::synthesizeAllClips() {
     m_clips[static_cast<std::size_t>(game::AudioCueKind::HeartPickup)]     = synthHeartPickup(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::ReviveExplosion)] = synthReviveExplosion(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::RicochetQ)]       = synthRicochetQ(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::HeartSpawn)]      = synthHeartSpawn(sr);
 }
 
 void SoundEngine::setMasterVolume(float vol) {

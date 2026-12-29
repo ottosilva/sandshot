@@ -130,14 +130,28 @@ void main() {
                     pt.maxLife = 0.24 + 0.30 * r3;
                     pt.life = pt.maxLife;
                     pt.color = vec4(mix(vec3(0.25, 0.92, 1.0), vec3(1.0, 0.96, 0.62), r3), 0.0);
-                } else if (e.kind == EV_HEART_SPAWN || e.kind == EV_HEART_PICKUP) {
-                    pt.pos = spawnArena + randDir * (e.radius * 0.45 * sqrt(r2));
-                    pt.vel = randDir * (65.0 + 145.0 * r2);
-                    pt.z = 8.0 + 14.0 * r1;
-                    pt.vz = 55.0 + 95.0 * r2;
-                    pt.maxLife = 0.45 + 0.50 * r3;
+                } else if (e.kind == EV_HEART_SPAWN) {
+                    // Rising ruby-gold beacon motes continuously lifting off the floating Heart!
+                    pt.pos = spawnArena + randDir * (e.radius * (0.25 + 0.65 * r2));
+                    pt.vel = randDir * (14.0 + 34.0 * r2);
+                    pt.z = 6.0 + 16.0 * r1;
+                    pt.vz = 68.0 + 95.0 * r2;
+                    pt.maxLife = 0.55 + 0.55 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(1.0, 0.14, 0.34), vec3(1.0, 0.92, 0.45), r3), 0.0);
+                    pt.color = vec4(mix(vec3(1.0, 0.16, 0.42), vec3(1.0, 0.94, 0.45), r3), 0.0);
+                } else if (e.kind == EV_HEART_PICKUP) {
+                    // Glorious soaring spiral fountain of golden & ruby voxel sparkles!
+                    pt.pos = spawnArena + randDir * (e.radius * 0.45 * sqrt(r2));
+                    vec2 tang = vec2(-randDir.y, randDir.x);
+                    pt.vel = randDir * (95.0 + 230.0 * r2) + tang * 85.0;
+                    pt.z = 8.0 + 22.0 * r1;
+                    pt.vz = 115.0 + 185.0 * r2;
+                    pt.maxLife = 0.72 + 0.78 * r3;
+                    pt.life = pt.maxLife;
+                    vec3 cGold = vec3(1.0, 0.92, 0.36);
+                    vec3 cRose = vec3(1.0, 0.24, 0.52);
+                    vec3 cPure = vec3(1.0, 0.98, 0.88);
+                    pt.color = vec4((r3 < 0.48) ? cGold : ((r3 < 0.80) ? cRose : cPure), 0.0);
                 } else if (e.kind == EV_NPC_DEATH) {
                     // Shattering 2.5D white/crimson voxel armor chunks!
                     pt.pos = pArena;

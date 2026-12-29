@@ -71,6 +71,10 @@ struct alignas(16) GpuSimParams {
     glm::vec2 revivePos{480.0f, 270.0f};
     float reviveAlpha{0.0f};
     std::uint32_t playerAwakened{0};
+
+    glm::vec2 heartGrabPos{480.0f, 270.0f};
+    float heartGrabAlpha{0.0f};
+    float heartGrabPad{0.0f};
 };
 static_assert(sizeof(GpuSimParams) % 16 == 0);
 

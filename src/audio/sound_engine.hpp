@@ -16,7 +16,7 @@ class SoundEngine {
 public:
     static constexpr int kSampleRate = 48000;
     static constexpr std::size_t kMaxVoices = 48;
-    static constexpr std::size_t kCueCount = 15;
+    static constexpr std::size_t kCueCount = 16;
 
     SoundEngine() = default;
     ~SoundEngine();

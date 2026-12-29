@@ -124,11 +124,18 @@ void main() {
             vel += (e.dir * 22.0 + perp * side * 8.0) * g * e.strength * fluidScale;
             dye.rgb += vec3(0.65, 2.25, 3.4) * g * e.strength;
             dye.a   += 1.25 * g * e.strength;
-        } else if (e.kind == EV_HEART_SPAWN || e.kind == EV_HEART_PICKUP) {
-            float ring = exp(-pow((distC - r * 0.52) / (r * 0.32), 2.0));
-            vel += radial * 24.0 * (g + ring * 0.6) * e.strength * fluidScale;
-            dye.rgb += vec3(2.8, 0.25, 0.55) * (g + ring * 0.8) * e.strength;
-            dye.a   += 1.35 * (g + ring * 0.5) * e.strength;
+        } else if (e.kind == EV_HEART_SPAWN) {
+            float ring = exp(-pow((distC - r * 0.55) / (r * 0.32), 2.0));
+            vel += radial * 12.0 * (g + ring * 0.4) * e.strength * fluidScale;
+            dye.rgb += vec3(2.2, 0.25, 0.55) * (g + ring * 0.5) * e.strength * 0.45;
+            dye.a   += 0.35 * g * e.strength;
+        } else if (e.kind == EV_HEART_PICKUP) {
+            // Glorious golden-rose radial wind swirl on heart grab!
+            float ring = exp(-pow((distC - r * 0.58) / (r * 0.34), 2.0));
+            vec2 tang = vec2(-radial.y, radial.x);
+            vel += (radial * 34.0 * (g + ring) + tang * 22.0 * ring) * e.strength * fluidScale;
+            dye.rgb += mix(vec3(3.2, 2.35, 0.45), vec3(3.0, 0.45, 0.85), ring) * (g + ring * 0.9) * e.strength;
+            dye.a   += 1.65 * (g + ring * 0.6) * e.strength;
         } else if (e.kind == EV_VOLLEY_HIT || e.kind == EV_ROCK_HIT) {
             vel += (radial * 20.0 + e.dir * 8.0) * g * e.strength * fluidScale;
             dye.rgb += vec3(2.0, 0.88, 0.22) * g * e.strength;

@@ -303,6 +303,17 @@ vec3 evalDynamicGroundLights(vec2 arenaPos, bool skipRockShadow, uint tileLightC
         }
     }
 
+    // Glorious full-arena golden-rose ambient light wave when grabbing the Heart!
+    if (uParams.heartGrabAlpha > 0.01) {
+        float progress = 1.0 - uParams.heartGrabAlpha;
+        float waveR = mix(20.0, 840.0, progress);
+        float dg = length(arenaPos - uParams.heartGrabPos);
+        float waveBand = exp(-pow((dg - waveR) / 96.0, 2.0));
+        float globalBloom = smoothstep(0.0, 0.85, uParams.heartGrabAlpha) * 0.60;
+        vec3 gloryCol = mix(vec3(1.65, 1.18, 0.36), vec3(1.85, 0.45, 0.72), 0.35 + 0.35 * sin(dg * 0.02 - uParams.time * 8.0));
+        light += gloryCol * (globalBloom + waveBand * 1.45 * uParams.heartGrabAlpha);
+    }
+
     // Active Q, W, and Floating Heart dynamic lights (only tile-culled lights!)
     for (uint ti = 0u; ti < tileLightCount; ++ti) {
         GpuEntity e = entities[sTileLights[ti]];
@@ -332,10 +343,10 @@ vec3 evalDynamicGroundLights(vec2 arenaPos, bool skipRockShadow, uint tileLightC
                 light += lcol * att * shd * (e.kind == 2u ? 1.55 : 0.92);
             }
         } else if (e.kind == 5u) {
-            if (distSq < 175.0 * 175.0) {
-                float pulse = 0.80 + 0.30 * sin(uParams.time * 6.0);
-                float att = 1.0 / (1.0 + distSq / (50.0 * 50.0));
-                light += vec3(1.85, 0.22, 0.45) * att * pulse * 1.15;
+            if (distSq < 250.0 * 250.0) {
+                float pulse = 0.85 + 0.35 * sin(uParams.time * 6.5);
+                float att = 1.0 / (1.0 + distSq / (78.0 * 78.0));
+                light += mix(vec3(2.20, 0.28, 0.58), vec3(2.05, 1.48, 0.36), 0.35) * att * pulse * 1.48;
             }
         }
     }
@@ -459,39 +470,44 @@ vec4 evalKnight25D(vec2 suv, GpuEntity e, out float sprEmissive) {
     return vec4(col, 1.0);
 }
 
-// Floating 2.5D Pixel-Voxel Ruby Heart Pickup (dropped at 30 points far from player!)
+// Prominent Floating 2.5D Pixel-Voxel Ruby Heart Pickup (unmistakable legendary drop!)
 vec4 evalHeart25D(vec2 suv, GpuEntity e, out float sprEmissive) {
     sprEmissive = 0.0;
-    float bob = 8.0 + sin(uParams.time * 5.0) * 3.5;
+    float bob = 12.0 + sin(uParams.time * 5.4) * 4.2;
     float invD;
     vec2 heartUv = projectArenaToScreenUv(e.pos, bob, invD);
 
     vec2 delta = suv - heartUv;
     float lx = (delta.x * uParams.arenaWidth)  / (kCamScaleX * invD);
     float lz = (-delta.y * uParams.arenaHeight) / (kCamLiftZ  * invD);
-    if (abs(lx) > 16.0 || abs(lz) > 16.0) return vec4(0.0);
+    if (abs(lx) > 24.0 || abs(lz) > 24.0) return vec4(0.0);
 
     float px = floor(lx / 1.45 + 0.5) * 1.45;
     float pz = floor(lz / 1.45 + 0.5) * 1.45;
 
-    // Classic heart SDF normalized to pixel-voxel grid
-    float pulse = 1.0 + 0.08 * sin(uParams.time * 7.5);
-    vec2 p = vec2(abs(px), pz) / (8.5 * pulse);
-    p.y += 0.35;
+    float beat = 1.0 + 0.11 * pow(max(0.0, sin(uParams.time * 6.5)), 2.0);
+    vec2 p = vec2(abs(px), pz) / (13.0 * beat);
+    p.y += 0.34;
     float h = (p.x * p.x + pow(p.y - sqrt(max(p.x, 0.0)) * 0.72, 2.0));
 
     if (h < 0.72) {
-        vec3 ruby = mix(vec3(0.88, 0.08, 0.20), vec3(1.55, 0.28, 0.42), clamp((p.y + 0.5) * 0.75, 0.0, 1.0));
-        // Specular glint on top-left lobe
-        if (px < -1.0 && px > -5.5 && pz > 1.5 && pz < 5.5) {
-            ruby = vec3(1.9, 1.65, 1.75);
+        // Deep hyper-saturated neon crimson (stays vivid red after ACES instead of washing to pale pink!)
+        vec3 deepRuby   = vec3(0.78, 0.01, 0.12);
+        vec3 brightRuby = vec3(1.85, 0.04, 0.24);
+        vec3 ruby = mix(deepRuby, brightRuby, clamp((p.y + 0.55) * 0.85, 0.0, 1.0));
+        if (px < -1.5 && px > -7.5 && pz > 2.4 && pz < 7.8) {
+            ruby = vec3(2.4, 1.85, 2.0); // sharp specular highlight
         }
-        sprEmissive = 1.35;
+        sprEmissive = 1.15;
         return vec4(ruby, 1.0);
     }
-    if (h < 0.96) {
-        sprEmissive = 0.85;
-        return vec4(vec3(1.35, 0.98, 0.28), 0.95); // bright golden border
+    if (h < 1.00) {
+        sprEmissive = 0.95;
+        return vec4(vec3(1.65, 1.18, 0.16), 1.0); // crisp gold rim
+    }
+    if (h < 1.38) {
+        // Thick pitch-black obsidian contour for instant contrast against sunlit grass & dirt!
+        return vec4(vec3(0.01, 0.005, 0.018), 0.98);
     }
     return vec4(0.0);
 }
@@ -712,15 +728,15 @@ void main() {
             }
         } else if (e.kind == 5u) {
             sHeartIdx = i;
-            if (e.pos.x + 175.0 >= tileRayMin.x && e.pos.x - 175.0 <= tileRayMax.x &&
-                e.pos.y + 175.0 >= tileRayMin.y && e.pos.y - 175.0 <= tileRayMax.y) {
+            if (e.pos.x + 250.0 >= tileRayMin.x && e.pos.x - 250.0 <= tileRayMax.x &&
+                e.pos.y + 250.0 >= tileRayMin.y && e.pos.y - 250.0 <= tileRayMax.y) {
                 uint slot = atomicAdd(sTileLightCount, 1u);
                 if (slot < kMaxTileLights) sTileLights[slot] = i;
             }
             float hInvD;
-            vec2 hUv = projectArenaToScreenUv(e.pos, 10.0, hInvD);
-            float hx = (18.0 * kCamScaleX * hInvD) / uParams.arenaWidth;
-            float hy = (22.0 * kCamLiftZ  * hInvD) / uParams.arenaHeight;
+            vec2 hUv = projectArenaToScreenUv(e.pos, 12.0, hInvD);
+            float hx = (26.0 * kCamScaleX * hInvD) / uParams.arenaWidth;
+            float hy = (30.0 * kCamLiftZ  * hInvD) / uParams.arenaHeight;
             if (hUv.x + hx >= tileSuvMin.x && hUv.x - hx <= tileSuvMax.x &&
                 hUv.y + hy >= tileSuvMin.y && hUv.y - hy <= tileSuvMax.y) {
                 uint slot = atomicAdd(sTileSpriteCount, 1u);
@@ -945,14 +961,41 @@ void main() {
             hdr += elecCol * (shockRing * 1.75 + coreGlow * 1.35 + boltMask * 2.7) * uParams.reviveAlpha;
         }
 
-        // Pulsing ruby-gold ground beacon ring under Heart Pickup so you spot it across the arena!
+        // Glorious Environmental Wave sweeping the entire clearing when Heart is grabbed!
+        if (uParams.heartGrabAlpha > 0.01) {
+            float progress = 1.0 - uParams.heartGrabAlpha;
+            float dg = length(groundArena - uParams.heartGrabPos);
+            float wave1 = mix(22.0, 840.0, progress);
+            float wave2 = mix(8.0,  590.0, progress);
+            float ring1 = smoothstep(30.0, 0.0, abs(dg - wave1));
+            float ring2 = smoothstep(20.0, 0.0, abs(dg - wave2));
+            float starburst = exp(-(dg * dg) / 7200.0) * smoothstep(0.35, 1.0, uParams.heartGrabAlpha);
+            float ang = atan(groundArena.y - uParams.heartGrabPos.y, groundArena.x - uParams.heartGrabPos.x);
+            float rays = pow(0.5 + 0.5 * sin(ang * 8.0 + uParams.time * 4.5), 4.0) * smoothstep(wave1 + 32.0, 0.0, dg) * 0.36;
+
+            vec3 gold = vec3(2.8, 2.15, 0.52);
+            vec3 rose = vec3(2.5, 0.42, 0.78);
+            hdr += (gold * (ring1 * 1.48 + rays + starburst * 1.85) + rose * (ring2 * 1.28)) * uParams.heartGrabAlpha;
+        }
+
+        // High-contrast dark obsidian sigil disc + neon crimson/gold rings under Heart Pickup!
         if (heartIdx != 0xFFFFFFFFu) {
             float dh = length(groundArena - entities[heartIdx].pos);
-            if (dh < 34.0) {
-                float pulseR = 14.0 + 14.0 * fract(uParams.time * 0.9);
-                float ring = smoothstep(2.6, 0.0, abs(dh - pulseR)) * (1.0 - fract(uParams.time * 0.9));
-                float baseRing = smoothstep(2.2, 0.0, abs(dh - 16.0));
-                hdr += vec3(2.1, 0.25, 0.48) * (ring * 1.2 + baseRing * 0.85);
+            if (dh < 68.0) {
+                float hRad = entities[heartIdx].radius;
+                // Darken ground strongly underneath so the crimson Heart pops against bright grass/dirt!
+                float darkHalo = smoothstep(hRad + 16.0, hRad * 0.45, dh);
+                hdr = mix(hdr, vec3(0.018, 0.006, 0.032), darkHalo * 0.84);
+
+                float cyc1 = fract(uParams.time * 1.05);
+                float cyc2 = fract(uParams.time * 1.05 + 0.50);
+                float pulse1 = smoothstep(3.8, 0.0, abs(dh - (hRad * 0.55 + 46.0 * cyc1))) * (1.0 - cyc1);
+                float pulse2 = smoothstep(3.4, 0.0, abs(dh - (hRad * 0.55 + 46.0 * cyc2))) * (1.0 - cyc2);
+                float baseRingOuter = smoothstep(4.2, 1.6, abs(dh - hRad));
+                float baseRingCore  = smoothstep(2.4, 0.0, abs(dh - hRad));
+                hdr = mix(hdr, vec3(0.01, 0.005, 0.02), baseRingOuter * 0.85);
+                hdr += vec3(2.25, 0.06, 0.28) * (pulse1 * 1.55 + baseRingCore * 1.50);
+                hdr += vec3(2.15, 1.45, 0.22) * (pulse2 * 1.15);
             }
         }
 
@@ -987,6 +1030,7 @@ void main() {
                     else if (hb.category == 2u) hcol = vec3(1.6, 0.75, 0.15);
                     else if (hb.category == 3u) hcol = vec3(1.5, 1.35, 0.20);
                     else if (hb.category == 4u) hcol = vec3(0.70, 0.80, 0.90);
+                    else if (hb.category == 5u) hcol = vec3(1.9, 0.35, 0.75);
                     hdr = mix(hdr, hcol, smoothstep(1.5, 0.25, d));
                 }
             }
@@ -1019,6 +1063,24 @@ void main() {
             vec3 smokeTint = vec3(0.07, 0.11, 0.18) + softFlame * 0.30;
             hdr = mix(hdr, smokeTint, smokeDensity);
             hdr += softFlame * 0.42;
+        }
+    }
+
+    // 3b. High-Contrast Dark-Backed Vertical Crimson-Gold Beacon Pillar above Floating Heart!
+    if (heartIdx != 0xFFFFFFFFu) {
+        float hInvD;
+        vec2 baseUv = projectArenaToScreenUv(entities[heartIdx].pos, 2.0, hInvD);
+        float dx = abs((suv.x - baseUv.x) * uParams.arenaWidth / (kCamScaleX * hInvD));
+        float dz = (baseUv.y - suv.y) * uParams.arenaHeight / (kCamLiftZ * hInvD);
+        if (dz > -4.0 && dz < 185.0 && dx < 28.0) {
+            float hFade = smoothstep(-4.0, 12.0, dz) * smoothstep(185.0, 16.0, dz);
+            float darkBack = exp(-(dx * dx) / 140.0);
+            hdr = mix(hdr, vec3(0.03, 0.008, 0.05), darkBack * hFade * 0.48);
+            float coreBeam = exp(-(dx * dx) / 18.0);
+            float softBeam = exp(-(dx * dx) / 110.0);
+            float shimmer = 0.84 + 0.24 * sin(dz * 0.14 - uParams.time * 7.2);
+            vec3 beamCol = mix(vec3(2.1, 0.06, 0.28), vec3(2.4, 1.75, 0.30), coreBeam);
+            hdr += beamCol * (coreBeam * 0.65 + softBeam * 0.34) * hFade * shimmer;
         }
     }
 

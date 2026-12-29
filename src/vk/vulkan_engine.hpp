@@ -79,6 +79,8 @@ public:
 
     // Maps SDL window pixel coordinates into logical arena coordinates (960x540)
     game::Vec2 screenToArena(float mx, float my, float arenaW, float arenaH) const;
+    // Projects 2.5D arena coordinates (pos, height z) into logical ImGui screen coordinates
+    game::Vec2 arenaToScreen(game::Vec2 arenaPos, float z, float arenaW, float arenaH) const;
     ViewportRect viewportRect() const { return m_viewport; }
 
     // Renders a full GPU simulation + lighting + bloom + ImGui HUD frame

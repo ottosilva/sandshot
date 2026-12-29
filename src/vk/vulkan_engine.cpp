@@ -417,6 +417,34 @@ game::Vec2 VulkanEngine::screenToArena(float mx, float my, float arenaW, float a
     return {u * arenaW, v * arenaH};
 }
 
+game::Vec2 VulkanEngine::arenaToScreen(game::Vec2 arenaPos, float z, float arenaW, float arenaH) const {
+    constexpr float kD0 = 1.24f;
+    constexpr float kD1 = 0.78f;
+    constexpr float kTopY = 0.11f;
+    constexpr float kBotY = 0.94f;
+    constexpr float kScaleX = 1.00f;
+    constexpr float kLiftZ = 0.92f;
+
+    const float u = arenaPos.x / std::max(1.0f, arenaW);
+    const float v = arenaPos.y / std::max(1.0f, arenaH);
+    const float d = kD0 + (kD1 - kD0) * std::clamp(v, -0.35f, 1.35f);
+    const float invD = 1.0f / std::max(d, 0.25f);
+    const float sx = 0.5f + (u - 0.5f) * (kScaleX * invD);
+    const float tNorm = (v * kD1) * invD;
+    const float sy = kTopY + (kBotY - kTopY) * tNorm - (z / std::max(1.0f, arenaH)) * (kLiftZ * invD);
+
+    const float px = static_cast<float>(m_viewport.x) + sx * static_cast<float>(m_viewport.w);
+    const float py = static_cast<float>(m_viewport.y) + sy * static_cast<float>(m_viewport.h);
+
+    int winW = 1, winH = 1, pixW = 1, pixH = 1;
+    SDL_GetWindowSize(m_window, &winW, &winH);
+    SDL_GetWindowSizeInPixels(m_window, &pixW, &pixH);
+    const float invScaleX = static_cast<float>(std::max(1, winW)) / static_cast<float>(std::max(1, pixW));
+    const float invScaleY = static_cast<float>(std::max(1, winH)) / static_cast<float>(std::max(1, pixH));
+
+    return {px * invScaleX, py * invScaleY};
+}
+
 bool VulkanEngine::initCommandsAndSync() {
     VkCommandPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
