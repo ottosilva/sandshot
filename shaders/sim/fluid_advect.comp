@@ -1,0 +1,40 @@
+#version 460
+#include "common/types.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Semi-Lagrangian advection of velocity (uVel0 -> uVel1) and fire/smoke dye (parity -> !parity)
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
+    if (coord.x >= dim.x || coord.y >= dim.y) return;
+
+    vec4 obs = imageLoad(uObstacleSdf, coord);
+    if (obs.w > 0.5) {
+        imageStore(uVel1, coord, vec4(0.0));
+        if (pc.srcParity == 0u) imageStore(uDye1, coord, vec4(0.0));
+        else                    imageStore(uDye0, coord, vec4(0.0));
+        return;
+    }
+
+    vec2 invDim = 1.0 / vec2(dim);
+    vec2 uv = (vec2(coord) + 0.5) * invDim;
+    vec2 vel = imageLoad(uVel0, coord).xy;
+
+    // Frame-rate scaled backtrace in grid-cell units
+    float dtScale = clamp(uParams.dt * 60.0, 0.25, 2.0);
+    vec2 prevUv = clamp(uv - vel * dtScale * invDim, invDim * 0.5, 1.0 - invDim * 0.5);
+
+    vec2 advVel = texture(sVel0, prevUv).xy * pow(uParams.fluidDissipation, dtScale);
+    vec4 advDye = (pc.srcParity == 0u) ? texture(sDye0, prevUv) : texture(sDye1, prevUv);
+
+    // Fire radiance cools faster than dark smoke density (realistic trailing smoke behind flames!)
+    float fireDecay  = pow(max(0.82, uParams.dyeDissipation - 0.045), dtScale);
+    float smokeDecay = pow(uParams.dyeDissipation, dtScale);
+    advDye.rgb *= fireDecay;
+    advDye.a   *= smokeDecay;
+
+    imageStore(uVel1, coord, vec4(advVel, 0.0, 0.0));
+    if (pc.srcParity == 0u) imageStore(uDye1, coord, advDye);
+    else                    imageStore(uDye0, coord, advDye);
+}

@@ -1,0 +1,32 @@
+#version 460
+#include "common/types.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// In-place pressure gradient subtraction on uVel0 (each thread reads/writes only its own uVel0 texel)
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
+    if (coord.x >= dim.x || coord.y >= dim.y) return;
+
+    if (imageLoad(uObstacleSdf, coord).w > 0.5) {
+        imageStore(uVel0, coord, vec4(0.0));
+        return;
+    }
+
+    float pC = imageLoad(uPress0, coord).x;
+    ivec2 cL = clamp(coord - ivec2(1, 0), ivec2(0), dim - ivec2(1));
+    ivec2 cR = clamp(coord + ivec2(1, 0), ivec2(0), dim - ivec2(1));
+    ivec2 cD = clamp(coord - ivec2(0, 1), ivec2(0), dim - ivec2(1));
+    ivec2 cU = clamp(coord + ivec2(0, 1), ivec2(0), dim - ivec2(1));
+
+    float pL = (imageLoad(uObstacleSdf, cL).w > 0.5) ? pC : imageLoad(uPress0, cL).x;
+    float pR = (imageLoad(uObstacleSdf, cR).w > 0.5) ? pC : imageLoad(uPress0, cR).x;
+    float pD = (imageLoad(uObstacleSdf, cD).w > 0.5) ? pC : imageLoad(uPress0, cD).x;
+    float pU = (imageLoad(uObstacleSdf, cU).w > 0.5) ? pC : imageLoad(uPress0, cU).x;
+
+    vec2 vel = imageLoad(uVel0, coord).xy - 0.5 * vec2(pR - pL, pU - pD);
+    float spd = length(vel);
+    if (spd > 42.0) vel = vel * (42.0 / spd);
+    imageStore(uVel0, coord, vec4(vel, 0.0, 0.0));
+}

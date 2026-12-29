@@ -1,0 +1,208 @@
+#version 460
+#include "common/types.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// 2.5D GPU Particle Pool (up to 524,288 live sparks, flame flecks, golden Flash lightning, and shattering NPC armor shards!)
+// Advected by Navier-Stokes fluid vortices; bounces on z==0 and embeds debris permanently into pixel-sand!
+uint packOverlayPixel(vec3 rgb, float priority01) {
+    uint p = uint(clamp(priority01 * 255.0, 1.0, 255.0));
+    uint r = uint(clamp(rgb.r * 255.0, 0.0, 255.0));
+    uint g = uint(clamp(rgb.g * 255.0, 0.0, 255.0));
+    uint b = uint(clamp(rgb.b * 255.0, 0.0, 255.0));
+    return (p << 24u) | (r << 16u) | (g << 8u) | b;
+}
+
+void depositToSand(ivec2 sc, vec4 col, uint seed) {
+    ivec2 dim = ivec2(uParams.simWidth, uParams.simHeight);
+    if (sc.x < 0 || sc.y < 0 || sc.x >= dim.x || sc.y >= dim.y) return;
+
+    uint cur = (pc.srcParity == 0u) ? imageLoad(uSand0, sc).r : imageLoad(uSand1, sc).r;
+    uint curMat = cellMat(cur);
+    if (curMat == MAT_ROCK || curMat == MAT_CLIFF || curMat == MAT_SKULL) return;
+
+    uint depositMat = uint(col.a + 0.5);
+    uint cell = cur;
+    if (depositMat == MAT_ARMOR_SHARD) {
+        // Distinguish crimson vs bright silver-white armor shards
+        uint isRed = (col.r > col.g * 1.45) ? 240u : 35u;
+        uint shade = uint(clamp(max(col.r, max(col.g, col.b)) * 240.0, 90.0, 255.0));
+        cell = packCell(MAT_ARMOR_SHARD, 0u, shade, isRed, 0u);
+    } else if (depositMat == MAT_EMBER && curMat != MAT_WATER) {
+        cell = packCell(MAT_EMBER, 175u + (seed & 63u), 200u, 180u, 0u);
+    } else {
+        return;
+    }
+
+    if (pc.srcParity == 0u) imageStore(uSand0, sc, uvec4(cell, 0u, 0u, 0u));
+    else                    imageStore(uSand1, sc, uvec4(cell, 0u, 0u, 0u));
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= uParams.particleCount) return;
+
+    GpuParticle pt = particles[idx];
+    float dt = min(uParams.dt, 0.033);
+    uint h = hash3(uvec3(idx, uParams.frameIndex * 17u + 3u, 0xA511E9B3u));
+    float r0 = float(h & 0xFFFFu) / 65536.0;
+    float r1 = float((h >> 16u) & 0xFFFFu) / 65536.0;
+    uint h2 = pcgHash(h);
+    float r2 = float(h2 & 0xFFFFu) / 65536.0;
+    float r3 = float((h2 >> 16u) & 0xFFFFu) / 65536.0;
+
+    // Dead particle: deterministically claim a slot from active emitters (lock-free, zero atomic counter contention!)
+    if (pt.life <= 0.0) {
+        if (uParams.emitterCount > 0u) {
+            // Each frame ~2.5% of dead pool samples an emitter to spawn rich multi-hundred particle bursts
+            uint stride = max(1u, uParams.particleCount / 1600u);
+            if (((idx + uParams.frameIndex * 7919u) % stride) == 0u) {
+                uint eIdx = (h2 >> 8u) % uParams.emitterCount;
+                GpuEmitter e = emitters[eIdx];
+                float ang = r0 * 6.2831853;
+                vec2 randDir = vec2(cos(ang), sin(ang));
+
+                vec2 spawnArena = mix(e.prevPos, e.pos, r1);
+                if (e.kind == EV_FLASH_ORIGIN) spawnArena = e.prevPos;
+                else if (e.kind == EV_FLASH_DEST) spawnArena = e.pos;
+
+                vec2 simPos = arenaToSim(spawnArena + randDir * (e.radius * 0.45 * sqrt(r2)));
+                float simScale = float(uParams.simWidth) / uParams.arenaWidth;
+
+                if (e.kind == EV_FIREBALL_TRAIL) {
+                    pt.pos = simPos;
+                    pt.vel = (-e.dir * (35.0 + 75.0 * r2) + randDir * 48.0) * simScale;
+                    pt.z = 5.0 + 6.0 * r3;
+                    pt.vz = 15.0 + 35.0 * r2;
+                    pt.maxLife = 0.28 + 0.36 * r3;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(mix(vec3(1.0, 0.42, 0.06), vec3(1.0, 0.92, 0.45), r3), float(MAT_EMBER));
+                } else if (e.kind == EV_VOLLEY_TRAIL) {
+                    pt.pos = simPos;
+                    pt.vel = (-e.dir * (30.0 + 55.0 * r2) + randDir * 32.0) * simScale;
+                    pt.z = 4.0 + 5.0 * r3;
+                    pt.vz = 10.0 + 25.0 * r2;
+                    pt.maxLife = 0.22 + 0.25 * r3;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(mix(vec3(1.0, 0.58, 0.12), vec3(1.0, 0.96, 0.62), r3), 0.0);
+                } else if (e.kind == EV_FIREBALL_EXPLODE || e.kind == EV_PLAYER_HIT) {
+                    pt.pos = simPos;
+                    pt.vel = randDir * (75.0 + 220.0 * r2) * simScale;
+                    pt.z = 4.0 + 10.0 * r3;
+                    pt.vz = 45.0 + 95.0 * r2;
+                    pt.maxLife = 0.42 + 0.55 * r3;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(mix(vec3(1.0, 0.25, 0.04), vec3(1.0, 0.95, 0.55), r3), float(MAT_EMBER));
+                } else if (e.kind == EV_NPC_DEATH) {
+                    // Iconic shattering pixel armor (silver-white plate + crimson trim + fiery sparks!)
+                    pt.pos = simPos;
+                    pt.vel = (randDir * (55.0 + 190.0 * r2) + e.dir * 85.0 * r3) * simScale;
+                    pt.z = 4.0 + 12.0 * r1;
+                    pt.vz = 55.0 + 110.0 * r2;
+                    pt.maxLife = 0.55 + 0.65 * r3;
+                    pt.life = pt.maxLife;
+                    if (r3 < 0.50) {
+                        // Bright silver-white armor plate pixel
+                        pt.color = vec4(vec3(0.86, 0.90, 0.95) * (0.78 + 0.22 * r1), float(MAT_ARMOR_SHARD));
+                    } else if (r3 < 0.80) {
+                        // Crimson knight trim / blood energy
+                        pt.color = vec4(vec3(0.96, 0.16, 0.18), float(MAT_ARMOR_SHARD));
+                    } else {
+                        // Fiery impact spark
+                        pt.color = vec4(vec3(1.0, 0.72, 0.18), float(MAT_EMBER));
+                    }
+                } else if (e.kind == EV_FLASH_ORIGIN || e.kind == EV_FLASH_DEST) {
+                    // Golden starburst ring
+                    pt.pos = arenaToSim(spawnArena + randDir * (e.radius * 0.42));
+                    vec2 tang = vec2(-randDir.y, randDir.x);
+                    pt.vel = (randDir * (110.0 + 160.0 * r2) + tang * 65.0) * simScale;
+                    pt.z = 6.0 + 12.0 * r3;
+                    pt.vz = 30.0 + 60.0 * r1;
+                    pt.maxLife = 0.34 + 0.38 * r3;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(mix(vec3(1.0, 0.92, 0.16), vec3(1.0, 1.0, 0.80), r3), 0.0);
+                } else if (e.kind == EV_ROCK_HIT || e.kind == EV_VOLLEY_HIT) {
+                    pt.pos = simPos;
+                    pt.vel = (randDir * (60.0 + 150.0 * r2) + e.dir * 60.0) * simScale;
+                    pt.z = 5.0;
+                    pt.vz = 40.0 + 75.0 * r2;
+                    pt.maxLife = 0.32 + 0.34 * r3;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(mix(vec3(0.98, 0.65, 0.22), vec3(0.75, 0.78, 0.82), r3 * 0.5), 0.0);
+                } else if (e.kind == EV_FOOTSTEP && r3 < 0.35) {
+                    pt.pos = simPos;
+                    pt.vel = (e.dir * 25.0 + randDir * 18.0) * simScale;
+                    pt.z = 2.0;
+                    pt.vz = 14.0 + 18.0 * r2;
+                    pt.maxLife = 0.22 + 0.20 * r3;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(vec3(0.58, 0.48, 0.34), 0.0);
+                }
+            }
+        }
+        particles[idx] = pt;
+        return;
+    }
+
+    // Integrate live 2.5D particle coupled with Navier-Stokes fluid velocity!
+    pt.life -= dt;
+    vec2 dimF = vec2(uParams.simWidth, uParams.simHeight);
+    vec2 uv = clamp(pt.pos / dimF, vec2(0.001), vec2(0.999));
+    vec2 fluidVel = texture(sVel0, uv).xy;
+
+    // Fluid vortex drag pulls sparks and armor flecks into swirling plumes!
+    float fluidScale = float(uParams.simWidth) / float(uParams.fluidWidth);
+    pt.vel += fluidVel * fluidScale * 18.0 * dt;
+    pt.vel *= pow(0.18, dt); // air drag
+    pt.pos += pt.vel * dt;
+
+    // 2.5D arc gravity + ground bounce
+    pt.vz -= 290.0 * dt;
+    pt.z += pt.vz * dt;
+    if (pt.z <= 0.0) {
+        pt.z = 0.0;
+        if (abs(pt.vz) > 22.0) {
+            pt.vz = -pt.vz * 0.42;
+            pt.vel *= 0.62;
+        } else {
+            pt.vz = 0.0;
+            pt.vel *= 0.72;
+            // Settle armor shards & hot embers permanently into the pixel-sand arena!
+            if (pt.color.a > 0.5 && pt.life < pt.maxLife * 0.55) {
+                depositToSand(ivec2(pt.pos), pt.color, h);
+                pt.life = 0.0;
+                particles[idx] = pt;
+                return;
+            }
+        }
+    }
+
+    // Keep inside arena bounds
+    if (pt.pos.x < 1.0 || pt.pos.y < 1.0 || pt.pos.x >= dimF.x - 1.0 || pt.pos.y >= dimF.y - 1.0) {
+        pt.life = 0.0;
+        particles[idx] = pt;
+        return;
+    }
+
+    particles[idx] = pt;
+
+    // Lock-free race-free Z/brightness-sorted particle splat into uParticleOverlay
+    if (pt.life > 0.0) {
+        float lifeFrac = clamp(pt.life / max(pt.maxLife, 0.01), 0.0, 1.0);
+        // Subtle vertical visual lift from z-height for 2.5D pop!
+        ivec2 drawCoord = ivec2(pt.pos.x, pt.pos.y - pt.z * 0.35);
+        ivec2 dim = ivec2(uParams.simWidth, uParams.simHeight);
+        if (drawCoord.x >= 0 && drawCoord.y >= 0 && drawCoord.x < dim.x && drawCoord.y < dim.y) {
+            float prio = clamp(0.15 + lifeFrac * 0.55 + clamp(pt.z / 30.0, 0.0, 0.30), 0.05, 1.0);
+            vec3 c = pt.color.rgb * (0.45 + 0.55 * lifeFrac);
+            uint packed = packOverlayPixel(c, prio);
+            imageAtomicMax(uParticleOverlay, drawCoord, packed);
+            // Bright hot sparks get a crisp 2x2 pixel presence at 1080p/1440p
+            if (uParams.simWidth >= 1280u && lifeFrac > 0.45 && drawCoord.x + 1 < dim.x && drawCoord.y + 1 < dim.y) {
+                uint subPack = packOverlayPixel(c * 0.80, prio * 0.85);
+                imageAtomicMax(uParticleOverlay, drawCoord + ivec2(1, 0), subPack);
+                imageAtomicMax(uParticleOverlay, drawCoord + ivec2(0, 1), subPack);
+            }
+        }
+    }
+}

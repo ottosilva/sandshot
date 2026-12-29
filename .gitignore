@@ -1,0 +1,29 @@
+# Build directories
+build/
+out/
+cmake-build-*/
+_deps/
+
+# Local cloned open-source reference repos (not part of Sandshot git history)
+references/
+
+# Compiled shaders
+*.spv
+
+# C++ objects & binaries
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+
+# IDE / editors / clangd
+.cache/
+.vscode/
+.idea/
+compile_commands.json
+
+# OS / misc
+.DS_Store
+*.log

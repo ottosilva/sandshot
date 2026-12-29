@@ -1,0 +1,46 @@
+#version 460
+#include "common/types.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Vertical 9-Tap Gaussian Blur + HDR Bloom Combine + ACES Filmic Tone-Mapping + Subtle Vignette -> uOutput
+const float kWeights[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+
+vec3 acesToneMap(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dim = ivec2(uParams.simWidth, uParams.simHeight);
+    if (coord.x >= dim.x || coord.y >= dim.y) return;
+
+    vec2 uv = (vec2(coord) + 0.5) / vec2(dim);
+    vec2 bInv = 1.0 / vec2(max(1u, uParams.simWidth / 2u), max(1u, uParams.simHeight / 2u));
+    float stepY = bInv.y * 1.45;
+
+    vec3 bloom = texture(sBloomA, uv).rgb * kWeights[0];
+    for (int i = 1; i < 5; ++i) {
+        vec2 off = vec2(0.0, stepY * float(i));
+        bloom += texture(sBloomA, clamp(uv + off, vec2(0.001), vec2(0.999))).rgb * kWeights[i];
+        bloom += texture(sBloomA, clamp(uv - off, vec2(0.001), vec2(0.999))).rgb * kWeights[i];
+    }
+
+    vec3 hdr = imageLoad(uHdr, coord).rgb + bloom * uParams.bloomIntensity;
+
+    // Subtle dark forest border vignette
+    vec2 vc = (uv - 0.5) * vec2(1.15, 1.0);
+    float vig = clamp(1.0 - dot(vc, vc) * 0.42, 0.62, 1.0);
+    hdr *= vig;
+
+    vec3 mapped = acesToneMap(hdr * 1.06);
+    // Gamma encode to sRGB for UNORM swapchain presentation
+    vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
+
+    imageStore(uOutput, coord, vec4(srgb, 1.0));
+}

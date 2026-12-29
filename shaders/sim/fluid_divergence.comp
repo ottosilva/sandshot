@@ -1,0 +1,33 @@
+#version 460
+#include "common/types.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Computes velocity divergence respecting solid obstacles + warm-starts pressure at 0.85x
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
+    if (coord.x >= dim.x || coord.y >= dim.y) return;
+
+    // Warm-start pressure slightly damped for rapid Jacobi convergence without ringing
+    float prevP = imageLoad(uPress0, coord).x * 0.85;
+    imageStore(uPress0, coord, vec4(prevP, 0.0, 0.0, 0.0));
+
+    if (imageLoad(uObstacleSdf, coord).w > 0.5) {
+        imageStore(uDivCurl, coord, vec4(0.0));
+        return;
+    }
+
+    ivec2 cL = clamp(coord - ivec2(1, 0), ivec2(0), dim - ivec2(1));
+    ivec2 cR = clamp(coord + ivec2(1, 0), ivec2(0), dim - ivec2(1));
+    ivec2 cD = clamp(coord - ivec2(0, 1), ivec2(0), dim - ivec2(1));
+    ivec2 cU = clamp(coord + ivec2(0, 1), ivec2(0), dim - ivec2(1));
+
+    float uL = (imageLoad(uObstacleSdf, cL).w > 0.5) ? 0.0 : imageLoad(uVel0, cL).x;
+    float uR = (imageLoad(uObstacleSdf, cR).w > 0.5) ? 0.0 : imageLoad(uVel0, cR).x;
+    float vD = (imageLoad(uObstacleSdf, cD).w > 0.5) ? 0.0 : imageLoad(uVel0, cD).y;
+    float vU = (imageLoad(uObstacleSdf, cU).w > 0.5) ? 0.0 : imageLoad(uVel0, cU).y;
+
+    float div = 0.5 * ((uR - uL) + (vU - vD));
+    imageStore(uDivCurl, coord, vec4(div, 0.0, 0.0, 0.0));
+}

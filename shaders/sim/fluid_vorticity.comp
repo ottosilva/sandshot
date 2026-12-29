@@ -1,0 +1,47 @@
+#version 460
+#include "common/types.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Single-pass Vorticity Confinement (reads uVel1 -> writes uVel0)
+// Computes local curl & |curl| gradient in a cached 5x5 neighborhood to amplify crisp swirling vortices!
+vec2 loadVel1(ivec2 p, ivec2 dim) {
+    ivec2 c = clamp(p, ivec2(0), dim - ivec2(1));
+    return imageLoad(uVel1, c).xy;
+}
+
+float curlAt(ivec2 p, ivec2 dim) {
+    float dvdx = loadVel1(p + ivec2(1, 0), dim).y - loadVel1(p - ivec2(1, 0), dim).y;
+    float dudy = loadVel1(p + ivec2(0, 1), dim).x - loadVel1(p - ivec2(0, 1), dim).x;
+    return 0.5 * (dvdx - dudy);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
+    if (coord.x >= dim.x || coord.y >= dim.y) return;
+
+    if (imageLoad(uObstacleSdf, coord).w > 0.5) {
+        imageStore(uVel0, coord, vec4(0.0));
+        return;
+    }
+
+    vec2 vel = loadVel1(coord, dim);
+    float wC = curlAt(coord, dim);
+    float wL = abs(curlAt(coord - ivec2(1, 0), dim));
+    float wR = abs(curlAt(coord + ivec2(1, 0), dim));
+    float wD = abs(curlAt(coord - ivec2(0, 1), dim));
+    float wU = abs(curlAt(coord + ivec2(0, 1), dim));
+
+    vec2 eta = vec2(wR - wL, wU - wD);
+    float lenEta = length(eta);
+    if (lenEta > 1e-4) {
+        vec2 N = eta / lenEta;
+        float dtClamped = min(uParams.dt, 1.0 / 45.0);
+        vel += dtClamped * uParams.vorticityStrength * vec2(N.y, -N.x) * wC;
+    }
+
+    float spd = length(vel);
+    if (spd > 42.0) vel = vel * (42.0 / spd);
+    imageStore(uVel0, coord, vec4(vel, 0.0, 0.0));
+}

@@ -1,0 +1,74 @@
+#version 460
+#include "common/types.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Jump Flooding Algorithm (JFA) obstacle SDF baker (from GPU-Falling-Sand-CA, fixed for true Euclidean SDF!)
+// aux0 == 0: Seed rocks & cliff borders into uDye0
+// aux0 == 1: JFA jump step (pc.passIndex = stepSize, pc.srcParity ping-pongs uDye0 <-> uDye1)
+// aux0 == 2: Finalize clean signed distance + solid mask into uObstacleSdf
+bool isSolidAtFluid(ivec2 fcoord) {
+    vec2 arenaPos = fluidToArena(vec2(fcoord) + 0.5);
+    float edgeDist = min(min(arenaPos.x, uParams.arenaWidth - arenaPos.x),
+                         min(arenaPos.y, uParams.arenaHeight - arenaPos.y));
+    if (edgeDist < 12.0) return true;
+
+    uint rockCount = pc.aux1;
+    for (uint i = 0u; i < rockCount; ++i) {
+        GpuEntity r = entities[i];
+        vec2 d = arenaPos - r.pos;
+        float ang = atan(d.y, d.x);
+        float wobble = 0.88 + 0.14 * sin(ang * 3.0 + float(i) * 2.1) + 0.08 * cos(ang * 5.0 - float(i));
+        if (length(d) < r.radius * wobble) return true;
+    }
+    return false;
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
+    if (coord.x >= dim.x || coord.y >= dim.y) return;
+
+    if (pc.aux0 == 0u) {
+        bool solid = isSolidAtFluid(coord);
+        // .xy = nearest obstacle coord (-1 if unknown), .z = solid flag
+        vec4 seed = solid ? vec4(vec2(coord), 1.0, 0.0) : vec4(-1.0, -1.0, 0.0, 0.0);
+        imageStore(uDye0, coord, seed);
+        return;
+    }
+
+    if (pc.aux0 == 1u) {
+        int stepSz = int(pc.passIndex);
+        vec4 cur = (pc.srcParity == 0u) ? imageLoad(uDye0, coord) : imageLoad(uDye1, coord);
+        vec2 bestSeed = cur.xy;
+        float bestDistSq = (bestSeed.x >= 0.0) ? dot(vec2(coord) - bestSeed, vec2(coord) - bestSeed) : 1e20;
+
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                ivec2 nb = clamp(coord + ivec2(dx, dy) * stepSz, ivec2(0), dim - ivec2(1));
+                vec4 cand = (pc.srcParity == 0u) ? imageLoad(uDye0, nb) : imageLoad(uDye1, nb);
+                if (cand.x >= 0.0) {
+                    vec2 diff = vec2(coord) - cand.xy;
+                    float dSq = dot(diff, diff);
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        bestSeed = cand.xy;
+                    }
+                }
+            }
+        }
+
+        vec4 outVal = vec4(bestSeed, cur.z, 0.0);
+        if (pc.srcParity == 0u) imageStore(uDye1, coord, outVal);
+        else                    imageStore(uDye0, coord, outVal);
+        return;
+    }
+
+    // Finalize: store clean clamped Euclidean distance in .z (fluid texels) and solid mask in .w
+    vec4 res = (pc.srcParity == 0u) ? imageLoad(uDye0, coord) : imageLoad(uDye1, coord);
+    float dist = (res.x >= 0.0) ? length(vec2(coord) - res.xy) : 256.0;
+    float solidMask = res.z;
+    // Signed distance: positive outside rocks, 0 inside
+    float sdf = (solidMask > 0.5) ? 0.0 : dist;
+    imageStore(uObstacleSdf, coord, vec4(res.xy, sdf, solidMask));
+}

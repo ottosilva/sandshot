@@ -1,0 +1,41 @@
+#version 460
+#include "common/types.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Jacobi Pressure Solver with proper Neumann boundary conditions (dp/dn = 0 at borders AND rock obstacles)
+float loadP(ivec2 c) {
+    return (pc.srcParity == 0u) ? imageLoad(uPress0, c).x : imageLoad(uPress1, c).x;
+}
+
+void storeP(ivec2 c, float v) {
+    if (pc.srcParity == 0u) imageStore(uPress1, c, vec4(v, 0.0, 0.0, 0.0));
+    else                    imageStore(uPress0, c, vec4(v, 0.0, 0.0, 0.0));
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
+    if (coord.x >= dim.x || coord.y >= dim.y) return;
+
+    if (imageLoad(uObstacleSdf, coord).w > 0.5) {
+        storeP(coord, 0.0);
+        return;
+    }
+
+    float pC = loadP(coord);
+    ivec2 cL = clamp(coord - ivec2(1, 0), ivec2(0), dim - ivec2(1));
+    ivec2 cR = clamp(coord + ivec2(1, 0), ivec2(0), dim - ivec2(1));
+    ivec2 cD = clamp(coord - ivec2(0, 1), ivec2(0), dim - ivec2(1));
+    ivec2 cU = clamp(coord + ivec2(0, 1), ivec2(0), dim - ivec2(1));
+
+    // Neumann condition: mirror center pressure when neighbor is a solid obstacle
+    float pL = (imageLoad(uObstacleSdf, cL).w > 0.5) ? pC : loadP(cL);
+    float pR = (imageLoad(uObstacleSdf, cR).w > 0.5) ? pC : loadP(cR);
+    float pD = (imageLoad(uObstacleSdf, cD).w > 0.5) ? pC : loadP(cD);
+    float pU = (imageLoad(uObstacleSdf, cU).w > 0.5) ? pC : loadP(cU);
+
+    float div = imageLoad(uDivCurl, coord).x;
+    float pNew = 0.25 * (pL + pR + pD + pU - div);
+    storeP(coord, pNew);
+}
