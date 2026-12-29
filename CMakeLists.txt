@@ -13,6 +13,12 @@ find_package(SDL3 REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 
+if(TARGET SQLite3::SQLite3)
+    set(SANDSHOT_SQLITE_TARGET SQLite3::SQLite3)
+else()
+    set(SANDSHOT_SQLITE_TARGET SQLite::SQLite3)
+endif()
+
 # --- Third-party dependencies via FetchContent (pinned tags) ---
 FetchContent_Declare(
     vk-bootstrap
@@ -117,7 +123,7 @@ add_dependencies(sandshot sandshot_shaders)
 target_include_directories(sandshot PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(sandshot PRIVATE
     SDL3::SDL3
-    SQLite::SQLite3
+    ${SANDSHOT_SQLITE_TARGET}
     Vulkan::Vulkan
     vk-bootstrap::vk-bootstrap
     GPUOpen::VulkanMemoryAllocator
@@ -145,7 +151,7 @@ add_executable(score_db_tests
 )
 target_include_directories(score_db_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(score_db_tests PRIVATE
-    SQLite::SQLite3
+    ${SANDSHOT_SQLITE_TARGET}
     glm::glm
 )
 target_compile_options(score_db_tests PRIVATE

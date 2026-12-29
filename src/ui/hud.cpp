@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace sandshot::ui {
 
@@ -16,6 +17,28 @@ ImFont* getTitleFont() {
         return io.Fonts->Fonts[1];
     }
     return ImGui::GetFont();
+}
+
+void formatDuration(float seconds, char* buf, std::size_t bufSz) {
+    const int totalTenths = static_cast<int>(std::round(std::max(0.0f, seconds) * 10.0f));
+    const int mins = totalTenths / 600;
+    const int secs = (totalTenths / 10) % 60;
+    const int tenths = totalTenths % 10;
+    std::snprintf(buf, bufSz, "%02d:%02d.%d", mins, secs, tenths);
+}
+
+void copyStringToBuf(const std::string& src, char* dst, std::size_t dstSize) {
+    if (dstSize == 0) return;
+    const std::size_t n = std::min(src.size(), dstSize - 1);
+    std::memcpy(dst, src.data(), n);
+    dst[n] = '\0';
+}
+
+void beginAliasEdit(HudState& state) {
+    copyStringToBuf(state.activeAlias, state.aliasDraft, sizeof(state.aliasDraft));
+    state.editingAlias = true;
+    state.focusAliasInput = true;
+    state.aliasError.clear();
 }
 
 void drawFireballIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
@@ -177,6 +200,265 @@ void drawCenteredText(ImFont* font, float size, const char* text, ImVec4 col) {
     ImGui::PopFont();
 }
 
+void drawGoldTopAccent() {
+    ImDrawList* wdl = ImGui::GetWindowDrawList();
+    const ImVec2 wMin = ImGui::GetWindowPos();
+    const ImVec2 wSz  = ImGui::GetWindowSize();
+    wdl->AddRectFilledMultiColor(
+        {wMin.x + 12.0f, wMin.y + 3.0f},
+        {wMin.x + wSz.x - 12.0f, wMin.y + 6.0f},
+        IM_COL32(235, 130, 35, 0),
+        IM_COL32(255, 215, 85, 255),
+        IM_COL32(255, 215, 85, 255),
+        IM_COL32(235, 130, 35, 0)
+    );
+}
+
+void drawRecentAliasChips(HudState& state, HudActions& actions, const char* idPrefix, bool excludeActive) {
+    std::vector<const std::string*> candidates;
+    candidates.reserve(state.recentAliases.size());
+    for (const auto& alias : state.recentAliases) {
+        if (excludeActive && alias == state.activeAlias) continue;
+        candidates.push_back(&alias);
+        if (candidates.size() >= 5) break;
+    }
+    if (candidates.empty()) return;
+
+    ImGui::PushFont(ImGui::GetFont(), 13.0f);
+    ImGui::TextColored(ImVec4(0.68f, 0.76f, 0.84f, 0.90f), "Jugadores recientes:");
+    ImGui::PopFont();
+
+    const float spacing = 6.0f;
+    float rowUsed = 0.0f;
+    const float maxRowW = ImGui::GetContentRegionAvail().x;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const std::string& alias = *candidates[i];
+        const ImVec2 txtSz = ImGui::CalcTextSize(alias.c_str());
+        const float chipW = std::min(maxRowW, txtSz.x + 18.0f);
+        if (i > 0 && rowUsed + spacing + chipW <= maxRowW) {
+            ImGui::SameLine(0.0f, spacing);
+            rowUsed += spacing + chipW;
+        } else {
+            rowUsed = chipW;
+        }
+        std::string btnId = alias + "##chip_" + idPrefix + "_" + std::to_string(i);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.20f, 0.31f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.34f, 0.50f, 1.0f));
+        if (ImGui::Button(btnId.c_str(), ImVec2(chipW, 26.0f))) {
+            actions.aliasChanged = true;
+            actions.pendingAlias = alias;
+            state.editingAlias = false;
+            state.needsInitialAlias = false;
+            state.aliasError.clear();
+        }
+        ImGui::PopStyleColor(2);
+    }
+}
+
+void drawInlineAliasSection(HudState& state, HudActions& actions, const char* idTag, bool showReassign) {
+    if (!state.editingAlias) {
+        std::string tblId = std::string("##AliasRow_") + idTag;
+        if (ImGui::BeginTable(tblId.c_str(), 2, ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Player", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 118.0f);
+            ImGui::TableNextRow();
+
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(ImVec4(0.70f, 0.78f, 0.86f, 0.92f), "Jugador:");
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::TextColored(ImVec4(1.00f, 0.88f, 0.42f, 1.0f), "%s",
+                               state.activeAlias.empty() ? "Jugador" : state.activeAlias.c_str());
+
+            ImGui::TableSetColumnIndex(1);
+            std::string changeLabel = std::string("Cambiar alias##") + idTag;
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.24f, 0.36f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.23f, 0.36f, 0.54f, 1.0f));
+            if (ImGui::Button(changeLabel.c_str(), ImVec2(-1.0f, 28.0f))) {
+                beginAliasEdit(state);
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::EndTable();
+        }
+
+        if (showReassign && state.lastSavedRunId > 0 &&
+            !state.lastSavedRunAlias.empty() && state.lastSavedRunAlias != state.activeAlias) {
+            ImGui::PushFont(ImGui::GetFont(), 13.0f);
+            ImGui::TextColored(ImVec4(0.72f, 0.80f, 0.88f, 0.90f),
+                               "Partida guardada como: %s", state.lastSavedRunAlias.c_str());
+            ImGui::PopFont();
+            std::string reassignLabel = "Reasignar esta partida a " + state.activeAlias + "##reassign_" + idTag;
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.42f, 0.30f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.54f, 0.38f, 1.0f));
+            if (ImGui::Button(reassignLabel.c_str(), ImVec2(-1.0f, 28.0f))) {
+                actions.reassignLastRunAlias = true;
+            }
+            ImGui::PopStyleColor(2);
+        }
+        return;
+    }
+
+    ImGui::TextColored(ImVec4(1.00f, 0.86f, 0.40f, 1.0f), "Cambiar alias del jugador:");
+    if (state.focusAliasInput) {
+        ImGui::SetKeyboardFocusHere();
+        state.focusAliasInput = false;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    std::string inputId = std::string("##AliasEdit_") + idTag;
+    const bool enterPressed = ImGui::InputTextWithHint(
+        inputId.c_str(),
+        "Nuevo alias (1-20 caracteres)...",
+        state.aliasDraft,
+        sizeof(state.aliasDraft),
+        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll
+    );
+
+    const float halfW = (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f;
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.34f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.68f, 0.42f, 1.0f));
+    const bool saveClicked = ImGui::Button((std::string("Guardar##save_") + idTag).c_str(), ImVec2(halfW, 30.0f));
+    ImGui::PopStyleColor(2);
+
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button((std::string("Cancelar##cancel_") + idTag).c_str(), ImVec2(halfW, 30.0f))) {
+        state.editingAlias = false;
+        state.aliasError.clear();
+    }
+
+    if (enterPressed || saveClicked) {
+        const std::string clean = core::ScoreDb::sanitizeAlias(state.aliasDraft);
+        if (clean.empty()) {
+            state.aliasError = "Ingresa un alias valido (al menos 1 caracter).";
+            state.focusAliasInput = true;
+        } else {
+            actions.aliasChanged = true;
+            actions.pendingAlias = clean;
+            state.editingAlias = false;
+            state.aliasError.clear();
+        }
+    }
+
+    if (!state.aliasError.empty()) {
+        ImGui::PushFont(ImGui::GetFont(), 13.0f);
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", state.aliasError.c_str());
+        ImGui::PopFont();
+    }
+
+    drawRecentAliasChips(state, actions, idTag, true);
+}
+
+bool drawLeaderboardContent(HudState& state, HudActions& actions, ImFont* titleFont, const char* backLabel) {
+    drawCenteredText(titleFont, 28.0f, "RANKING TOP 10", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
+    ImGui::Spacing();
+
+    const float filterW = (ImGui::GetContentRegionAvail().x - 18.0f) / 4.0f;
+    auto filterBtn = [&](const char* label, int filterVal, ImVec4 activeCol) {
+        const bool selected = (state.leaderboardFilter == filterVal);
+        if (selected) {
+            ImGui::PushStyleColor(ImGuiCol_Button, activeCol);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, activeCol);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.16f, 0.24f, 0.92f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.26f, 0.38f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.74f, 0.80f, 0.86f, 0.95f));
+        }
+        if (ImGui::Button(label, ImVec2(filterW, 30.0f))) {
+            if (state.leaderboardFilter != filterVal) {
+                state.leaderboardFilter = filterVal;
+                actions.leaderboardFilterChanged = true;
+            }
+        }
+        ImGui::PopStyleColor(3);
+    };
+
+    filterBtn("TODAS##lf_all",   -1, ImVec4(0.18f, 0.50f, 0.78f, 1.0f));
+    ImGui::SameLine(0.0f, 6.0f);
+    filterBtn("FACIL##lf_0",      0, ImVec4(0.16f, 0.58f, 0.32f, 1.0f));
+    ImGui::SameLine(0.0f, 6.0f);
+    filterBtn("MEDIO##lf_1",      1, ImVec4(0.84f, 0.54f, 0.10f, 1.0f));
+    ImGui::SameLine(0.0f, 6.0f);
+    filterBtn("DIFICIL##lf_2",    2, ImVec4(0.78f, 0.18f, 0.18f, 1.0f));
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    if (state.topScores.empty()) {
+        ImGui::Spacing();
+        drawCenteredText(ImGui::GetFont(), 16.0f, "Aun no hay puntajes registrados.", ImVec4(0.72f, 0.78f, 0.85f, 0.90f));
+        drawCenteredText(ImGui::GetFont(), 14.0f, "Termina una partida para entrar al Top 10!", ImVec4(0.56f, 0.72f, 0.86f, 0.85f));
+        ImGui::Spacing();
+    } else {
+        const ImGuiTableFlags tableFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                                           ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX;
+        if (ImGui::BeginTable("##Top10ScoresTable", 5, tableFlags)) {
+            ImGui::TableSetupColumn("#",          ImGuiTableColumnFlags_WidthFixed, 38.0f);
+            ImGui::TableSetupColumn("Alias",      ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Puntaje",    ImGuiTableColumnFlags_WidthFixed, 86.0f);
+            ImGui::TableSetupColumn("Tiempo",     ImGuiTableColumnFlags_WidthFixed, 92.0f);
+            ImGui::TableSetupColumn("Dificultad", ImGuiTableColumnFlags_WidthFixed, 84.0f);
+            ImGui::TableHeadersRow();
+
+            for (std::size_t i = 0; i < state.topScores.size(); ++i) {
+                const auto& entry = state.topScores[i];
+                ImGui::TableNextRow(ImGuiTableRowFlags_None, 28.0f);
+
+                const bool isLastRun = (state.lastSavedRunId > 0 && entry.id == state.lastSavedRunId);
+                if (isLastRun) {
+                    ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(245, 196, 66, 46));
+                }
+
+                ImVec4 rankCol{0.76f, 0.82f, 0.88f, 1.0f};
+                if (i == 0) rankCol = ImVec4(1.00f, 0.86f, 0.28f, 1.0f);
+                else if (i == 1) rankCol = ImVec4(0.84f, 0.89f, 0.95f, 1.0f);
+                else if (i == 2) rankCol = ImVec4(0.92f, 0.60f, 0.34f, 1.0f);
+
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextColored(rankCol, "#%zu", i + 1);
+
+                ImGui::TableSetColumnIndex(1);
+                const bool isActivePlayer = (!state.activeAlias.empty() && entry.alias == state.activeAlias);
+                const ImVec4 aliasCol = isLastRun
+                    ? ImVec4(1.00f, 0.94f, 0.62f, 1.0f)
+                    : (isActivePlayer ? ImVec4(0.55f, 0.90f, 1.00f, 1.0f) : ImVec4(0.95f, 0.96f, 0.98f, 1.0f));
+                ImGui::TextColored(aliasCol, "%s", entry.alias.c_str());
+
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextColored(ImVec4(1.00f, 0.95f, 0.78f, 1.0f), "%u", entry.score);
+
+                ImGui::TableSetColumnIndex(3);
+                char timeBuf[24];
+                formatDuration(entry.survivalTime, timeBuf, sizeof(timeBuf));
+                ImGui::TextColored(ImVec4(0.74f, 0.88f, 0.96f, 0.96f), "%s", timeBuf);
+
+                ImGui::TableSetColumnIndex(4);
+                ImVec4 diffCol{0.92f, 0.68f, 0.22f, 1.0f};
+                if (entry.difficulty == game::Difficulty::Easy) {
+                    diffCol = ImVec4(0.38f, 0.86f, 0.54f, 1.0f);
+                } else if (entry.difficulty == game::Difficulty::Hard) {
+                    diffCol = ImVec4(0.98f, 0.40f, 0.36f, 1.0f);
+                }
+                ImGui::TextColored(diffCol, "%s", game::difficultyLabel(entry.difficulty));
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    ImGui::Spacing();
+    if (!state.activeAlias.empty()) {
+        std::string playerNote = "Jugador actual: " + state.activeAlias;
+        drawCenteredText(ImGui::GetFont(), 13.5f, playerNote.c_str(), ImVec4(0.68f, 0.78f, 0.88f, 0.90f));
+        ImGui::Spacing();
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.48f, 0.72f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.58f, 0.84f, 1.0f));
+    const bool backClicked = ImGui::Button(backLabel, ImVec2(-1.0f, 40.0f));
+    ImGui::PopStyleColor(2);
+    return backClicked;
+}
+
 } // namespace
 
 HudActions drawGameHudAndProfiler(
@@ -206,12 +488,17 @@ HudActions drawGameHudAndProfiler(
         bgDl->AddText(titleFont, scorePx, {pos.x + 2.0f, pos.y + 3.0f}, IM_COL32(0, 0, 0, 220), scoreBuf);
         bgDl->AddText(titleFont, scorePx, pos, IM_COL32(252, 250, 244, 255), scoreBuf);
 
-        char subBuf[64];
+        char timeBuf[24];
+        formatDuration(world.survivalTime(), timeBuf, sizeof(timeBuf));
+
+        char subBuf[128];
+        const char* aliasShown = state.activeAlias.empty() ? "Jugador" : state.activeAlias.c_str();
         if (world.bestScore() > 0) {
-            std::snprintf(subBuf, sizeof(subBuf), "%s   |   MEJOR %u",
-                          game::difficultyLabel(world.difficulty()), world.bestScore());
+            std::snprintf(subBuf, sizeof(subBuf), "%s   |   %s   |   %s   |   MEJOR %u",
+                          aliasShown, timeBuf, game::difficultyLabel(world.difficulty()), world.bestScore());
         } else {
-            std::snprintf(subBuf, sizeof(subBuf), "%s", game::difficultyLabel(world.difficulty()));
+            std::snprintf(subBuf, sizeof(subBuf), "%s   |   %s   |   %s",
+                          aliasShown, timeBuf, game::difficultyLabel(world.difficulty()));
         }
         ImFont* uiFont = ImGui::GetFont();
         const ImVec2 bsz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, subBuf);
@@ -297,7 +584,9 @@ HudActions drawGameHudAndProfiler(
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.26f, 0.40f, 0.96f));
             if (ImGui::Button("MENU  [ESC]", ImVec2(118.0f, 30.0f))) {
                 state.showMainMenu = true;
-                state.showSettingsSubmenu = false;
+                state.menuScreen = MenuScreen::Main;
+                state.showGameOverLeaderboard = false;
+                state.editingAlias = false;
             }
             ImGui::PopStyleColor(2);
         }
@@ -310,32 +599,97 @@ HudActions drawGameHudAndProfiler(
         bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(5, 10, 16, 108));
 
         ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.50f}, ImGuiCond_Always, {0.5f, 0.5f});
-        const float winW = state.showSettingsSubmenu ? 470.0f : 380.0f;
+        float winW = 400.0f;
+        if (!state.needsInitialAlias) {
+            if (state.menuScreen == MenuScreen::Settings) winW = 470.0f;
+            else if (state.menuScreen == MenuScreen::Leaderboard) winW = 560.0f;
+        }
         ImGui::SetNextWindowSize({winW, 0.0f}, ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(winW, 0.0f), ImVec2(winW, std::max(320.0f, disp.y - 36.0f)));
         ImGui::SetNextWindowBgAlpha(0.95f);
         ImGuiWindowFlags menuFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
                                      ImGuiWindowFlags_NoSavedSettings;
 
         if (ImGui::Begin("##SandshotGameMenu", nullptr, menuFlags)) {
-            // Subtle inner golden accent line at top of game card
-            ImDrawList* wdl = ImGui::GetWindowDrawList();
-            const ImVec2 wMin = ImGui::GetWindowPos();
-            const ImVec2 wSz  = ImGui::GetWindowSize();
-            wdl->AddRectFilledMultiColor(
-                {wMin.x + 12.0f, wMin.y + 3.0f},
-                {wMin.x + wSz.x - 12.0f, wMin.y + 6.0f},
-                IM_COL32(235, 130, 35, 0),
-                IM_COL32(255, 215, 85, 255),
-                IM_COL32(255, 215, 85, 255),
-                IM_COL32(235, 130, 35, 0)
-            );
+            drawGoldTopAccent();
 
-            if (!state.showSettingsSubmenu) {
+            if (state.needsInitialAlias) {
+                // === FIRST-LAUNCH ALIAS SETUP SCREEN ===
+                ImGui::Spacing();
+                drawCenteredText(titleFont, 44.0f, "SANDSHOT", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
+                drawCenteredText(ImGui::GetFont(), 14.0f, "2.5D PIXEL-VOXEL ARENA", ImVec4(0.56f, 0.78f, 0.94f, 0.92f));
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                drawCenteredText(ImGui::GetFont(), 17.0f, "INGRESA TU ALIAS", ImVec4(1.00f, 0.92f, 0.62f, 1.0f));
+                drawCenteredText(ImGui::GetFont(), 13.0f, "Se guardara para tus proximas partidas.", ImVec4(0.70f, 0.78f, 0.86f, 0.90f));
+                drawCenteredText(ImGui::GetFont(), 13.0f, "Podras cambiarlo luego si juega otra persona.", ImVec4(0.70f, 0.78f, 0.86f, 0.90f));
+                ImGui::Spacing();
+
+                if (state.focusAliasInput) {
+                    ImGui::SetKeyboardFocusHere();
+                    state.focusAliasInput = false;
+                }
+                ImGui::SetNextItemWidth(-1.0f);
+                const bool enterPressed = ImGui::InputTextWithHint(
+                    "##StartupAlias",
+                    "Tu alias (1-20 caracteres)...",
+                    state.aliasDraft,
+                    sizeof(state.aliasDraft),
+                    ImGuiInputTextFlags_EnterReturnsTrue
+                );
+
+                if (!state.aliasError.empty()) {
+                    ImGui::PushFont(ImGui::GetFont(), 13.0f);
+                    ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", state.aliasError.c_str());
+                    ImGui::PopFont();
+                }
+
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.16f, 0.56f, 0.82f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.66f, 0.92f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.12f, 0.48f, 0.72f, 1.0f));
+                const bool continueClicked = ImGui::Button("CONTINUAR", ImVec2(-1.0f, 46.0f));
+                ImGui::PopStyleColor(3);
+
+                if (enterPressed || continueClicked) {
+                    const std::string clean = core::ScoreDb::sanitizeAlias(state.aliasDraft);
+                    if (clean.empty()) {
+                        state.aliasError = "Ingresa un alias para guardar tus puntajes.";
+                        state.focusAliasInput = true;
+                    } else {
+                        actions.aliasChanged = true;
+                        actions.pendingAlias = clean;
+                        state.needsInitialAlias = false;
+                        state.editingAlias = false;
+                        state.aliasError.clear();
+                    }
+                }
+
+                drawRecentAliasChips(state, actions, "init", false);
+
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.68f, 0.16f, 0.18f, 0.96f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.84f, 0.22f, 0.24f, 1.00f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.56f, 0.12f, 0.14f, 1.00f));
+                if (ImGui::Button("SALIR DEL JUEGO", ImVec2(-1.0f, 38.0f))) {
+                    actions.requestQuit = true;
+                }
+                ImGui::PopStyleColor(3);
+            } else if (state.menuScreen == MenuScreen::Main) {
                 // === CLEAN MAIN GAME MENU ===
                 ImGui::Spacing();
                 drawCenteredText(titleFont, 44.0f, "SANDSHOT", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
                 drawCenteredText(ImGui::GetFont(), 14.0f, "2.5D PIXEL-VOXEL ARENA", ImVec4(0.56f, 0.78f, 0.94f, 0.92f));
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                // Active player alias row + inline editor for switching players
+                drawInlineAliasSection(state, actions, "menu", false);
+
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
@@ -382,6 +736,7 @@ HudActions drawGameHudAndProfiler(
                 if (ImGui::Button(playLabel, ImVec2(-1.0f, 48.0f))) {
                     state.showMainMenu = false;
                     state.hasStartedOnce = true;
+                    state.editingAlias = false;
                     state.rebinding = RebindAction::None;
                 }
                 ImGui::PopStyleColor(3);
@@ -390,12 +745,24 @@ HudActions drawGameHudAndProfiler(
                     if (ImGui::Button("NUEVA PARTIDA", ImVec2(-1.0f, 38.0f))) {
                         actions.requestRestart = true;
                         state.showMainMenu = false;
+                        state.editingAlias = false;
                         state.rebinding = RebindAction::None;
                     }
                 }
 
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.32f, 0.24f, 0.08f, 0.96f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.48f, 0.36f, 0.12f, 1.00f));
+                ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1.00f, 0.90f, 0.52f, 1.00f));
+                if (ImGui::Button("RANKING TOP 10", ImVec2(-1.0f, 38.0f))) {
+                    state.menuScreen = MenuScreen::Leaderboard;
+                    state.editingAlias = false;
+                    state.rebinding = RebindAction::None;
+                }
+                ImGui::PopStyleColor(3);
+
                 if (ImGui::Button("CONTROLES Y AJUSTES", ImVec2(-1.0f, 38.0f))) {
-                    state.showSettingsSubmenu = true;
+                    state.menuScreen = MenuScreen::Settings;
+                    state.editingAlias = false;
                     state.rebinding = RebindAction::None;
                 }
 
@@ -410,6 +777,11 @@ HudActions drawGameHudAndProfiler(
 
                 ImGui::Spacing();
                 drawCenteredText(ImGui::GetFont(), 13.0f, "Click derecho: Mover  |  F1: GPU Profiler", ImVec4(0.62f, 0.70f, 0.78f, 0.78f));
+            } else if (state.menuScreen == MenuScreen::Leaderboard) {
+                // === TOP 10 LEADERBOARD SUBMENU ===
+                if (drawLeaderboardContent(state, actions, titleFont, "<  VOLVER AL MENU")) {
+                    state.menuScreen = MenuScreen::Main;
+                }
             } else {
                 // === CLEAN SETTINGS & KEYBINDS SUBMENU ===
                 drawCenteredText(titleFont, 26.0f, "CONTROLES Y AJUSTES", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
@@ -504,7 +876,7 @@ HudActions drawGameHudAndProfiler(
                 ImGui::Spacing();
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.48f, 0.72f, 1.0f));
                 if (ImGui::Button("<  VOLVER AL MENU", ImVec2(-1.0f, 40.0f))) {
-                    state.showSettingsSubmenu = false;
+                    state.menuScreen = MenuScreen::Main;
                     state.rebinding = RebindAction::None;
                 }
                 ImGui::PopStyleColor();
@@ -513,42 +885,90 @@ HudActions drawGameHudAndProfiler(
         ImGui::End();
     }
 
-    // --- 3. Game Over Overlay (clean & punchy) ---
+    // --- 3. Game Over Overlay (with alias switching & Top 10 access) ---
     if (!world.isAlive() && !state.showMainMenu) {
         bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(18, 4, 6, 110));
         ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.48f}, ImGuiCond_Always, {0.5f, 0.5f});
-        ImGui::SetNextWindowSize({330.0f, 0.0f}, ImGuiCond_Always);
+        const float goWinW = state.showGameOverLeaderboard ? 560.0f : 400.0f;
+        ImGui::SetNextWindowSize({goWinW, 0.0f}, ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(goWinW, 0.0f), ImVec2(goWinW, std::max(320.0f, disp.y - 36.0f)));
         ImGui::SetNextWindowBgAlpha(0.95f);
         ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                  ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
         if (ImGui::Begin("##GameOver", nullptr, flags)) {
-            drawCenteredText(titleFont, 34.0f, "DERROTADO", ImVec4(1.0f, 0.34f, 0.24f, 1.0f));
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
-            char stats[128];
-            std::snprintf(stats, sizeof(stats), "Puntuacion: %u   |   Mejor: %u", world.score(), world.bestScore());
-            drawCenteredText(ImGui::GetFont(), 18.0f, stats, ImVec4(1.0f, 0.96f, 0.85f, 1.0f));
-            std::snprintf(stats, sizeof(stats), "%s  |  Rocas: %u  |  %.1fs",
-                          game::difficultyLabel(world.difficulty()), world.rocksBrokenTotal(), world.survivalTime());
-            drawCenteredText(ImGui::GetFont(), 15.0f, stats, ImVec4(0.76f, 0.82f, 0.88f, 0.92f));
-            ImGui::Spacing();
-            ImGui::Spacing();
+            drawGoldTopAccent();
 
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.82f, 1.0f));
-            if (ImGui::Button("JUGAR DE NUEVO  [SPACE]", ImVec2(-1.0f, 44.0f))) {
-                actions.requestRestart = true;
+            if (state.showGameOverLeaderboard) {
+                if (drawLeaderboardContent(state, actions, titleFont, "<  VOLVER A RESULTADOS")) {
+                    state.showGameOverLeaderboard = false;
+                }
+            } else {
+                drawCenteredText(titleFont, 34.0f, "DERROTADO", ImVec4(1.0f, 0.34f, 0.24f, 1.0f));
+
+                if (state.lastRunWasPractice) {
+                    drawCenteredText(ImGui::GetFont(), 13.5f, "Modo practica (no guardado en ranking)",
+                                     ImVec4(0.76f, 0.72f, 0.62f, 0.92f));
+                } else if (state.lastRunWasNewBest) {
+                    drawCenteredText(ImGui::GetFont(), 15.0f, "NUEVO RECORD GLOBAL! (#1)",
+                                     ImVec4(1.00f, 0.86f, 0.30f, 1.0f));
+                } else if (world.score() > 0 && state.lastSavedRunRank >= 1 && state.lastSavedRunRank <= 10) {
+                    char rankBadge[64];
+                    std::snprintf(rankBadge, sizeof(rankBadge), "ENTRASTE AL TOP 10!  (Puesto #%d)", state.lastSavedRunRank);
+                    drawCenteredText(ImGui::GetFont(), 15.0f, rankBadge, ImVec4(0.45f, 0.92f, 1.00f, 1.0f));
+                }
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                char timeBuf[24];
+                formatDuration(world.survivalTime(), timeBuf, sizeof(timeBuf));
+                char stats[128];
+                std::snprintf(stats, sizeof(stats), "Puntuacion: %u   |   Tiempo: %s", world.score(), timeBuf);
+                drawCenteredText(ImGui::GetFont(), 18.0f, stats, ImVec4(1.0f, 0.96f, 0.85f, 1.0f));
+                std::snprintf(stats, sizeof(stats), "%s  |  Rocas: %u  |  Mejor: %u",
+                              game::difficultyLabel(world.difficulty()), world.rocksBrokenTotal(), world.bestScore());
+                drawCenteredText(ImGui::GetFont(), 14.5f, stats, ImVec4(0.76f, 0.82f, 0.88f, 0.92f));
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                // Change alias right after finishing a match (for next player or to fix this run's alias)
+                drawInlineAliasSection(state, actions, "gameover", !state.lastRunWasPractice);
+
+                ImGui::Spacing();
+                ImGui::Spacing();
+
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.82f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.66f, 0.92f, 1.0f));
+                if (ImGui::Button("JUGAR DE NUEVO  [SPACE]", ImVec2(-1.0f, 44.0f))) {
+                    state.editingAlias = false;
+                    actions.requestRestart = true;
+                }
+                ImGui::PopStyleColor(2);
+
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.32f, 0.24f, 0.08f, 0.96f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.48f, 0.36f, 0.12f, 1.00f));
+                ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1.00f, 0.90f, 0.52f, 1.00f));
+                if (ImGui::Button("RANKING TOP 10", ImVec2(-1.0f, 36.0f))) {
+                    state.editingAlias = false;
+                    state.showGameOverLeaderboard = true;
+                }
+                ImGui::PopStyleColor(3);
+
+                if (ImGui::Button("MENU  [ESC]", ImVec2(-1.0f, 34.0f))) {
+                    state.editingAlias = false;
+                    state.showGameOverLeaderboard = false;
+                    state.showMainMenu = true;
+                    state.menuScreen = MenuScreen::Main;
+                }
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.16f, 0.18f, 0.96f));
+                if (ImGui::Button("SALIR DEL JUEGO", ImVec2(-1.0f, 34.0f))) {
+                    actions.requestQuit = true;
+                }
+                ImGui::PopStyleColor();
             }
-            ImGui::PopStyleColor();
-            if (ImGui::Button("MENU  [ESC]", ImVec2(-1.0f, 34.0f))) {
-                state.showMainMenu = true;
-                state.showSettingsSubmenu = false;
-            }
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.16f, 0.18f, 0.96f));
-            if (ImGui::Button("SALIR DEL JUEGO", ImVec2(-1.0f, 34.0f))) {
-                actions.requestQuit = true;
-            }
-            ImGui::PopStyleColor();
         }
         ImGui::End();
     }

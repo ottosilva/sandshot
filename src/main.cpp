@@ -1,4 +1,5 @@
 #include "audio/sound_engine.hpp"
+#include "core/score_db.hpp"
 #include "core/settings.hpp"
 #include "game/world.hpp"
 #include "sim/gpu_types.hpp"
@@ -25,6 +26,7 @@ struct CliOptions {
     bool enableValidation{false};
     bool startChaos{false};
     bool forceWindowed{false};
+    std::string dbPathOverride;
 };
 
 CliOptions parseArgs(int argc, char** argv) {
@@ -48,6 +50,8 @@ CliOptions parseArgs(int argc, char** argv) {
             opts.enableValidation = true;
         } else if (std::strcmp(argv[i], "--no-validate") == 0) {
             opts.enableValidation = false;
+        } else if (std::strcmp(argv[i], "--db") == 0 && i + 1 < argc) {
+            opts.dbPathOverride = argv[++i];
         }
     }
     return opts;
@@ -127,15 +131,56 @@ int main(int argc, char** argv) {
         engine.resetTerrain(world.rocks());
     }
 
+    sandshot::core::ScoreDb scoreDb{};
+    const bool useScoreDb = (cli.smokeFrames == 0) || !cli.dbPathOverride.empty();
+    const std::string dbPath = cli.dbPathOverride.empty() ? "sandshot_scores.db" : cli.dbPathOverride;
+    if (useScoreDb) {
+        scoreDb.open(dbPath);
+    }
+
     sandshot::ui::HudState hudState{};
     hudState.showMainMenu = (cli.smokeFrames == 0); // start with clean menu for players; instant run in CLI benchmark
     hudState.hasStartedOnce = (cli.smokeFrames > 0);
     hudState.chaosLoop = cli.startChaos;
 
+    auto refreshLeaderboard = [&]() {
+        if (!scoreDb.isOpen()) return;
+        hudState.topScores = scoreDb.topScores(10, hudState.leaderboardFilter);
+        hudState.recentAliases = scoreDb.recentAliases(8);
+        world.setBestScore(std::max(world.bestScore(), scoreDb.bestScore()));
+    };
+
+    if (scoreDb.isOpen()) {
+        hudState.activeAlias = scoreDb.loadLastAlias();
+        refreshLeaderboard();
+    }
+    if (cli.smokeFrames == 0 && hudState.activeAlias.empty()) {
+        hudState.needsInitialAlias = true;
+        hudState.focusAliasInput = true;
+    }
+
     if (cli.startChaos) {
         world.setGodMode(true);
         world.tryCastR();
     }
+
+    bool wasAlive = world.isAlive();
+    bool runRecorded = false;
+    bool runUsedPractice = cli.startChaos || world.godMode() || hudState.chaosLoop;
+
+    auto clearRunRecordState = [&]() {
+        wasAlive = true;
+        runRecorded = false;
+        runUsedPractice = world.godMode() || hudState.chaosLoop;
+        hudState.lastSavedRunId = 0;
+        hudState.lastSavedRunAlias.clear();
+        hudState.lastSavedRunRank = 0;
+        hudState.lastRunWasNewBest = false;
+        hudState.lastRunWasPractice = false;
+        hudState.showGameOverLeaderboard = false;
+        hudState.editingAlias = false;
+        hudState.aliasError.clear();
+    };
 
     bool running = true;
     constexpr double kFixedDt = 1.0 / 120.0;
@@ -184,21 +229,37 @@ int main(int argc, char** argv) {
                         break;
                     }
 
+                    const bool textInputActive = io.WantTextInput || hudState.editingAlias || hudState.needsInitialAlias;
+
                     if (sc == SDL_SCANCODE_ESCAPE) {
-                        if (hudState.showMainMenu && hudState.showSettingsSubmenu) {
-                            hudState.showSettingsSubmenu = false;
+                        if (hudState.needsInitialAlias) {
+                            // Require player alias on first launch (user can still click Salir)
+                        } else if (hudState.editingAlias) {
+                            hudState.editingAlias = false;
+                            hudState.aliasError.clear();
+                        } else if (hudState.showMainMenu && hudState.menuScreen != sandshot::ui::MenuScreen::Main) {
+                            hudState.menuScreen = sandshot::ui::MenuScreen::Main;
+                        } else if (!hudState.showMainMenu && !world.isAlive() && hudState.showGameOverLeaderboard) {
+                            hudState.showGameOverLeaderboard = false;
                         } else {
                             hudState.showMainMenu = !hudState.showMainMenu;
-                            if (!hudState.showMainMenu) hudState.hasStartedOnce = true;
+                            if (hudState.showMainMenu) {
+                                hudState.menuScreen = sandshot::ui::MenuScreen::Main;
+                                hudState.showGameOverLeaderboard = false;
+                            } else {
+                                hudState.hasStartedOnce = true;
+                            }
                         }
-                    } else if (hudState.showMainMenu && !hudState.showSettingsSubmenu &&
-                               (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)) {
-                        hudState.showMainMenu = false;
-                        hudState.hasStartedOnce = true;
                     } else if (sc == SDL_SCANCODE_F11) {
                         settings.fullscreen = !settings.fullscreen;
                         SDL_SetWindowFullscreen(window, settings.fullscreen);
                         settings.save();
+                    } else if (textInputActive) {
+                        // Do not let gameplay or menu hotkeys intercept alias text entry
+                    } else if (hudState.showMainMenu && hudState.menuScreen == sandshot::ui::MenuScreen::Main &&
+                               (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)) {
+                        hudState.showMainMenu = false;
+                        hudState.hasStartedOnce = true;
                     } else if (sc == SDL_SCANCODE_F1 || sc == SDL_SCANCODE_TAB) {
                         hudState.showProfilerPanel = !hudState.showProfilerPanel;
                     } else if (sc == settings.keys.toggleHitboxes) {
@@ -216,7 +277,7 @@ int main(int argc, char** argv) {
                         if (sc == settings.keys.castR)    frameInput.castR = true;
                         if (sc == settings.keys.stopMove) frameInput.stopMove = true;
                         if (sc == settings.keys.restart ||
-                            (!world.isAlive() && sc == SDL_SCANCODE_SPACE)) {
+                            (!world.isAlive() && !hudState.showGameOverLeaderboard && sc == SDL_SCANCODE_SPACE)) {
                             frameInput.restart = true;
                         }
                     }
@@ -250,6 +311,9 @@ int main(int argc, char** argv) {
         frameInput.rightClickHeld = !hudState.showMainMenu && !io.WantCaptureMouse && ((mouseBtns & SDL_BUTTON_RMASK) != 0);
 
         if (!hudState.showMainMenu) {
+            if (world.godMode() || hudState.chaosLoop) {
+                runUsedPractice = true;
+            }
             if (hudState.chaosLoop) {
                 chaosTimer += rawDt;
                 if (chaosTimer >= 0.45) {
@@ -261,6 +325,7 @@ int main(int argc, char** argv) {
             if (frameInput.restart) {
                 world.reset();
                 engine.resetTerrain(world.rocks());
+                clearRunRecordState();
                 frameInput.restart = false;
             }
 
@@ -284,6 +349,30 @@ int main(int argc, char** argv) {
                                  frameInput.castR || frameInput.stopMove || frameInput.rightClickPressed)) {
                 world.step(0.0001f, frameInput);
             }
+
+            if (wasAlive && !world.isAlive() && !runRecorded) {
+                runRecorded = true;
+                hudState.showGameOverLeaderboard = false;
+                hudState.editingAlias = false;
+                hudState.lastRunWasPractice = runUsedPractice;
+
+                if (!runUsedPractice && cli.smokeFrames == 0 && scoreDb.isOpen()) {
+                    const std::uint32_t prevBest = scoreDb.bestScore();
+                    const std::int64_t runId = scoreDb.recordRun(
+                        hudState.activeAlias,
+                        world.score(),
+                        world.survivalTime(),
+                        world.difficulty(),
+                        world.rocksBrokenTotal()
+                    );
+                    hudState.lastSavedRunId = runId;
+                    hudState.lastSavedRunAlias = hudState.activeAlias;
+                    hudState.lastSavedRunRank = (runId > 0) ? scoreDb.rankOfRun(runId) : 0;
+                    hudState.lastRunWasNewBest = (runId > 0 && world.score() > prevBest && world.score() > 0);
+                    refreshLeaderboard();
+                }
+            }
+            wasAlive = world.isAlive();
         } else {
             accumulator = 0.0;
         }
@@ -453,18 +542,39 @@ int main(int argc, char** argv) {
         if (hudActions.settingsChanged) {
             settings.save();
         }
+        if (hudActions.aliasChanged) {
+            hudState.activeAlias = hudActions.pendingAlias;
+            if (scoreDb.isOpen()) {
+                scoreDb.saveLastAlias(hudState.activeAlias);
+                refreshLeaderboard();
+            }
+        }
+        if (hudActions.reassignLastRunAlias) {
+            if (scoreDb.isOpen() && hudState.lastSavedRunId > 0 && !hudState.activeAlias.empty()) {
+                if (scoreDb.updateRunAlias(hudState.lastSavedRunId, hudState.activeAlias)) {
+                    hudState.lastSavedRunAlias = hudState.activeAlias;
+                    refreshLeaderboard();
+                }
+            }
+        }
+        if (hudActions.leaderboardFilterChanged) {
+            refreshLeaderboard();
+        }
         if (hudActions.difficultyChanged) {
             world.setDifficulty(settings.difficulty, true);
             engine.resetTerrain(world.rocks());
+            clearRunRecordState();
         }
         if (hudActions.requestRestart) {
             world.reset();
             engine.resetTerrain(world.rocks());
+            clearRunRecordState();
         }
         if (hudActions.requestResetTerrain) {
             engine.resetTerrain(world.rocks());
         }
         if (hudActions.requestChaosBurst) {
+            runUsedPractice = true;
             world.triggerChaosBurst();
         }
         if (hudActions.presetChanged) {

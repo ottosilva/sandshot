@@ -47,6 +47,7 @@ public:
     float activeRCooldownMax() const;
     std::uint32_t score() const { return m_score; }
     std::uint32_t bestScore() const { return m_bestScore; }
+    void setBestScore(std::uint32_t best) { m_bestScore = best; }
     std::uint32_t rocksBrokenTotal() const { return m_rocksBrokenTotal; }
     float survivalTime() const { return m_survivalTime; }
     float screenShake() const { return m_screenShake; }
