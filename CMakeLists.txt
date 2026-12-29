@@ -124,7 +124,12 @@ target_link_libraries(sandshot PRIVATE
 target_compile_definitions(sandshot PRIVATE
     SANDSHOT_SHADER_DIR="${SHADER_BIN_DIR}"
 )
-target_compile_options(sandshot PRIVATE -Wall -Wextra -Wpedantic)
+option(SANDSHOT_WERROR "Treat compiler warnings as errors" OFF)
+
+target_compile_options(sandshot PRIVATE
+    -Wall -Wextra -Wpedantic
+    $<$<BOOL:${SANDSHOT_WERROR}>:-Werror>
+)
 set_source_files_properties(src/vk/vma_impl.cpp PROPERTIES
     COMPILE_OPTIONS "-w"
 )

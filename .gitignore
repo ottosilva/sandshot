@@ -3,6 +3,8 @@ build/
 out/
 cmake-build-*/
 _deps/
+.deps-cache/
+.ccache/
 
 # Local cloned open-source reference repos (not part of Sandshot git history)
 references/

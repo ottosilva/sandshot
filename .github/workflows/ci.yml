@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-validate:
+    name: Build C++20 + Validate Vulkan 1.3 SPIR-V
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    container:
+      image: archlinux:latest
+
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 512M
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Vulkan 1.3 + SDL3 + C++20 toolchain
+        run: |
+          pacman -Syu --noconfirm --needed \
+            gcc cmake ninja git ccache pkgconf \
+            sdl3 shaderc spirv-tools vulkan-headers vulkan-icd-loader
+
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps-cache
+          key: deps-v1-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Cache ccache objects
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-v1-${{ hashFiles('CMakeLists.txt', 'src/**/*.hpp', 'src/**/*.cpp') }}
+          restore-keys: |
+            ccache-v1-
+
+      - name: Check installer script syntax
+        run: bash -n scripts/install.sh
+
+      - name: Configure & Build Release (Warnings as Errors)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSANDSHOT_WERROR=ON \
+            -DFETCHCONTENT_BASE_DIR="${{ github.workspace }}/.deps-cache" \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --parallel
+          ccache -s
+
+      - name: Validate all SPIR-V compute shaders (Vulkan 1.3)
+        run: |
+          shopt -s nullglob
+          spvs=(build/shaders/*/*.spv)
+          test "${#spvs[@]}" -eq 13
+          for spv in "${spvs[@]}"; do
+            spirv-val --target-env vulkan1.3 "$spv"
+          done
+          echo "Validated ${#spvs[@]} Vulkan 1.3 SPIR-V shaders cleanly."
+
+      - name: Verify production binary
+        run: |
+          test -x build/sandshot
+          ls -lh build/sandshot
