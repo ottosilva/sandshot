@@ -38,8 +38,13 @@ public:
     const std::vector<Npc>& npcs() const { return m_npcs; }
     const std::vector<Projectile>& projectiles() const { return m_projectiles; }
     const std::vector<RockObstacle>& rocks() const { return m_rocks; }
+    const HeartPickup& heartPickup() const { return m_heart; }
 
     bool isAlive() const { return m_alive; }
+    bool isAwakened() const { return m_awakened; }
+    bool heartSpawnedOnce() const { return m_heartSpawnedOnce; }
+    int extraLives() const { return m_extraLives; }
+    float activeRCooldownMax() const;
     std::uint32_t score() const { return m_score; }
     std::uint32_t bestScore() const { return m_bestScore; }
     std::uint32_t rocksBrokenTotal() const { return m_rocksBrokenTotal; }
@@ -56,6 +61,9 @@ private:
     void applyDifficultyConfig(Difficulty diff);
     void buildDefaultRocks();
     void spawnRandomRocks(int count);
+    void checkHeartMilestone();
+    void spawnHeartPickup();
+    void triggerReviveAwakening();
     void damageRock(std::size_t rockIndex, int dmg, Vec2 hitPos, Vec2 hitDir);
     void updatePlayer(float dt, const InputState& input);
     void updateProjectiles(float dt);
@@ -74,8 +82,12 @@ private:
     std::vector<RockObstacle> m_rocks;
     std::vector<VisualEvent> m_events;
     std::vector<AudioCue> m_audioCues;
+    HeartPickup m_heart{};
 
     bool m_alive{true};
+    bool m_awakened{false};
+    bool m_heartSpawnedOnce{false};
+    int m_extraLives{0};
     bool m_autoSpawn{true};
     bool m_godMode{false};
     bool m_obstaclesDirty{false};

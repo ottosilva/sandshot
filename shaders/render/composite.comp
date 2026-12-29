@@ -4,12 +4,12 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 // ============================================================================
-// Option 1: 2.5D Pixel-Voxel / Sprite-Stacking HDR Compositor
+// Option 1: 2.5D Pixel-Voxel / Sprite-Stacking HDR Compositor (8x8 Tile-Culled)
 // - True ~50 deg tilted perspective camera over dark mossy Summoner's Rift clearing
-// - Stepped voxel heightmap raymarch for cliffs, voxel pine trees, and destructible cracked boulders
-// - Depth-sorted upright 2.5D voxel-art Blue Knight & White/Crimson NPC Lancers
-// - Elevated Q/W fireballs + towering R Chaos shockwave + rising Navier-Stokes smoke vortices
-// - Real 2D SDF soft shadows + 2.5D particles + perspective-projected hitbox ellipses [H]
+// - Cooperative 8x8 workgroup culling in shared memory for cliffs, pines, rocks,
+//   contact shadows, dynamic lights, 2.5D sprites, and elevated projectiles
+// - Stepped voxel heightmap raymarch + depth-sorted upright 2.5D voxel-art characters
+// - Real 2D SDF soft shadows (budgeted for Ulti bursts) + 2.5D particles + hitboxes [H]
 // ============================================================================
 
 const vec2 kPinePositions[10] = vec2[10](
@@ -25,6 +25,41 @@ const vec2 kPinePositions[10] = vec2[10](
     vec2(916.0, 466.0)
 );
 
+const uint kMaxTileRocks   = 12u;
+const uint kMaxTilePines   = 6u;
+const uint kMaxTileShadows = 32u;
+const uint kMaxTileLights  = 48u;
+const uint kMaxTileSprites = 32u;
+const uint kMaxTileProjs   = 48u;
+
+shared vec2 sTileSuvMin;
+shared vec2 sTileSuvMax;
+shared vec2 sTileGroundMin;
+shared vec2 sTileGroundMax;
+shared vec2 sTileRayMin;
+shared vec2 sTileRayMax;
+shared uint sTileNearCliff;
+
+shared uint sTileRocks[kMaxTileRocks];
+shared uint sTileRockCount;
+
+shared uint sTilePines[kMaxTilePines];
+shared uint sTilePineCount;
+
+shared uint sTileShadows[kMaxTileShadows];
+shared uint sTileShadowCount;
+
+shared uint sTileLights[kMaxTileLights];
+shared uint sTileLightCount;
+
+shared uint sTileSprites[kMaxTileSprites];
+shared uint sTileSpriteCount;
+
+shared uint sTileProjs[kMaxTileProjs];
+shared uint sTileProjCount;
+
+shared uint sHeartIdx;
+
 float shadowRaySdf(vec2 originArena, vec2 lightArena) {
     vec2 origF = arenaToFluid(originArena);
     vec2 lightF = arenaToFluid(lightArena);
@@ -34,27 +69,29 @@ float shadowRaySdf(vec2 originArena, vec2 lightArena) {
 
     vec2 dir = toL / maxDist;
     ivec2 fdim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
+    int maxSteps = (uParams.simWidth <= 960u) ? 6 : 8;
 
     float t = 2.2;
     float shade = 1.0;
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < maxSteps; ++i) {
         if (t >= maxDist - 1.5) break;
         vec2 p = origF + dir * t;
         ivec2 ic = clamp(ivec2(p), ivec2(0), fdim - ivec2(1));
         float d = imageLoad(uObstacleSdf, ic).z;
         if (d < 0.35) return 0.16;
         shade = min(shade, clamp(3.2 * d / t, 0.16, 1.0));
-        t += max(d * 0.85, 1.8);
+        if (shade <= 0.17) return 0.16;
+        t += max(d * 0.96, 2.0);
     }
     return shade;
 }
 
-// Fast voxel scenery evaluator using pre-culled rock list & edge-scenery flag!
+// Fast voxel scenery evaluator using 8x8 tile-culled cliff, pine, and rock lists
 float evalVoxelScenery(
     vec2 p,
-    bool checkEdgeScenery,
-    uint nearRocks[8],
-    uint nearRockCount,
+    bool checkCliff,
+    uint tilePineCount,
+    uint tileRockCount,
     out uint vKind,
     out vec4 vInfo
 ) {
@@ -64,7 +101,7 @@ float evalVoxelScenery(
 
     vec2 vp = floor(p / 3.2) * 3.2 + 1.6;
 
-    if (checkEdgeScenery) {
+    if (checkCliff) {
         // 1. Stepped Voxel Perimeter Cliff Walls (top ridge + side ledges + top-center ruins steps!)
         if (vp.y < 36.0 || vp.x < 24.0 || vp.x > uParams.arenaWidth - 24.0) {
             float n = valueNoise(vp * 0.055 + vec2(4.2, 1.7));
@@ -88,35 +125,36 @@ float evalVoxelScenery(
                 }
             }
         }
+    }
 
-        // 2. Stepped Voxel Pine Trees around forest corners/edges
-        for (int t = 0; t < 10; ++t) {
-            vec2 dp = vp - kPinePositions[t];
-            float rSq = dot(dp, dp);
-            if (rSq < 34.0 * 34.0) {
-                float r = sqrt(rSq);
-                float ang = atan(dp.y, dp.x);
-                float branches = 1.0 + 0.16 * sin(ang * 6.0 + float(t) * 1.7);
-                float tr = r / branches;
-                float treeH = 0.0;
-                if (tr < 6.0) {
-                    treeH = 44.0;
-                } else if (tr < 29.0) {
-                    float cone = clamp((29.0 - tr) / 23.0, 0.0, 1.0);
-                    treeH = 10.0 + floor(cone * 11.0) * 3.0;
-                }
-                if (treeH > bestH) {
-                    bestH = treeH;
-                    vKind = 2u;
-                    vInfo = vec4(tr / 29.0, 0.0, float(t), ang);
-                }
+    // 2. Stepped Voxel Pine Trees (only tile-culled pines!)
+    for (uint pi = 0u; pi < tilePineCount; ++pi) {
+        uint t = sTilePines[pi];
+        vec2 dp = vp - kPinePositions[t];
+        float rSq = dot(dp, dp);
+        if (rSq < 34.0 * 34.0) {
+            float r = sqrt(rSq);
+            float ang = atan(dp.y, dp.x);
+            float branches = 1.0 + 0.16 * sin(ang * 6.0 + float(t) * 1.7);
+            float tr = r / branches;
+            float treeH = 0.0;
+            if (tr < 6.0) {
+                treeH = 44.0;
+            } else if (tr < 29.0) {
+                float cone = clamp((29.0 - tr) / 23.0, 0.0, 1.0);
+                treeH = 10.0 + floor(cone * 11.0) * 3.0;
+            }
+            if (treeH > bestH) {
+                bestH = treeH;
+                vKind = 2u;
+                vInfo = vec4(tr / 29.0, 0.0, float(t), ang);
             }
         }
     }
 
-    // 3. Dynamic Destructible Stepped Voxel Boulders (only pre-culled nearby rocks!)
-    for (uint k = 0u; k < nearRockCount; ++k) {
-        GpuEntity e = entities[nearRocks[k]];
+    // 3. Dynamic Destructible Stepped Voxel Boulders (only tile-culled rocks!)
+    for (uint k = 0u; k < tileRockCount; ++k) {
+        GpuEntity e = entities[sTileRocks[k]];
         vec2 dp = vp - e.pos;
         float distSq = dot(dp, dp);
         float maxR = e.radius * 1.18;
@@ -183,8 +221,15 @@ vec3 shadeTerrainCell(uint cell, vec2 arenaPos, out float emissive) {
     }
     if (mat == MAT_EMBER) {
         vec3 col = mix(vec3(0.24, 0.08, 0.05), vec3(1.40, 0.48, 0.08), heat);
-        if (aux > 0.95) col = mix(vec3(0.35, 0.30, 0.08), vec3(1.55, 1.42, 0.30), heat);
-        emissive = heat * 1.4;
+        uint auxRaw = cellAux(cell);
+        if (auxRaw == 255u) {
+            col = mix(vec3(0.35, 0.30, 0.08), vec3(1.55, 1.42, 0.30), heat); // golden Flash embers
+        } else if (auxRaw == 254u) {
+            // Crackling electric-cyan plasma embers from Second Wind Revive & Q Ricochet!
+            float spark = 0.72 + 0.45 * sin(uParams.time * 42.0 + arenaPos.x * 0.9 + arenaPos.y * 0.7);
+            col = mix(vec3(0.10, 0.25, 0.50), vec3(0.45, 1.55, 2.25) * spark, heat);
+        }
+        emissive = heat * 1.45;
         return col;
     }
     if (mat == MAT_ASH) {
@@ -206,56 +251,91 @@ vec3 shadeTerrainCell(uint cell, vec2 arenaPos, out float emissive) {
     return vec3(0.18, 0.26, 0.14);
 }
 
-vec3 evalDynamicGroundLights(vec2 arenaPos, bool skipRockShadow) {
+vec3 evalDynamicGroundLights(vec2 arenaPos, bool skipRockShadow, uint tileLightCount) {
     vec3 light = vec3(0.0);
 
     // Player subtle azure aura
     if (uParams.playerAlive != 0u) {
-        float dp = length(arenaPos - uParams.playerPos);
-        if (dp < 150.0) {
-            float att = 1.0 / (1.0 + (dp / 48.0) * (dp / 48.0));
+        vec2 dpV = arenaPos - uParams.playerPos;
+        float dpSq = dot(dpV, dpV);
+        if (dpSq < 150.0 * 150.0) {
+            float att = 1.0 / (1.0 + dpSq / (48.0 * 48.0));
             light += vec3(0.22, 0.54, 0.88) * att * 0.55;
         }
     }
 
     // Flash golden burst light
     if (uParams.flashGhostAlpha > 0.02) {
-        float d1 = length(arenaPos - uParams.flashGhostPos);
-        if (d1 < 230.0) {
-            float att = (1.0 / (1.0 + (d1 / 64.0) * (d1 / 64.0))) * uParams.flashGhostAlpha;
-            float shd = skipRockShadow ? 1.0 : shadowRaySdf(arenaPos, uParams.flashGhostPos);
+        vec2 d1V = arenaPos - uParams.flashGhostPos;
+        float d1Sq = dot(d1V, d1V);
+        if (d1Sq < 230.0 * 230.0) {
+            float att = (1.0 / (1.0 + d1Sq / (64.0 * 64.0))) * uParams.flashGhostAlpha;
+            float shd = (skipRockShadow || d1Sq > 165.0 * 165.0) ? 1.0 : shadowRaySdf(arenaPos, uParams.flashGhostPos);
             light += vec3(1.65, 1.48, 0.32) * att * shd * 1.75;
         }
-        float d2 = length(arenaPos - uParams.playerPos);
-        if (d2 < 230.0) {
-            float att = (1.0 / (1.0 + (d2 / 66.0) * (d2 / 66.0))) * uParams.flashGhostAlpha;
-            float shd = skipRockShadow ? 1.0 : shadowRaySdf(arenaPos, uParams.playerPos);
+        vec2 d2V = arenaPos - uParams.playerPos;
+        float d2Sq = dot(d2V, d2V);
+        if (d2Sq < 230.0 * 230.0) {
+            float att = (1.0 / (1.0 + d2Sq / (66.0 * 66.0))) * uParams.flashGhostAlpha;
+            float shd = (skipRockShadow || d2Sq > 165.0 * 165.0) ? 1.0 : shadowRaySdf(arenaPos, uParams.playerPos);
             light += vec3(1.70, 1.52, 0.40) * att * shd * 1.80;
         }
     }
 
     // Chaos R ultimate blazing supernova illumination
     if (uParams.chaosRingAlpha > 0.02) {
-        float dc = length(arenaPos - uParams.chaosRingPos);
-        if (dc < uParams.chaosBlastRadius * 1.45) {
-            float att = (1.0 / (1.0 + (dc / 120.0) * (dc / 120.0))) * uParams.chaosRingAlpha;
+        vec2 dcV = arenaPos - uParams.chaosRingPos;
+        float maxC = uParams.chaosBlastRadius * 1.45;
+        float dcSq = dot(dcV, dcV);
+        if (dcSq < maxC * maxC) {
+            float att = (1.0 / (1.0 + dcSq / (120.0 * 120.0))) * uParams.chaosRingAlpha;
             light += vec3(2.4, 0.72, 0.22) * att * 2.2;
         }
     }
 
-    // Active Q & W dynamic fireball lights with real SDF soft shadows
-    uint entCount = uParams.entityCount;
-    for (uint i = 0u; i < entCount; ++i) {
-        GpuEntity e = entities[i];
+    // Second Wind Electric-Smoke Revive illumination
+    if (uParams.reviveAlpha > 0.02) {
+        vec2 drV = arenaPos - uParams.revivePos;
+        float drSq = dot(drV, drV);
+        if (drSq < 520.0 * 520.0) {
+            float att = (1.0 / (1.0 + drSq / (185.0 * 185.0))) * uParams.reviveAlpha;
+            light += vec3(0.45, 1.65, 2.65) * att * 2.5;
+        }
+    }
+
+    // Active Q, W, and Floating Heart dynamic lights (only tile-culled lights!)
+    for (uint ti = 0u; ti < tileLightCount; ++ti) {
+        GpuEntity e = entities[sTileLights[ti]];
+        vec2 dV = arenaPos - e.pos;
+        float distSq = dot(dV, dV);
         if (e.kind == 2u || e.kind == 3u) {
-            float dist = length(arenaPos - e.pos);
             float maxR = (e.kind == 2u) ? 225.0 : 150.0;
-            if (dist < maxR) {
+            if (distSq < maxR * maxR) {
                 float falloff = (e.kind == 2u) ? 60.0 : 40.0;
-                float att = 1.0 / (1.0 + (dist / falloff) * (dist / falloff));
-                float shd = skipRockShadow ? 1.0 : shadowRaySdf(arenaPos, e.pos);
-                vec3 lcol = (e.kind == 2u) ? vec3(1.95, 0.80, 0.20) : vec3(1.50, 0.90, 0.25);
+                float att = 1.0 / (1.0 + distSq / (falloff * falloff));
+
+                // Trace SDF soft shadows only for shadow-casting projectiles within meaningful shadow range
+                float shd = 1.0;
+                bool castShadow = !skipRockShadow && ((e.flags & 2u) == 0u);
+                if (castShadow) {
+                    float shMaxR = (e.kind == 2u) ? 155.0 : 105.0;
+                    if (distSq < shMaxR * shMaxR) {
+                        float dist = sqrt(distSq);
+                        float rawShd = shadowRaySdf(arenaPos, e.pos);
+                        shd = mix(rawShd, 1.0, smoothstep(shMaxR * 0.72, shMaxR, dist));
+                    }
+                }
+
+                vec3 lcol = (e.kind == 2u)
+                    ? (((e.flags & 1u) != 0u) ? vec3(0.45, 1.55, 2.20) : vec3(1.95, 0.80, 0.20))
+                    : vec3(1.50, 0.90, 0.25);
                 light += lcol * att * shd * (e.kind == 2u ? 1.55 : 0.92);
+            }
+        } else if (e.kind == 5u) {
+            if (distSq < 175.0 * 175.0) {
+                float pulse = 0.80 + 0.30 * sin(uParams.time * 6.0);
+                float att = 1.0 / (1.0 + distSq / (50.0 * 50.0));
+                light += vec3(1.85, 0.22, 0.45) * att * pulse * 1.15;
             }
         }
     }
@@ -369,10 +449,51 @@ vec4 evalKnight25D(vec2 suv, GpuEntity e, out float sprEmissive) {
     }
 
     if (invuln) {
-        col = mix(col, vec3(1.75, 1.55, 0.45), 0.52);
-        sprEmissive = max(sprEmissive, 1.45);
+        col = mix(col, vec3(1.75, 1.55, 0.45), 0.38);
+        sprEmissive = max(sprEmissive, 1.25);
+    } else if (uParams.playerAwakened != 0u) {
+        // Subtle electric-cyan energized sheen when Awakened!
+        col = mix(col, vec3(0.45, 0.95, 1.25), 0.14);
+        sprEmissive = max(sprEmissive, 0.35);
     }
     return vec4(col, 1.0);
+}
+
+// Floating 2.5D Pixel-Voxel Ruby Heart Pickup (dropped at 30 points far from player!)
+vec4 evalHeart25D(vec2 suv, GpuEntity e, out float sprEmissive) {
+    sprEmissive = 0.0;
+    float bob = 8.0 + sin(uParams.time * 5.0) * 3.5;
+    float invD;
+    vec2 heartUv = projectArenaToScreenUv(e.pos, bob, invD);
+
+    vec2 delta = suv - heartUv;
+    float lx = (delta.x * uParams.arenaWidth)  / (kCamScaleX * invD);
+    float lz = (-delta.y * uParams.arenaHeight) / (kCamLiftZ  * invD);
+    if (abs(lx) > 16.0 || abs(lz) > 16.0) return vec4(0.0);
+
+    float px = floor(lx / 1.45 + 0.5) * 1.45;
+    float pz = floor(lz / 1.45 + 0.5) * 1.45;
+
+    // Classic heart SDF normalized to pixel-voxel grid
+    float pulse = 1.0 + 0.08 * sin(uParams.time * 7.5);
+    vec2 p = vec2(abs(px), pz) / (8.5 * pulse);
+    p.y += 0.35;
+    float h = (p.x * p.x + pow(p.y - sqrt(max(p.x, 0.0)) * 0.72, 2.0));
+
+    if (h < 0.72) {
+        vec3 ruby = mix(vec3(0.88, 0.08, 0.20), vec3(1.55, 0.28, 0.42), clamp((p.y + 0.5) * 0.75, 0.0, 1.0));
+        // Specular glint on top-left lobe
+        if (px < -1.0 && px > -5.5 && pz > 1.5 && pz < 5.5) {
+            ruby = vec3(1.9, 1.65, 1.75);
+        }
+        sprEmissive = 1.35;
+        return vec4(ruby, 1.0);
+    }
+    if (h < 0.96) {
+        sprEmissive = 0.85;
+        return vec4(vec3(1.35, 0.98, 0.28), 0.95); // bright golden border
+    }
+    return vec4(0.0);
 }
 
 vec4 evalLancer25D(vec2 suv, GpuEntity e, out float sprEmissive) {
@@ -462,11 +583,164 @@ vec4 evalLancer25D(vec2 suv, GpuEntity e, out float sprEmissive) {
 void main() {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     ivec2 dim = ivec2(uParams.simWidth, uParams.simHeight);
-    if (coord.x >= dim.x || coord.y >= dim.y) return;
+    uint localIdx = gl_LocalInvocationIndex;
 
-    // Screen UV with subtle impact screen shake
+    // Screen UV shake offset (uniform across tile)
     vec2 shakeUv = vec2(uParams.screenShakeX / uParams.arenaWidth,
                         uParams.screenShakeY / uParams.arenaHeight);
+
+    // ========================================================================
+    // 0. Cooperative 8x8 Workgroup Culling (runs ONCE per 64 pixels, before any return!)
+    // ========================================================================
+    if (localIdx == 0u) {
+        ivec2 wgMin = ivec2(gl_WorkGroupID.xy * 8u);
+        ivec2 wgMax = min(wgMin + ivec2(7), dim - ivec2(1));
+        vec2 suvMin = (vec2(wgMin) + 0.5) / vec2(dim) + shakeUv;
+        vec2 suvMax = (vec2(wgMax) + 0.5) / vec2(dim) + shakeUv;
+        sTileSuvMin = suvMin;
+        sTileSuvMax = suvMax;
+
+        float invD0, invD1, invD2, invD3;
+        vec2 g00 = unprojectScreenToArena(vec2(suvMin.x, suvMin.y), invD0);
+        vec2 g10 = unprojectScreenToArena(vec2(suvMax.x, suvMin.y), invD1);
+        vec2 g01 = unprojectScreenToArena(vec2(suvMin.x, suvMax.y), invD2);
+        vec2 g11 = unprojectScreenToArena(vec2(suvMax.x, suvMax.y), invD3);
+
+        vec2 gMin = min(min(g00, g10), min(g01, g11));
+        vec2 gMax = max(max(g00, g10), max(g01, g11));
+        sTileGroundMin = gMin;
+        sTileGroundMax = gMax;
+
+        // Exact voxel height-ray ground footprint for z in [0, 46]
+        float maxInvD = max(max(invD0, invD1), max(invD2, invD3));
+        float dyMax = (46.0 / uParams.arenaHeight) * (kCamLiftZ * maxInvD);
+        float tmpInv;
+        vec2 r00 = unprojectScreenToArena(vec2(suvMin.x, suvMin.y + dyMax), tmpInv);
+        vec2 r10 = unprojectScreenToArena(vec2(suvMax.x, suvMin.y + dyMax), tmpInv);
+        vec2 r01 = unprojectScreenToArena(vec2(suvMin.x, suvMax.y + dyMax), tmpInv);
+        vec2 r11 = unprojectScreenToArena(vec2(suvMax.x, suvMax.y + dyMax), tmpInv);
+
+        vec2 rayMin = min(gMin, min(min(r00, r10), min(r01, r11))) - vec2(4.0);
+        vec2 rayMax = max(gMax, max(max(r00, r10), max(r01, r11))) + vec2(4.0);
+        sTileRayMin = rayMin;
+        sTileRayMax = rayMax;
+
+        bool nearCliff = (rayMin.y < 40.0 || rayMin.x < 28.0 || rayMax.x > uParams.arenaWidth - 28.0);
+        sTileNearCliff   = nearCliff ? 1u : 0u;
+        sTileRockCount   = 0u;
+        sTilePineCount   = 0u;
+        sTileShadowCount = 0u;
+        sTileLightCount  = 0u;
+        sTileSpriteCount = 0u;
+        sTileProjCount   = 0u;
+        sHeartIdx        = 0xFFFFFFFFu;
+    }
+    barrier();
+
+    vec2 tileSuvMin = sTileSuvMin;
+    vec2 tileSuvMax = sTileSuvMax;
+    vec2 tileGMin   = sTileGroundMin;
+    vec2 tileGMax   = sTileGroundMax;
+    vec2 tileRayMin = sTileRayMin;
+    vec2 tileRayMax = sTileRayMax;
+
+    // Cull the 10 static voxel pine trees in parallel (lanes 0..9)
+    if (localIdx < 10u) {
+        vec2 pp = kPinePositions[localIdx];
+        if (pp.x + 35.0 >= tileRayMin.x && pp.x - 35.0 <= tileRayMax.x &&
+            pp.y + 35.0 >= tileRayMin.y && pp.y - 35.0 <= tileRayMax.y) {
+            uint slot = atomicAdd(sTilePineCount, 1u);
+            if (slot < kMaxTilePines) {
+                sTilePines[slot] = localIdx;
+            }
+        }
+    }
+
+    // Single cooperative pass over ALL entities to populate rocks, shadows, lights, sprites, and projectiles!
+    uint totalEnts = uParams.entityCount;
+    for (uint i = localIdx; i < totalEnts; i += 64u) {
+        GpuEntity e = entities[i];
+
+        if (e.kind == 4u) {
+            // Destructible stepped voxel boulder
+            float rr = e.radius * 1.25;
+            if (e.pos.x + rr >= tileRayMin.x && e.pos.x - rr <= tileRayMax.x &&
+                e.pos.y + rr >= tileRayMin.y && e.pos.y - rr <= tileRayMax.y) {
+                uint slot = atomicAdd(sTileRockCount, 1u);
+                if (slot < kMaxTileRocks) sTileRocks[slot] = i;
+            }
+        } else if (e.kind == 0u || e.kind == 1u) {
+            // Ground contact shadow AABB around e.pos + (4, 4) with radii (17.25, 11.5)
+            if (e.pos.x + 22.0 >= tileGMin.x && e.pos.x - 14.0 <= tileGMax.x &&
+                e.pos.y + 16.0 >= tileGMin.y && e.pos.y - 8.0 <= tileGMax.y) {
+                uint slot = atomicAdd(sTileShadowCount, 1u);
+                if (slot < kMaxTileShadows) sTileShadows[slot] = i;
+            }
+            // Upright 2.5D character sprite screen-UV AABB
+            if (e.kind == 1u || uParams.playerAlive != 0u) {
+                float invD;
+                vec2 footUv = projectArenaToScreenUv(e.pos, 0.0, invD);
+                float maxLx = (e.kind == 0u) ? 27.0 : 33.0;
+                float maxLz = (e.kind == 0u) ? 39.0 : 37.0;
+                float hx   = (maxLx * kCamScaleX * invD) / uParams.arenaWidth;
+                float hTop = (maxLz * kCamLiftZ  * invD) / uParams.arenaHeight;
+                float hBot = (5.0   * kCamLiftZ  * invD) / uParams.arenaHeight;
+                if (footUv.x + hx >= tileSuvMin.x && footUv.x - hx <= tileSuvMax.x &&
+                    footUv.y + hBot >= tileSuvMin.y && footUv.y - hTop <= tileSuvMax.y) {
+                    uint slot = atomicAdd(sTileSpriteCount, 1u);
+                    if (slot < kMaxTileSprites) sTileSprites[slot] = i;
+                }
+            }
+        } else if (e.kind == 2u || e.kind == 3u) {
+            // Dynamic light reach (checked against voxel ray footprint so both ground & voxel hits are covered)
+            float maxR = (e.kind == 2u) ? 225.0 : 150.0;
+            if (e.pos.x + maxR >= tileRayMin.x && e.pos.x - maxR <= tileRayMax.x &&
+                e.pos.y + maxR >= tileRayMin.y && e.pos.y - maxR <= tileRayMax.y) {
+                uint slot = atomicAdd(sTileLightCount, 1u);
+                if (slot < kMaxTileLights) sTileLights[slot] = i;
+            }
+            // Elevated 2.5D fireball / volley bolt screen-UV AABB
+            float pInvD;
+            vec2 projUv = projectArenaToScreenUv(e.pos, 14.0, pInvD);
+            float maxExt = (e.kind == 2u) ? (e.radius * 5.9) : (e.radius * 3.8);
+            float hx = (maxExt * kCamScaleX * pInvD) / uParams.arenaWidth;
+            float hy = (maxExt * kCamLiftZ  * pInvD) / uParams.arenaHeight;
+            if (projUv.x + hx >= tileSuvMin.x && projUv.x - hx <= tileSuvMax.x &&
+                projUv.y + hy >= tileSuvMin.y && projUv.y - hy <= tileSuvMax.y) {
+                uint slot = atomicAdd(sTileProjCount, 1u);
+                if (slot < kMaxTileProjs) sTileProjs[slot] = i;
+            }
+        } else if (e.kind == 5u) {
+            sHeartIdx = i;
+            if (e.pos.x + 175.0 >= tileRayMin.x && e.pos.x - 175.0 <= tileRayMax.x &&
+                e.pos.y + 175.0 >= tileRayMin.y && e.pos.y - 175.0 <= tileRayMax.y) {
+                uint slot = atomicAdd(sTileLightCount, 1u);
+                if (slot < kMaxTileLights) sTileLights[slot] = i;
+            }
+            float hInvD;
+            vec2 hUv = projectArenaToScreenUv(e.pos, 10.0, hInvD);
+            float hx = (18.0 * kCamScaleX * hInvD) / uParams.arenaWidth;
+            float hy = (22.0 * kCamLiftZ  * hInvD) / uParams.arenaHeight;
+            if (hUv.x + hx >= tileSuvMin.x && hUv.x - hx <= tileSuvMax.x &&
+                hUv.y + hy >= tileSuvMin.y && hUv.y - hy <= tileSuvMax.y) {
+                uint slot = atomicAdd(sTileSpriteCount, 1u);
+                if (slot < kMaxTileSprites) sTileSprites[slot] = i;
+            }
+        }
+    }
+    barrier();
+
+    if (coord.x >= dim.x || coord.y >= dim.y) return;
+
+    bool tileNearCliff    = (sTileNearCliff != 0u);
+    uint tileRockCount    = min(sTileRockCount,   kMaxTileRocks);
+    uint tilePineCount    = min(sTilePineCount,   kMaxTilePines);
+    uint tileShadowCount  = min(sTileShadowCount, kMaxTileShadows);
+    uint tileLightCount   = min(sTileLightCount,  kMaxTileLights);
+    uint tileSpriteCount  = min(sTileSpriteCount, kMaxTileSprites);
+    uint tileProjCount    = min(sTileProjCount,   kMaxTileProjs);
+    uint heartIdx         = sHeartIdx;
+
     vec2 suv = (vec2(coord) + 0.5) / vec2(dim) + shakeUv;
 
     // Unproject screen pixel onto ground plane z = 0
@@ -474,27 +748,8 @@ void main() {
     vec2 groundArena = unprojectScreenToArena(suv, baseInvD);
 
     // ========================================================================
-    // 1. 2.5D Stepped Voxel Height-Column Raymarch (spatially culled — 5x faster!)
+    // 1. 2.5D Stepped Voxel Height-Column Raymarch (only on tiles overlapping geometry!)
     // ========================================================================
-    uint nearRocks[8];
-    uint nearRockCount = 0u;
-    uint totalEnts = uParams.entityCount;
-    for (uint i = 0u; i < totalEnts; ++i) {
-        if (entities[i].kind == 4u && nearRockCount < 8u) {
-            vec2 rp = entities[i].pos;
-            float rr = entities[i].radius;
-            // A tall rock projects upward on screen (smaller groundArena.y), so sample strip covers [y - 3.0*r, y + 1.3*r]
-            if (abs(groundArena.x - rp.x) <= rr * 1.45 &&
-                groundArena.y >= rp.y - rr * 3.2 &&
-                groundArena.y <= rp.y + rr * 1.4) {
-                nearRocks[nearRockCount++] = i;
-            }
-        }
-    }
-
-    bool nearEdgeScenery = (groundArena.y < 115.0 || groundArena.y > uParams.arenaHeight - 135.0 ||
-                            groundArena.x < 155.0 || groundArena.x > uParams.arenaWidth - 155.0);
-
     bool hitVoxel = false;
     uint hitKind = 0u;
     vec4 hitInfo = vec4(0.0);
@@ -502,10 +757,10 @@ void main() {
     float hitZ = 0.0;
     bool hitTopFace = true;
 
-    if (nearEdgeScenery || nearRockCount > 0u) {
-        const float kMaxZ = nearEdgeScenery ? 46.0 : 28.0;
-        const int kSteps = nearEdgeScenery ? 18 : 11;
-        const float kStepZ = kMaxZ / float(kSteps);
+    if (tileNearCliff || tilePineCount > 0u || tileRockCount > 0u) {
+        float kMaxZ  = (tilePineCount > 0u) ? 46.0 : (tileNearCliff ? 36.0 : 28.0);
+        int   kSteps = (tilePineCount > 0u) ? 18   : (tileNearCliff ? 14   : 11);
+        float kStepZ = kMaxZ / float(kSteps);
 
         float prevZ = kMaxZ;
         for (int s = 0; s <= kSteps; ++s) {
@@ -516,7 +771,7 @@ void main() {
 
             uint vk;
             vec4 vi;
-            float h = evalVoxelScenery(sampleArena, nearEdgeScenery, nearRocks, nearRockCount, vk, vi);
+            float h = evalVoxelScenery(sampleArena, tileNearCliff, tilePineCount, tileRockCount, vk, vi);
             if (h > 0.0 && z <= h) {
                 hitVoxel = true;
                 hitKind = vk;
@@ -534,6 +789,7 @@ void main() {
     // 2. Shade Hit Surface (Either 2.5D Voxel Geometry OR Live Pixel-Sand Clearing Ground!)
     // ========================================================================
     vec3 hdr = vec3(0.02, 0.04, 0.05);
+    vec3 cachedDynLight = vec3(0.0);
     float terrainDepthY = groundArena.y;
 
     bool inGround = (groundArena.x >= 0.0 && groundArena.x <= uParams.arenaWidth &&
@@ -603,7 +859,8 @@ void main() {
         // Light the 2.5D voxel surface (ambient + dynamic skillshot firelight + fluid glow!)
         float faceLit = hitTopFace ? 1.15 : 0.72;
         vec3 amb = vec3(uParams.ambientLight * 0.92, uParams.ambientLight * 1.00, uParams.ambientLight * 1.10) * faceLit;
-        vec3 dynL = evalDynamicGroundLights(hitArena, true) * (hitTopFace ? 0.95 : 1.15);
+        cachedDynLight = evalDynamicGroundLights(hitArena, true, tileLightCount);
+        vec3 dynL = cachedDynLight * (hitTopFace ? 0.95 : 1.15);
         vec2 hitFluidUv = clamp(hitArena / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
         vec4 hitDye = (pc.aux0 == 0u) ? texture(sDye0, hitFluidUv) : texture(sDye1, hitFluidUv);
         hdr = vAlbedo * (amb + dynL + hitDye.rgb * 0.45) + vAlbedo * vEmissive;
@@ -619,18 +876,13 @@ void main() {
         float sdfDist = imageLoad(uObstacleSdf, fCoord).z;
         float rockAo = mix(0.56, 1.0, smoothstep(0.0, 6.5, sdfDist));
 
-        // Diagonal contact shadows cast onto ground by entities & elevated projectiles!
+        // Diagonal contact shadows cast onto ground by tile-culled entities!
         float entShadow = 1.0;
-        uint entCount = uParams.entityCount;
-        for (uint i = 0u; i < entCount; ++i) {
-            GpuEntity e = entities[i];
-            if (e.kind == 0u || e.kind == 1u) {
-                vec2 shD = (groundArena - (e.pos + vec2(4.0, 4.0))) / vec2(15.0, 10.0);
-                float sh = smoothstep(1.15, 0.35, length(shD));
-                entShadow = min(entShadow, 1.0 - sh * 0.48);
-            } else if (e.kind == 2u || e.kind == 3u) {
-                // Soft dark shadow rim under elevated flying fireballs? No, fireballs CAST LIGHT!
-            }
+        for (uint si = 0u; si < tileShadowCount; ++si) {
+            GpuEntity e = entities[sTileShadows[si]];
+            vec2 shD = (groundArena - (e.pos + vec2(4.0, 4.0))) / vec2(15.0, 10.0);
+            float sh = smoothstep(1.15, 0.35, length(shD));
+            entShadow = min(entShadow, 1.0 - sh * 0.48);
         }
 
         // Ambient + warm sunlit clearing center + fluid glow + dynamic SDF-shadowed lights!
@@ -640,7 +892,8 @@ void main() {
         totalLight += vec3(0.32, 0.35, 0.26) * clearingGlow * rockAo;
         totalLight *= entShadow;
         totalLight += fluidDyeGround.rgb * 0.62;
-        totalLight += evalDynamicGroundLights(groundArena, false);
+        cachedDynLight = evalDynamicGroundLights(groundArena, false, tileLightCount);
+        totalLight += cachedDynLight;
 
         hdr = albedo * totalLight + albedo * matEmissive;
 
@@ -671,14 +924,48 @@ void main() {
             hdr += mix(vec3(2.8, 0.32, 0.14), vec3(3.2, 1.55, 0.25), ring) * (ring * 1.7 + inner) * uParams.chaosRingAlpha;
         }
 
+        // Second Wind Revive Electric-Smoke Shockwave + Procedural Jagged Lightning Bolts!
+        if (uParams.reviveAlpha > 0.01) {
+            vec2 drVec = groundArena - uParams.revivePos;
+            float dr = length(drVec);
+            float expandR = mix(470.0, 18.0, uParams.reviveAlpha);
+            float shockRing = smoothstep(26.0, 0.0, abs(dr - expandR));
+            float coreGlow  = exp(-(dr * dr) / 6200.0);
+
+            // 10 animated jagged radial pixel-lightning bolts arcing outward across the wide blast!
+            float ang = atan(drVec.y, drVec.x);
+            float sector = floor((ang + 3.14159265) / (6.2831853 / 10.0));
+            float sectorCenter = (sector + 0.5) * (6.2831853 / 10.0) - 3.14159265;
+            float stepTick = floor(uParams.time * 24.0);
+            float zig = (valueNoise(vec2(dr * 0.065, sector * 7.3 + stepTick * 1.7)) - 0.5) * 0.30;
+            float boltDist = abs(ang - (sectorCenter + zig)) * max(dr, 12.0);
+            float boltMask = smoothstep(5.0, 0.7, boltDist) * smoothstep(expandR + 36.0, expandR * 0.12, dr) * step(8.0, dr);
+
+            vec3 elecCol = mix(vec3(0.35, 1.85, 3.40), vec3(2.4, 2.9, 3.8), boltMask);
+            hdr += elecCol * (shockRing * 1.75 + coreGlow * 1.35 + boltMask * 2.7) * uParams.reviveAlpha;
+        }
+
+        // Pulsing ruby-gold ground beacon ring under Heart Pickup so you spot it across the arena!
+        if (heartIdx != 0xFFFFFFFFu) {
+            float dh = length(groundArena - entities[heartIdx].pos);
+            if (dh < 34.0) {
+                float pulseR = 14.0 + 14.0 * fract(uParams.time * 0.9);
+                float ring = smoothstep(2.6, 0.0, abs(dh - pulseR)) * (1.0 - fract(uParams.time * 0.9));
+                float baseRing = smoothstep(2.2, 0.0, abs(dh - 16.0));
+                hdr += vec3(2.1, 0.25, 0.48) * (ring * 1.2 + baseRing * 0.85);
+            }
+        }
+
         // Tactical cursor aiming reticle projected cleanly onto the tilted ground plane!
         {
             vec2 dc = groundArena - uParams.cursorPos;
-            float r = length(dc);
-            float ring = smoothstep(1.3, 0.0, abs(r - 8.5));
-            float cross = ((abs(dc.x) < 1.0 && abs(dc.y) > 4.0 && abs(dc.y) < 11.5) ||
-                           (abs(dc.y) < 1.0 && abs(dc.x) > 4.0 && abs(dc.x) < 11.5)) ? 1.0 : 0.0;
-            hdr = mix(hdr, vec3(1.45, 1.32, 0.45), clamp(ring + cross, 0.0, 1.0) * 0.85);
+            if (abs(dc.x) < 13.0 && abs(dc.y) < 13.0) {
+                float r = length(dc);
+                float ring = smoothstep(1.3, 0.0, abs(r - 8.5));
+                float cross = ((abs(dc.x) < 1.0 && abs(dc.y) > 4.0 && abs(dc.y) < 11.5) ||
+                               (abs(dc.y) < 1.0 && abs(dc.x) > 4.0 && abs(dc.x) < 11.5)) ? 1.0 : 0.0;
+                hdr = mix(hdr, vec3(1.45, 1.32, 0.45), clamp(ring + cross, 0.0, 1.0) * 0.85);
+            }
         }
 
         // Optional Fluid Velocity Debug [V]
@@ -715,8 +1002,8 @@ void main() {
     }
 
     // ========================================================================
-    // 3. Rising Navier-Stokes Smoke & Luminous Fire Vortices (BEHIND characters!)
-    // Drawn BEFORE upright knights & lancers so spell smoke NEVER hides nearby enemies!
+    // 3. Rising Navier-Stokes Smoke & Luminous Fire Vortices (sheer wispy translucency!)
+    // Kept translucent (<= 24% smoke alpha + soft-knee flame) so the arena & enemies stay 100% readable!
     // ========================================================================
     vec4 plumeDye = vec4(0.0);
     {
@@ -727,88 +1014,112 @@ void main() {
             plumeArena.y >= 0.0 && plumeArena.y <= uParams.arenaHeight) {
             vec2 pFuv = plumeArena / vec2(uParams.arenaWidth, uParams.arenaHeight);
             plumeDye = (pc.aux0 == 0u) ? texture(sDye0, pFuv) : texture(sDye1, pFuv);
-            float smokeDensity = clamp(plumeDye.a * 0.36, 0.0, 0.62);
-            vec3 smokeTint = vec3(0.05, 0.08, 0.14) + plumeDye.rgb * 0.34;
+            float smokeDensity = clamp(plumeDye.a * 0.13, 0.0, 0.24);
+            vec3 softFlame = plumeDye.rgb / (vec3(1.0) + plumeDye.rgb * 0.45);
+            vec3 smokeTint = vec3(0.07, 0.11, 0.18) + softFlame * 0.30;
             hdr = mix(hdr, smokeTint, smokeDensity);
-            hdr += plumeDye.rgb * 0.64;
+            hdr += softFlame * 0.42;
         }
     }
 
     // ========================================================================
-    // 4. Depth-Sorted Upright 2.5D Voxel-Art Characters (ALWAYS readable over spell smoke!)
+    // 4. Depth-Sorted Upright 2.5D Voxel-Art Characters (only tile-culled sprites!)
     // ========================================================================
-    float bestEntY = hitVoxel ? terrainDepthY : -1e6;
-    vec4 bestEntCol = vec4(0.0);
-    float bestEntEmissive = 0.0;
+    if (tileSpriteCount > 0u) {
+        float bestEntY = hitVoxel ? terrainDepthY : -1e6;
+        vec4 bestEntCol = vec4(0.0);
+        float bestEntEmissive = 0.0;
 
-    uint entCount = uParams.entityCount;
-    for (uint i = 0u; i < entCount; ++i) {
-        GpuEntity e = entities[i];
-        if (e.kind == 0u && uParams.playerAlive != 0u) {
-            if (e.pos.y >= bestEntY - 6.0) {
-                float em = 0.0;
-                vec4 spr = evalKnight25D(suv, e, em);
-                if (spr.a > 0.01) {
-                    bestEntY = e.pos.y;
-                    bestEntCol = spr;
-                    bestEntEmissive = em;
-                }
+        for (uint si = 0u; si < tileSpriteCount; ++si) {
+            GpuEntity e = entities[sTileSprites[si]];
+            if (e.pos.y < bestEntY - 6.0) continue;
+
+            float em = 0.0;
+            vec4 spr = vec4(0.0);
+            if (e.kind == 0u) {
+                spr = evalKnight25D(suv, e, em);
+            } else if (e.kind == 1u) {
+                spr = evalLancer25D(suv, e, em);
+            } else if (e.kind == 5u) {
+                spr = evalHeart25D(suv, e, em);
             }
-        } else if (e.kind == 1u) {
-            if (e.pos.y >= bestEntY - 6.0) {
-                float em = 0.0;
-                vec4 spr = evalLancer25D(suv, e, em);
-                if (spr.a > 0.01) {
-                    bestEntY = e.pos.y;
-                    bestEntCol = spr;
-                    bestEntEmissive = em;
-                }
+            if (spr.a > 0.01) {
+                bestEntY = e.pos.y;
+                bestEntCol = spr;
+                bestEntEmissive = em;
             }
+        }
+
+        if (bestEntCol.a > 0.01) {
+            // Reuse cached dynamic light instead of re-evaluating all lights a second time!
+            vec3 fireWash = min(plumeDye.rgb * 0.14, vec3(0.28, 0.16, 0.10));
+            vec3 entLight = vec3(uParams.ambientLight * 0.62 + 0.66) + cachedDynLight * 0.48 + fireWash;
+            vec3 lit = bestEntCol.rgb * entLight + bestEntCol.rgb * bestEntEmissive;
+            hdr = mix(hdr, lit, bestEntCol.a);
+            hdr += min(plumeDye.rgb * 0.04, vec3(0.10));
         }
     }
 
-    if (bestEntCol.a > 0.01) {
-        // Warm fiery rim glow from surrounding smoke/flames WITHOUT darkening or hiding the character!
-        vec3 fireWash = min(plumeDye.rgb * 0.22, vec3(0.42, 0.22, 0.10));
-        vec3 entLight = vec3(uParams.ambientLight * 0.65 + 0.62) + evalDynamicGroundLights(groundArena, true) * 0.55 + fireWash;
-        vec3 lit = bestEntCol.rgb * entLight + bestEntCol.rgb * bestEntEmissive;
-        hdr = mix(hdr, lit, bestEntCol.a);
-        // Tiny translucent fire-haze glaze (max 10%) for depth integration while keeping 100% silhouette clarity
-        hdr += min(plumeDye.rgb * 0.10, vec3(0.22));
+    // 4b. Protective 4s E-Invulnerability Shield Dome & Awakened Electric Arc Aura around Player!
+    if (uParams.playerAlive != 0u && (uParams.playerInvuln > 0.18 || uParams.playerAwakened != 0u)) {
+        float pInvD;
+        vec2 pCenterUv = projectArenaToScreenUv(uParams.playerPos, 14.0, pInvD);
+        vec2 dP = vec2((suv.x - pCenterUv.x) * uParams.arenaWidth  / (kCamScaleX * pInvD),
+                       (suv.y - pCenterUv.y) * uParams.arenaHeight / (kCamLiftZ  * pInvD));
+        float rPSq = dot(dP, dP);
+        if (uParams.playerInvuln > 0.18 && rPSq < 25.0 * 25.0) {
+            float rP = sqrt(rPSq);
+            float blink = (uParams.playerInvuln < 0.85) ? (0.45 + 0.55 * step(0.0, sin(uParams.time * 32.0))) : 1.0;
+            float rim = smoothstep(2.4, 0.0, abs(rP - 20.5));
+            float dome = smoothstep(21.0, 4.0, rP) * 0.16;
+            vec3 shCol = mix(vec3(0.35, 1.55, 2.25), vec3(2.2, 1.95, 0.45), 0.5 + 0.5 * sin(uParams.time * 9.0 + atan(dP.y, dP.x) * 3.0));
+            hdr += shCol * (rim * 1.15 + dome) * blink;
+        } else if (uParams.playerAwakened != 0u && rPSq > 13.0 * 13.0 && rPSq < 22.0 * 22.0) {
+            float rP = sqrt(rPSq);
+            float a = atan(dP.y, dP.x);
+            float crackle = smoothstep(0.68, 0.98, valueNoise(vec2(a * 4.5, floor(uParams.time * 18.0))));
+            float ring = smoothstep(2.0, 0.0, abs(rP - 17.5));
+            hdr += vec3(0.35, 1.45, 2.35) * ring * crackle * 0.75;
+        }
     }
 
     // ========================================================================
-    // 5. Elevated 2.5D Projectiles (Q Fireballs & W Volley Bolts flying at z = 14!)
+    // 5. Elevated 2.5D Projectiles (only tile-culled Q Fireballs & W Volley Bolts!)
     // ========================================================================
-    for (uint i = 0u; i < entCount; ++i) {
-        GpuEntity e = entities[i];
-        if (e.kind == 2u || e.kind == 3u) {
-            float pInvD;
-            vec2 projUv = projectArenaToScreenUv(e.pos, 14.0, pInvD);
-            vec2 dPx = vec2((suv.x - projUv.x) * uParams.arenaWidth  / (kCamScaleX * pInvD),
-                            (suv.y - projUv.y) * uParams.arenaHeight / (kCamLiftZ  * pInvD));
-            vec2 f = normalize(vec2(e.facing.x, e.facing.y * 0.72) + vec2(1e-5, 0.0));
-            vec2 r = vec2(-f.y, f.x);
-            vec2 lp = vec2(dot(dPx, f), dot(dPx, r));
-            if (e.kind == 2u) {
-                float stretch = (lp.x < 0.0) ? 0.42 : 1.05;
-                float d = length(vec2(lp.x * stretch, lp.y));
-                if (d < e.radius * 2.4) {
-                    float outer = exp(-(d * d) / (e.radius * e.radius * 1.05));
-                    float mid   = smoothstep(e.radius * 1.20, e.radius * 0.25, d);
-                    float core  = smoothstep(e.radius * 0.65, 0.0, d);
+    for (uint pi = 0u; pi < tileProjCount; ++pi) {
+        GpuEntity e = entities[sTileProjs[pi]];
+        float pInvD;
+        vec2 projUv = projectArenaToScreenUv(e.pos, 14.0, pInvD);
+        vec2 dPx = vec2((suv.x - projUv.x) * uParams.arenaWidth  / (kCamScaleX * pInvD),
+                        (suv.y - projUv.y) * uParams.arenaHeight / (kCamLiftZ  * pInvD));
+        vec2 f = normalize(vec2(e.facing.x, e.facing.y * 0.72) + vec2(1e-5, 0.0));
+        vec2 r = vec2(-f.y, f.x);
+        vec2 lp = vec2(dot(dPx, f), dot(dPx, r));
+        if (e.kind == 2u) {
+            float stretch = (lp.x < 0.0) ? 0.42 : 1.05;
+            float d = length(vec2(lp.x * stretch, lp.y));
+            if (d < e.radius * 2.4) {
+                float outer = exp(-(d * d) / (e.radius * e.radius * 1.05));
+                float mid   = smoothstep(e.radius * 1.20, e.radius * 0.25, d);
+                float core  = smoothstep(e.radius * 0.65, 0.0, d);
+                if ((e.flags & 1u) != 0u) {
+                    // Electric-charged bouncing Q orb!
+                    hdr += vec3(0.25, 1.35, 2.40) * outer * 1.45;
+                    hdr = mix(hdr, vec3(0.55, 2.20, 3.10), mid * 0.88);
+                    hdr = mix(hdr, vec3(2.8, 3.2, 3.6), core);
+                } else {
                     hdr += vec3(1.6, 0.36, 0.04) * outer * 1.35;
                     hdr = mix(hdr, vec3(2.5, 1.20, 0.22), mid * 0.88);
                     hdr = mix(hdr, vec3(3.4, 2.95, 1.90), core);
                 }
-            } else {
-                float d = length(vec2(lp.x * 0.55, lp.y * 1.25));
-                if (d < e.radius * 2.0) {
-                    float glow = exp(-(d * d) / (e.radius * e.radius * 0.85));
-                    float core = smoothstep(e.radius * 0.68, 0.0, d);
-                    hdr += vec3(1.7, 0.75, 0.14) * glow * 1.20;
-                    hdr = mix(hdr, vec3(2.9, 2.60, 1.30), core);
-                }
+            }
+        } else {
+            float d = length(vec2(lp.x * 0.55, lp.y * 1.25));
+            if (d < e.radius * 2.0) {
+                float glow = exp(-(d * d) / (e.radius * e.radius * 0.85));
+                float core = smoothstep(e.radius * 0.68, 0.0, d);
+                hdr += vec3(1.7, 0.75, 0.14) * glow * 1.20;
+                hdr = mix(hdr, vec3(2.9, 2.60, 1.30), core);
             }
         }
     }

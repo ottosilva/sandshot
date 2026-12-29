@@ -30,3 +30,6 @@ compile_commands.json
 .DS_Store
 *.log
 sandshot_settings.cfg
+sandshot_scores.db
+sandshot_scores.db-wal
+sandshot_scores.db-shm

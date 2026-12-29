@@ -219,6 +219,34 @@ HudActions drawGameHudAndProfiler(
         bgDl->AddText(uiFont, 14.0f, {bpos.x + 1, bpos.y + 1}, IM_COL32(0, 0, 0, 200), subBuf);
         bgDl->AddText(uiFont, 14.0f, bpos, IM_COL32(244, 212, 108, 240), subBuf);
 
+        // Heart Milestone / Extra Life / Awakened Status Pill right under score!
+        {
+            char statusBuf[96];
+            ImU32 statusCol = IM_COL32(220, 225, 232, 220);
+            ImU32 pillBg    = IM_COL32(10, 16, 26, 175);
+            if (world.isAwakened()) {
+                std::snprintf(statusBuf, sizeof(statusBuf), "DESPERTAR ACTIVO  |  Q Rebote  |  R 15s  |  E 4s Invuln");
+                statusCol = IM_COL32(95, 235, 255, 255);
+                pillBg    = IM_COL32(8, 28, 44, 205);
+            } else if (world.extraLives() > 0) {
+                std::snprintf(statusBuf, sizeof(statusBuf), "VIDA EXTRA ACTIVA  (Segunda Oportunidad)");
+                statusCol = IM_COL32(255, 92, 128, 255);
+                pillBg    = IM_COL32(42, 10, 20, 205);
+            } else if (world.heartPickup().active) {
+                std::snprintf(statusBuf, sizeof(statusBuf), "CORAZON EN LA ARENA! Recogelo para ganar 1 vida");
+                statusCol = IM_COL32(255, 115, 140, 255);
+                pillBg    = IM_COL32(52, 12, 22, 215);
+            } else {
+                std::snprintf(statusBuf, sizeof(statusBuf), "Corazon a los %u pts  (%u / %u)",
+                              cfg.heartScoreThreshold, std::min(world.score(), cfg.heartScoreThreshold), cfg.heartScoreThreshold);
+                statusCol = IM_COL32(225, 180, 188, 215);
+            }
+            const ImVec2 stSz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, statusBuf);
+            const ImVec2 stPos{disp.x * 0.5f - stSz.x * 0.5f, bpos.y + 20.0f};
+            bgDl->AddRectFilled({stPos.x - 10, stPos.y - 3}, {stPos.x + stSz.x + 10, stPos.y + stSz.y + 3}, pillBg, 6.0f);
+            bgDl->AddText(uiFont, 14.0f, stPos, statusCol, statusBuf);
+        }
+
         // Bottom-center 4-Skill Ability Bar (Q, W, E, R Chaos)
         const float boxSize = std::clamp(disp.y * 0.088f, 58.0f, 78.0f);
         const float gap = 12.0f;
@@ -226,10 +254,26 @@ HudActions drawGameHudAndProfiler(
         const float startX = disp.x * 0.5f - totalW * 0.5f;
         const float y = disp.y - boxSize - 18.0f;
 
+        // Invulnerability countdown bar directly above ability bar when E (4s) or Revive invuln is active!
+        if (p.invulnTimer > 0.22f) {
+            const float maxBar = world.isAwakened() ? cfg.awakenedEInvulnDuration : 1.65f;
+            const float frac = std::clamp(p.invulnTimer / std::max(0.1f, maxBar), 0.0f, 1.0f);
+            const float barW = 210.0f;
+            const float barH = 16.0f;
+            const ImVec2 bMin{disp.x * 0.5f - barW * 0.5f, y - 28.0f};
+            bgDl->AddRectFilled(bMin, {bMin.x + barW, bMin.y + barH}, IM_COL32(8, 16, 28, 210), 6.0f);
+            bgDl->AddRectFilled(bMin, {bMin.x + barW * frac, bMin.y + barH}, IM_COL32(72, 224, 255, 235), 6.0f);
+            bgDl->AddRect(bMin, {bMin.x + barW, bMin.y + barH}, IM_COL32(255, 235, 130, 230), 6.0f, 0, 1.4f);
+            char invBuf[32];
+            std::snprintf(invBuf, sizeof(invBuf), "INVULNERABLE %.1fs", p.invulnTimer);
+            const ImVec2 isz = uiFont->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, invBuf);
+            bgDl->AddText(uiFont, 13.0f, {disp.x * 0.5f - isz.x * 0.5f, bMin.y + 1.0f}, IM_COL32(10, 14, 22, 255), invBuf);
+        }
+
         drawSkillSlot(bgDl, {startX, y}, boxSize, core::KeyBindings::keyName(settings.keys.castQ), p.qCooldownLeft, cfg.qCooldown, 0);
         drawSkillSlot(bgDl, {startX + boxSize + gap, y}, boxSize, core::KeyBindings::keyName(settings.keys.castW), p.wCooldownLeft, cfg.wCooldown, 1);
         drawSkillSlot(bgDl, {startX + (boxSize + gap) * 2.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castE), p.eCooldownLeft, cfg.eCooldown, 2);
-        drawSkillSlot(bgDl, {startX + (boxSize + gap) * 3.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castR), p.rCooldownLeft, cfg.rCooldown, 3);
+        drawSkillSlot(bgDl, {startX + (boxSize + gap) * 3.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castR), p.rCooldownLeft, world.activeRCooldownMax(), 3);
 
         // Subtle FPS chip top-right
         const auto& t = engine.gpuTimings();
@@ -266,7 +310,7 @@ HudActions drawGameHudAndProfiler(
         bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(5, 10, 16, 108));
 
         ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.50f}, ImGuiCond_Always, {0.5f, 0.5f});
-        const float winW = state.showSettingsSubmenu ? 450.0f : 380.0f;
+        const float winW = state.showSettingsSubmenu ? 470.0f : 380.0f;
         ImGui::SetNextWindowSize({winW, 0.0f}, ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.95f);
         ImGuiWindowFlags menuFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -398,6 +442,51 @@ HudActions drawGameHudAndProfiler(
                 ImGui::Separator();
                 ImGui::Spacing();
 
+                // Graphics / Low-Spec Resolution Preset Selector (accessible to everyone!)
+                drawCenteredText(ImGui::GetFont(), 14.0f, "GRAFICOS Y RESOLUCION", ImVec4(0.76f, 0.82f, 0.88f, 0.90f));
+                ImGui::Spacing();
+                const float qGap = 5.0f;
+                const float qBtnW = (ImGui::GetContentRegionAvail().x - qGap * 4.0f) / 5.0f;
+                ImGui::PushFont(ImGui::GetFont(), 14.0f);
+                for (int qi = 0; qi < sim::kQualityPresetCount; ++qi) {
+                    if (qi > 0) ImGui::SameLine(0.0f, qGap);
+                    const bool sel = (tuning.qualityPreset == qi);
+                    if (sel) {
+                        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.16f, 0.56f, 0.82f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.66f, 0.92f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1.00f, 1.00f, 1.00f, 1.0f));
+                    } else {
+                        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.11f, 0.16f, 0.24f, 0.92f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.26f, 0.38f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(0.74f, 0.80f, 0.86f, 0.95f));
+                    }
+                    if (ImGui::Button(sim::kQualityPresets[qi].shortLabel, ImVec2(qBtnW, 32.0f))) {
+                        if (tuning.qualityPreset != qi) {
+                            const auto& qp = sim::kQualityPresets[qi];
+                            tuning.qualityPreset = qi;
+                            tuning.activeParticles = static_cast<int>(qp.particleCount);
+                            tuning.pressureIters = qp.pressureIters;
+                            tuning.sandPasses = qp.sandPasses;
+                            settings.qualityPreset = qi;
+                            actions.presetChanged = true;
+                            actions.settingsChanged = true;
+                        }
+                    }
+                    ImGui::PopStyleColor(3);
+                }
+                ImGui::PopFont();
+                {
+                    const auto& qp = sim::kQualityPresets[std::clamp(tuning.qualityPreset, 0, sim::kQualityPresetCount - 1)];
+                    char qInfo[128];
+                    std::snprintf(qInfo, sizeof(qInfo), "%ux%u  |  Fluido %ux%u  |  %uk part.",
+                                  qp.simWidth, qp.simHeight, qp.fluidWidth, qp.fluidHeight, qp.particleCount / 1000u);
+                    drawCenteredText(ImGui::GetFont(), 13.0f, qInfo, ImVec4(0.62f, 0.78f, 0.90f, 0.88f));
+                }
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
                 int volPct = static_cast<int>(std::round(settings.masterVolume * 100.0f));
                 if (ImGui::SliderInt("Volumen", &volPct, 0, 130, "%d%%")) {
                     settings.masterVolume = static_cast<float>(volPct) * 0.01f;
@@ -498,18 +587,25 @@ HudActions drawGameHudAndProfiler(
             passBar("ImGui HUD",           t.imguiHudMs);
 
             ImGui::SeparatorText("GPU Stress & Quality");
-            const char* presetNames[3] = {
+            const char* presetNames[sim::kQualityPresetCount] = {
                 sim::kQualityPresets[0].name,
                 sim::kQualityPresets[1].name,
                 sim::kQualityPresets[2].name,
+                sim::kQualityPresets[3].name,
+                sim::kQualityPresets[4].name,
             };
-            if (ImGui::Combo("Resolution", &tuning.qualityPreset, presetNames, 3)) {
-                tuning.activeParticles = static_cast<int>(sim::kQualityPresets[tuning.qualityPreset].particleCount);
+            if (ImGui::Combo("Resolution", &tuning.qualityPreset, presetNames, sim::kQualityPresetCount)) {
+                const auto& qp = sim::kQualityPresets[tuning.qualityPreset];
+                tuning.activeParticles = static_cast<int>(qp.particleCount);
+                tuning.pressureIters = qp.pressureIters;
+                tuning.sandPasses = qp.sandPasses;
+                settings.qualityPreset = tuning.qualityPreset;
                 actions.presetChanged = true;
+                actions.settingsChanged = true;
             }
             ImGui::SliderInt("Particles", &tuning.activeParticles, 16384, static_cast<int>(vk::VulkanEngine::kMaxParticles));
             ImGui::SliderInt("Fluid Jacobi Iters", &tuning.pressureIters, 8, 48);
-            tuning.pressureIters = (tuning.pressureIters / 2) * 2;
+            tuning.pressureIters = std::max(8, (tuning.pressureIters / 4) * 4);
             ImGui::SliderInt("Sand Margolus Passes", &tuning.sandPasses, 1, 4);
 
             bool vsync = tuning.vsync;
@@ -530,6 +626,7 @@ HudActions drawGameHudAndProfiler(
 
             ImGui::SeparatorText("Fluid, Fire & Visuals");
             ImGui::SliderFloat("Vorticity", &tuning.vorticity, 0.0f, 45.0f);
+            ImGui::SliderFloat("Smoke Persistence", &tuning.dyeDissipation, 0.85f, 0.975f);
             ImGui::SliderFloat("Fire Spread", &tuning.fireSpread, 0.0f, 0.65f);
             ImGui::SliderFloat("Bloom", &tuning.bloomIntensity, 0.0f, 1.8f);
             ImGui::SliderFloat("Ambient Light", &tuning.ambientLight, 0.25f, 1.10f);

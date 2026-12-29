@@ -3,9 +3,47 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+const uint kMaxTileEmitters = 64u;
+shared uint sTileEmitters[kMaxTileEmitters];
+shared uint sTileEmitterCount;
+
 void main() {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     ivec2 dim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
+
+    // Cooperative 8x8 workgroup AABB culling of emitters (must run before any early return!)
+    uint localIdx = gl_LocalInvocationIndex;
+    uint totalEmitters = uParams.emitterCount;
+    uint tileEmitterCount = 0u;
+
+    if (totalEmitters > 0u) {
+        if (localIdx == 0u) {
+            sTileEmitterCount = 0u;
+        }
+        barrier();
+
+        ivec2 wgMin = ivec2(gl_WorkGroupID.xy * 8u);
+        ivec2 wgMax = min(wgMin + ivec2(7), dim - ivec2(1));
+        vec2 tileMin = fluidToArena(vec2(wgMin) + 0.5);
+        vec2 tileMax = fluidToArena(vec2(wgMax) + 0.5);
+
+        for (uint i = localIdx; i < totalEmitters; i += 64u) {
+            GpuEmitter e = emitters[i];
+            float pad = max(e.radius, 2.0) * 2.8;
+            vec2 eMin = min(e.prevPos, e.pos) - vec2(pad);
+            vec2 eMax = max(e.prevPos, e.pos) + vec2(pad);
+            if (eMax.x >= tileMin.x && eMin.x <= tileMax.x &&
+                eMax.y >= tileMin.y && eMin.y <= tileMax.y) {
+                uint slot = atomicAdd(sTileEmitterCount, 1u);
+                if (slot < kMaxTileEmitters) {
+                    sTileEmitters[slot] = i;
+                }
+            }
+        }
+        barrier();
+        tileEmitterCount = min(sTileEmitterCount, kMaxTileEmitters);
+    }
+
     if (coord.x >= dim.x || coord.y >= dim.y) return;
 
     vec4 obs = imageLoad(uObstacleSdf, coord);
@@ -40,9 +78,8 @@ void main() {
         }
     }
 
-    uint count = uParams.emitterCount;
-    for (uint i = 0u; i < count; ++i) {
-        GpuEmitter e = emitters[i];
+    for (uint ti = 0u; ti < tileEmitterCount; ++ti) {
+        GpuEmitter e = emitters[sTileEmitters[ti]];
         float r = max(e.radius, 2.0);
         float d = sdSegment(arenaPos, e.prevPos, e.pos);
         if (d > r * 2.8) continue;
@@ -74,6 +111,24 @@ void main() {
             vel += (radial * 42.0 * (g + ring) + tang * 18.0 * ring) * e.strength * fluidScale;
             dye.rgb += mix(vec3(3.6, 0.45, 0.18), vec3(3.8, 1.85, 0.35), g) * (g + ring * 0.9) * e.strength;
             dye.a   += 3.0 * (g + ring * 0.85) * e.strength;
+        } else if (e.kind == EV_REVIVE_EXPLOSION) {
+            // Electric-Smoke Second Wind Revive shockwave (billowing dark smoke + electric cyan-violet plasma!)
+            float ring = exp(-pow((distC - r * 0.58) / (r * 0.32), 2.0));
+            vec2 tang = vec2(-radial.y, radial.x);
+            vel += (radial * 44.0 * (g + ring) + tang * 22.0 * ring) * e.strength * fluidScale;
+            dye.rgb += mix(vec3(0.45, 1.95, 3.8), vec3(2.2, 2.8, 3.8), ring) * (g + ring * 0.95) * e.strength;
+            dye.a   += 3.4 * (g + ring * 0.95) * e.strength;
+        } else if (e.kind == EV_RICOCHET_TRAIL) {
+            vec2 perp = vec2(-e.dir.y, e.dir.x);
+            float side = sign(dot(fromCenter, perp));
+            vel += (e.dir * 22.0 + perp * side * 8.0) * g * e.strength * fluidScale;
+            dye.rgb += vec3(0.65, 2.25, 3.4) * g * e.strength;
+            dye.a   += 1.25 * g * e.strength;
+        } else if (e.kind == EV_HEART_SPAWN || e.kind == EV_HEART_PICKUP) {
+            float ring = exp(-pow((distC - r * 0.52) / (r * 0.32), 2.0));
+            vel += radial * 24.0 * (g + ring * 0.6) * e.strength * fluidScale;
+            dye.rgb += vec3(2.8, 0.25, 0.55) * (g + ring * 0.8) * e.strength;
+            dye.a   += 1.35 * (g + ring * 0.5) * e.strength;
         } else if (e.kind == EV_VOLLEY_HIT || e.kind == EV_ROCK_HIT) {
             vel += (radial * 20.0 + e.dir * 8.0) * g * e.strength * fluidScale;
             dye.rgb += vec3(2.0, 0.88, 0.22) * g * e.strength;

@@ -67,6 +67,10 @@ struct alignas(16) GpuSimParams {
     glm::vec2 chaosRingPos{480.0f, 270.0f};
     float chaosRingAlpha{0.0f};
     float chaosBlastRadius{265.0f};
+
+    glm::vec2 revivePos{480.0f, 270.0f};
+    float reviveAlpha{0.0f};
+    std::uint32_t playerAwakened{0};
 };
 static_assert(sizeof(GpuSimParams) % 16 == 0);
 
@@ -134,17 +138,25 @@ struct GpuPassTimings {
 
 struct SimQualityPreset {
     const char* name;
+    const char* shortLabel;
     std::uint32_t simWidth;
     std::uint32_t simHeight;
     std::uint32_t fluidWidth;
     std::uint32_t fluidHeight;
     std::uint32_t particleCount;
+    int pressureIters;
+    int sandPasses;
 };
 
-inline constexpr SimQualityPreset kQualityPresets[3] = {
-    {"720p Arena (0.92M cells, 131k particles)", 1280, 720, 640, 360, 131072},
-    {"1080p High (2.07M cells, 262k particles)", 1920, 1080, 960, 540, 262144},
-    {"1440p Ultra GPU Stress (3.69M cells, 524k particles)", 2560, 1440, 1280, 720, 524288},
+inline constexpr int kQualityPresetCount = 5;
+inline constexpr int kDefaultQualityPreset = 2; // 720p Medio
+
+inline constexpr SimQualityPreset kQualityPresets[kQualityPresetCount] = {
+    {"Muy Bajo 360p (PC modesta - 0.23M, 24k part.)",  "MUY BAJO",  640,  360,  256, 144,  24576,  8, 1},
+    {"Bajo 540p (Rendimiento - 0.52M, 65k part.)",     "BAJO",      960,  540,  384, 216,  65536, 16, 1},
+    {"Medio 720p (Estandar - 0.92M, 131k part.)",      "MEDIO",    1280,  720,  640, 360, 131072, 24, 2},
+    {"Alto 1080p (2.07M celdas, 262k part.)",          "ALTO",     1920, 1080,  960, 540, 262144, 24, 2},
+    {"Ultra 1440p (GPU Stress - 3.69M, 524k part.)",   "ULTRA",    2560, 1440, 1280, 720, 524288, 24, 2},
 };
 
 } // namespace sandshot::sim

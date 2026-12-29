@@ -382,6 +382,93 @@ std::vector<float> synthRockSpawn(float sr) {
     return buf;
 }
 
+// 12. Heart Pickup: radiant crystalline 3-note ascending chime
+std::vector<float> synthHeartPickup(float sr) {
+    auto buf = makeClip(0.45f);
+    const float notes[3]{587.33f, 880.0f, 1174.66f}; // D5 -> A5 -> D6
+    const float starts[3]{0.0f, 0.065f, 0.13f};
+    float ph[3]{0.0f, 0.0f, 0.0f};
+
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        float sig = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            const float lt = t - starts[k];
+            if (lt < 0.0f) continue;
+            ph[k] += kTwoPi * notes[k] / sr;
+            const float env = std::min(1.0f, lt / 0.004f) * std::exp(-lt * 8.5f);
+            sig += (std::sin(ph[k]) * 0.65f + std::sin(ph[k] * 2.0f) * 0.25f + std::sin(ph[k] * 3.0f) * 0.10f) * env;
+        }
+        buf[i] = softSat(sig * 0.75f, 1.15f);
+    }
+    normalizePeak(buf, 0.85f);
+    return buf;
+}
+
+// 13. Revive Explosion: epic thunderclap + crackling electric arc discharge + power-up chord
+std::vector<float> synthReviveExplosion(float sr) {
+    auto buf = makeClip(0.95f);
+    NoiseGen rng{0x6C0Cu};
+    SvfFilter filtThunder{}, filtZap{};
+    float phSub = 0.0f, phBuzz = 0.0f, phChord1 = 0.0f, phChord2 = 0.0f;
+
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+
+        // Seismic thunder drop (170 -> 30 Hz)
+        const float fSub = 30.0f + 145.0f * std::exp(-t * 13.0f);
+        phSub += kTwoPi * fSub / sr;
+        const float sub = std::sin(phSub) * std::exp(-t * 3.4f) * 1.35f;
+
+        // Crackling high-voltage electric arc modulation
+        const float fBuzz = 120.0f + 380.0f * std::exp(-t * 6.0f);
+        phBuzz += kTwoPi * fBuzz / sr;
+        const float arc = (std::sin(phBuzz) > 0.0f ? 1.0f : -1.0f) * 0.35f;
+
+        const float n = rng.next();
+        float lp1, bp1, hp1, lp2, bp2, hp2;
+        filtThunder.step(n, 220.0f + 850.0f * std::exp(-t * 6.0f), 1.1f, sr, lp1, bp1, hp1);
+        filtZap.step(n + arc * 0.45f, 2600.0f + 2400.0f * std::sin(t * 75.0f), 2.4f, sr, lp2, bp2, hp2);
+
+        const float crackleGate = (std::abs(std::sin(t * 62.0f + n * 2.5f)) > 0.52f) ? 1.35f : 0.35f;
+        const float thunder = lp1 * std::exp(-t * 3.8f) * 1.15f;
+        const float lightning = (bp2 * 0.85f + hp2 * 0.55f) * crackleGate * std::exp(-t * 4.4f);
+
+        // Rising awakened power chord (A4 + E5)
+        phChord1 += kTwoPi * 440.0f / sr;
+        phChord2 += kTwoPi * 659.25f / sr;
+        const float chordEnv = std::min(1.0f, t / 0.03f) * std::exp(-t * 4.0f);
+        const float chord = (std::sin(phChord1) * 0.40f + std::sin(phChord2) * 0.32f) * chordEnv;
+
+        buf[i] = softSat(sub + thunder + lightning + chord, 1.60f);
+    }
+    normalizePeak(buf, 0.98f);
+    return buf;
+}
+
+// 14. Ricochet Q: crisp electric plasma zzip-ping bounce!
+std::vector<float> synthRicochetQ(float sr) {
+    auto buf = makeClip(0.16f);
+    NoiseGen rng{0x7D0Du};
+    SvfFilter filt{};
+    float ph = 0.0f;
+
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        // Fast rising-then-snapping electric ping (650 -> 1950 -> 980 Hz)
+        const float f = 950.0f + 1150.0f * std::exp(-t * 38.0f) * std::sin(t * 140.0f + 1.2f);
+        ph += kTwoPi * std::max(280.0f, f) / sr;
+        const float ping = std::sin(ph) * std::min(1.0f, t / 0.0015f) * std::exp(-t * 24.0f);
+
+        float lp, bp, hp;
+        filt.step(rng.next(), 3200.0f * std::exp(-t * 14.0f) + 800.0f, 2.2f, sr, lp, bp, hp);
+        const float zap = (bp * 0.7f + hp * 0.5f) * std::exp(-t * 32.0f);
+        buf[i] = softSat(ping * 0.95f + zap * 0.75f, 1.35f);
+    }
+    normalizePeak(buf, 0.86f);
+    return buf;
+}
+
 } // namespace
 
 SoundEngine::~SoundEngine() {
@@ -428,8 +515,11 @@ void SoundEngine::synthesizeAllClips() {
     m_clips[static_cast<std::size_t>(game::AudioCueKind::MoveClick)]      = synthMoveClick(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::PlayerDefeated)] = synthPlayerDefeated(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::CastR)]          = synthCastR(sr);
-    m_clips[static_cast<std::size_t>(game::AudioCueKind::RockBreak)]      = synthRockBreak(sr);
-    m_clips[static_cast<std::size_t>(game::AudioCueKind::RockSpawn)]      = synthRockSpawn(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::RockBreak)]       = synthRockBreak(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::RockSpawn)]       = synthRockSpawn(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::HeartPickup)]     = synthHeartPickup(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::ReviveExplosion)] = synthReviveExplosion(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::RicochetQ)]       = synthRicochetQ(sr);
 }
 
 void SoundEngine::setMasterVolume(float vol) {

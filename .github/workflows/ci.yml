@@ -31,7 +31,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             gcc cmake ninja git ccache pkgconf \
-            sdl3 shaderc spirv-tools vulkan-headers vulkan-icd-loader
+            sdl3 sqlite shaderc spirv-tools vulkan-headers vulkan-icd-loader
 
       - name: Cache FetchContent dependencies
         uses: actions/cache@v4
@@ -70,7 +70,8 @@ jobs:
           done
           echo "Validated ${#spvs[@]} Vulkan 1.3 SPIR-V shaders cleanly."
 
-      - name: Verify production binary
+      - name: Verify production binary and run SQLite score tests
         run: |
           test -x build/sandshot
           ls -lh build/sandshot
+          ctest --test-dir build --output-on-failure

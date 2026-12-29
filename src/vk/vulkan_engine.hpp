@@ -32,13 +32,13 @@ struct AllocatedBuffer {
 };
 
 struct SimTuning {
-    int qualityPreset{0};
-    int pressureIters{24};   // always rounded to even
+    int qualityPreset{sim::kDefaultQualityPreset};
+    int pressureIters{24};   // always rounded to multiple of 4 (2 iters/dispatch, even dispatches)
     int sandPasses{2};       // 1..4 Margolus passes/frame
     int activeParticles{131072};
     float vorticity{24.0f};
-    float fluidDissipation{0.988f};
-    float dyeDissipation{0.960f};
+    float fluidDissipation{0.985f};
+    float dyeDissipation{0.932f};
     float fireSpread{0.24f};
     float bloomIntensity{0.76f};
     float ambientLight{0.66f};

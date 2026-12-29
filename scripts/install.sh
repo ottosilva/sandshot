@@ -53,7 +53,7 @@ install_system_deps() {
     if command -v pacman >/dev/null 2>&1; then
         echo "[Sandshot] Installing Arch/Omarchy dependencies via pacman..."
         sudo pacman -S --needed --noconfirm \
-            cmake ninja gcc sdl3 shaderc spirv-tools \
+            cmake ninja gcc sdl3 sqlite shaderc spirv-tools \
             vulkan-headers vulkan-icd-loader vulkan-validation-layers vulkan-tools
     elif command -v apt-get >/dev/null 2>&1; then
         echo "[Sandshot] Installing Debian/Ubuntu dependencies via apt..."
@@ -61,15 +61,15 @@ install_system_deps() {
         sudo apt-get install -y \
             build-essential cmake ninja-build git pkg-config \
             libvulkan-dev vulkan-validationlayers vulkan-tools glslc \
-            libsdl3-dev librsvg2-bin
+            libsdl3-dev libsqlite3-dev librsvg2-bin
     elif command -v dnf >/dev/null 2>&1; then
         echo "[Sandshot] Installing Fedora dependencies via dnf..."
         sudo dnf install -y \
             gcc-c++ cmake ninja-build git \
             vulkan-headers vulkan-loader-devel vulkan-validation-layers vulkan-tools glslc \
-            SDL3-devel librsvg2-tools
+            SDL3-devel sqlite-devel librsvg2-tools
     else
-        echo "[Sandshot] Unsupported package manager. Please install: C++20 compiler, cmake, ninja, glslc, Vulkan 1.3 headers/loader, SDL3." >&2
+        echo "[Sandshot] Unsupported package manager. Please install: C++20 compiler, cmake, ninja, glslc, Vulkan 1.3 headers/loader, SDL3, SQLite3." >&2
         exit 1
     fi
 }
@@ -91,6 +91,9 @@ if [ ! -f /usr/include/vulkan/vulkan.h ] && [ ! -f /usr/local/include/vulkan/vul
 fi
 if ! pkg-config --exists sdl3 2>/dev/null && [ ! -f /usr/lib/cmake/SDL3/SDL3Config.cmake ] && [ ! -f /usr/lib64/cmake/SDL3/SDL3Config.cmake ]; then
     missing+=("sdl3")
+fi
+if [ ! -f /usr/include/sqlite3.h ] && [ ! -f /usr/local/include/sqlite3.h ]; then
+    missing+=("sqlite3")
 fi
 
 if [ "${#missing[@]}" -gt 0 ]; then

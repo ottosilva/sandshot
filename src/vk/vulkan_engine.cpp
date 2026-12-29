@@ -103,7 +103,7 @@ bool VulkanEngine::init(SDL_Window* window, bool enableValidation) {
     if (!initCommandsAndSync()) return false;
     if (!initDescriptorsAndPipelines()) return false;
 
-    const auto& preset = sim::kQualityPresets[0];
+    const auto& preset = sim::kQualityPresets[sim::kDefaultQualityPreset];
     createSimResources(preset.simWidth, preset.simHeight, preset.fluidWidth, preset.fluidHeight);
     updateDescriptorSets();
 
@@ -989,7 +989,7 @@ void VulkanEngine::immediateSubmit(const std::function<void(VkCommandBuffer)>& f
 }
 
 void VulkanEngine::setQualityPreset(int presetIndex, const std::vector<game::RockObstacle>& rocks) {
-    presetIndex = std::clamp(presetIndex, 0, 2);
+    presetIndex = std::clamp(presetIndex, 0, sim::kQualityPresetCount - 1);
     const auto& p = sim::kQualityPresets[presetIndex];
     if (p.simWidth == m_simW && p.simHeight == m_simH) {
         return;
@@ -1292,11 +1292,14 @@ void VulkanEngine::renderFrame(
         cmdComputeBarrier(cmd);
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeFluidPressure);
-        const int evenIters = std::clamp((tuning.pressureIters / 2) * 2, 4, 64);
-        for (int iter = 0; iter < evenIters; ++iter) {
+        // Each 16x16 shared-memory dispatch runs 2 exact Jacobi iterations; even dispatch count lands in uPress0!
+        const std::uint32_t pgx = divCeil(m_fluidW, 16);
+        const std::uint32_t pgy = divCeil(m_fluidH, 16);
+        const int pairDispatches = std::clamp(((tuning.pressureIters + 2) / 4) * 2, 2, 32);
+        for (int iter = 0; iter < pairDispatches; ++iter) {
             pc = {static_cast<std::uint32_t>(iter), static_cast<std::uint32_t>(iter & 1), 0, 0};
             vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-            vkCmdDispatch(cmd, fgx, fgy, 1);
+            vkCmdDispatch(cmd, pgx, pgy, 1);
             cmdComputeBarrier(cmd);
         }
 

@@ -131,6 +131,7 @@ void ArenaWorld::spawnRandomRocks(int count) {
                 marginY + nextRandFloat() * (h - 2.0f * marginY)
             };
             if (glm::length(cand - m_player.pos) < 105.0f + radius) continue;
+            if (m_heart.active && glm::length(cand - m_heart.pos) < 42.0f + radius) continue;
 
             bool tooClose = false;
             for (const auto& other : m_rocks) {
@@ -186,6 +187,10 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_obstaclesDirty = false; // caller runs resetTerrain()
 
     m_alive = true;
+    m_awakened = false;
+    m_heartSpawnedOnce = false;
+    m_extraLives = 0;
+    m_heart = HeartPickup{};
     m_score = 0;
     m_rocksBrokenTotal = 0;
     m_survivalTime = 0.0f;
@@ -251,6 +256,103 @@ Vec2 ArenaWorld::resolveRockCollision(Vec2 pos, float radius) const {
     return pos;
 }
 
+float ArenaWorld::activeRCooldownMax() const {
+    return m_awakened ? m_config.rAwakenedCooldown : m_config.rCooldown;
+}
+
+void ArenaWorld::checkHeartMilestone() {
+    if (!m_heartSpawnedOnce && m_score >= m_config.heartScoreThreshold) {
+        m_heartSpawnedOnce = true;
+        spawnHeartPickup();
+    }
+}
+
+void ArenaWorld::spawnHeartPickup() {
+    const float w = m_config.width;
+    const float h = m_config.height;
+    const float marginX = 85.0f;
+    const float marginY = 75.0f;
+
+    Vec2 bestPos{w - m_player.pos.x, h - m_player.pos.y};
+    bestPos.x = std::clamp(bestPos.x, marginX, w - marginX);
+    bestPos.y = std::clamp(bestPos.y, marginY, h - marginY);
+    float bestScore = -1.0f;
+
+    // Pick a spot strictly far from the player's current position and clear of boulders
+    for (int attempt = 0; attempt < 48; ++attempt) {
+        Vec2 cand{
+            marginX + nextRandFloat() * (w - 2.0f * marginX),
+            marginY + nextRandFloat() * (h - 2.0f * marginY)
+        };
+        bool insideRock = false;
+        for (const auto& r : m_rocks) {
+            if (glm::length(cand - r.pos) < r.radius + 32.0f) {
+                insideRock = true;
+                break;
+            }
+        }
+        if (insideRock) continue;
+
+        const float distPlayer = glm::length(cand - m_player.pos);
+        if (distPlayer >= 310.0f) {
+            bestPos = cand;
+            break;
+        }
+        if (distPlayer > bestScore) {
+            bestScore = distPlayer;
+            bestPos = cand;
+        }
+    }
+
+    bestPos = resolveRockCollision(bestPos, 24.0f);
+    bestPos = clampToArena(bestPos, 24.0f);
+
+    m_heart.active = true;
+    m_heart.pos = bestPos;
+    m_heart.radius = m_config.heartPickupRadius;
+    m_heart.age = 0.0f;
+
+    m_events.push_back({VisualEventKind::HeartSpawn, bestPos, bestPos, {0.0f, -1.0f}, 36.0f, 1.8f});
+    m_audioCues.push_back({AudioCueKind::HeartPickup, bestPos, 0.72f});
+}
+
+void ArenaWorld::triggerReviveAwakening() {
+    m_extraLives = std::max(0, m_extraLives - 1);
+    m_awakened = true;
+    m_alive = true;
+
+    const Vec2 center = m_player.pos;
+    m_player.invulnTimer = std::max(m_player.invulnTimer, 1.65f);
+    m_player.revivePos = center;
+    m_player.reviveAnimTimer = 0.95f;
+    m_player.castAnimTimer = 0.45f;
+
+    // Immediately shorten R cooldown to the 15s Awakened cap and grant brief breathing room
+    m_player.rCooldownLeft = std::min(m_player.rCooldownLeft, m_config.rAwakenedCooldown);
+    m_spawnTimer = std::max(m_spawnTimer, 2.2f);
+
+    // Huge electric-smoke sand shockwave wipes out a wide radius so the player has time to feel Awakened!
+    constexpr float kReviveBlastR = 460.0f;
+    m_events.push_back({VisualEventKind::ReviveExplosion, center, center, m_player.facing, kReviveBlastR * 0.45f, 3.4f});
+    m_audioCues.push_back({AudioCueKind::ReviveExplosion, center, 1.0f});
+    m_screenShake = std::max(m_screenShake, 1.25f);
+
+    std::vector<Npc> surviving;
+    surviving.reserve(m_npcs.size());
+    for (const auto& npc : m_npcs) {
+        const Vec2 d = npc.pos - center;
+        const float r = kReviveBlastR + npc.radius;
+        if (glm::dot(d, d) <= r * r) {
+            ++m_score;
+            m_bestScore = std::max(m_bestScore, m_score);
+            m_events.push_back({VisualEventKind::NpcDeath, npc.pos, npc.pos, safeNormalize(d), 30.0f, 2.0f});
+        } else {
+            surviving.push_back(npc);
+        }
+    }
+    m_npcs = std::move(surviving);
+}
+
 void ArenaWorld::damageRock(std::size_t rockIndex, int dmg, Vec2 hitPos, Vec2 hitDir) {
     if (rockIndex >= m_rocks.size()) return;
     auto& rock = m_rocks[rockIndex];
@@ -266,6 +368,12 @@ void ArenaWorld::damageRock(std::size_t rockIndex, int dmg, Vec2 hitPos, Vec2 hi
 
         m_rocks.erase(m_rocks.begin() + static_cast<std::ptrdiff_t>(rockIndex));
         ++m_rocksBrokenTotal;
+
+        // Breaking a boulder awards +2 points!
+        m_score += 2;
+        m_bestScore = std::max(m_bestScore, m_score);
+        checkHeartMilestone();
+
         m_obstaclesDirty = true;
 
         if (m_rocks.empty()) {
@@ -288,14 +396,18 @@ bool ArenaWorld::tryCastQ(Vec2 targetWorld) {
     m_player.qCooldownLeft = m_config.qCooldown;
     m_player.castAnimTimer = 0.16f;
 
+    const float qSpeed  = m_awakened ? (m_config.qSpeed  * m_config.awakenedQSpeedMult)  : m_config.qSpeed;
+    const float qRadius = m_awakened ? (m_config.qRadius * m_config.awakenedQRadiusMult) : m_config.qRadius;
+
     Projectile proj{};
     proj.id = m_nextEntityId++;
     proj.kind = SkillKind::FireballQ;
-    proj.pos = m_player.pos + dir * (m_player.radius + m_config.qRadius * 0.65f);
+    proj.pos = m_player.pos + dir * (m_player.radius + qRadius * 0.65f);
     proj.prevPos = m_player.pos + dir * (m_player.radius * 0.5f);
-    proj.vel = dir * m_config.qSpeed;
-    proj.radius = m_config.qRadius;
+    proj.vel = dir * qSpeed;
+    proj.radius = qRadius;
     proj.distanceLeft = m_config.qRange;
+    proj.bouncesLeft = m_awakened ? 1 : 0; // Awakened Q ricochets to the nearest enemy!
     m_projectiles.push_back(proj);
 
     m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 15.0f, 1.5f});
@@ -363,7 +475,8 @@ bool ArenaWorld::tryCastE(Vec2 targetWorld) {
     m_player.hasMoveTarget = false;
     m_player.moveTarget = dest;
     m_player.eCooldownLeft = m_config.eCooldown;
-    m_player.invulnTimer = m_config.eInvulnDuration;
+    const float eInvuln = m_awakened ? m_config.awakenedEInvulnDuration : m_config.eInvulnDuration;
+    m_player.invulnTimer = std::max(m_player.invulnTimer, eInvuln);
 
     m_events.push_back({VisualEventKind::FlashOrigin, origin, dest, dir, 38.0f, 1.9f});
     m_events.push_back({VisualEventKind::FlashDest, origin, dest, dir, 42.0f, 2.2f});
@@ -380,7 +493,7 @@ bool ArenaWorld::tryCastR() {
     const Vec2 center = m_player.pos;
     const float blastR = m_config.rBlastRadius;
 
-    m_player.rCooldownLeft = m_config.rCooldown;
+    m_player.rCooldownLeft = activeRCooldownMax();
     m_player.invulnTimer = std::max(m_player.invulnTimer, m_config.rInvulnDuration);
     m_player.castAnimTimer = 0.36f;
     m_player.chaosRingPos = center;
@@ -407,6 +520,7 @@ bool ArenaWorld::tryCastR() {
         }
     }
     m_npcs = std::move(surviving);
+    checkHeartMilestone();
 
     // 2. Crack or shatter rocks inside the blast wave (iterate backward to allow safe erase)
     for (int i = static_cast<int>(m_rocks.size()) - 1; i >= 0; --i) {
@@ -430,6 +544,7 @@ bool ArenaWorld::tryCastR() {
         proj.vel = dir * (m_config.qSpeed * 0.92f);
         proj.radius = m_config.qRadius * 1.15f;
         proj.distanceLeft = m_config.qRange * 0.85f;
+        proj.castShadow = ((i % 3) == 0); // 4 cardinal fireballs cast SDF shadows; all 12 illuminate!
         m_projectiles.push_back(proj);
         m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 16.0f, 1.9f});
     }
@@ -449,6 +564,7 @@ void ArenaWorld::triggerChaosBurst() {
         proj.vel = dir * m_config.qSpeed;
         proj.radius = m_config.qRadius;
         proj.distanceLeft = m_config.qRange;
+        proj.castShadow = ((i % 3) == 0);
         m_projectiles.push_back(proj);
         m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 16.0f, 1.8f});
     }
@@ -552,6 +668,7 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     m_player.moveMarkerTimer = std::max(0.0f, m_player.moveMarkerTimer - dt);
     m_player.flashGhostTimer = std::max(0.0f, m_player.flashGhostTimer - dt);
     m_player.chaosRingTimer = std::max(0.0f, m_player.chaosRingTimer - dt);
+    m_player.reviveAnimTimer = std::max(0.0f, m_player.reviveAnimTimer - dt);
 
     if (input.stopMove) {
         if (m_player.hasMoveTarget) {
@@ -578,7 +695,8 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     if (m_player.hasMoveTarget) {
         const Vec2 delta = m_player.moveTarget - m_player.pos;
         const float dist = glm::length(delta);
-        const float stepDist = m_config.playerSpeed * dt;
+        const float moveSpeed = m_awakened ? (m_config.playerSpeed * m_config.awakenedSpeedMult) : m_config.playerSpeed;
+        const float stepDist = moveSpeed * dt;
         if (dist <= stepDist || dist < 1.5f) {
             m_player.pos = m_player.moveTarget;
             m_player.hasMoveTarget = false;
@@ -599,6 +717,19 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
 
     m_player.pos = resolveRockCollision(m_player.pos, m_player.radius);
     m_player.pos = clampToArena(m_player.pos, m_player.radius);
+
+    // Heart pickup check
+    if (m_heart.active) {
+        m_heart.age += dt;
+        const float grabR = m_player.radius + m_heart.radius;
+        const Vec2 dh = m_player.pos - m_heart.pos;
+        if (glm::dot(dh, dh) <= grabR * grabR) {
+            m_heart.active = false;
+            m_extraLives = 1;
+            m_events.push_back({VisualEventKind::HeartPickup, m_heart.pos, m_heart.pos, {0.0f, -1.0f}, 36.0f, 2.0f});
+            m_audioCues.push_back({AudioCueKind::HeartPickup, m_heart.pos, 1.0f});
+        }
+    }
 }
 
 void ArenaWorld::updateProjectiles(float dt) {
@@ -649,6 +780,34 @@ void ArenaWorld::updateProjectiles(float dt) {
                                 npcKilled[j] = true;
                             }
                         }
+
+                        // Awakened Q Ricochet: bounces from hit target straight to the nearest surviving NPC!
+                        if (proj.bouncesLeft > 0) {
+                            int bestIdx = -1;
+                            float bestDistSq = m_config.qBounceRange * m_config.qBounceRange;
+                            for (std::size_t j = 0; j < m_npcs.size(); ++j) {
+                                if (npcKilled[j]) continue;
+                                const Vec2 toNext = m_npcs[j].pos - proj.pos;
+                                const float dSq = glm::dot(toNext, toNext);
+                                if (dSq < bestDistSq) {
+                                    bestDistSq = dSq;
+                                    bestIdx = static_cast<int>(j);
+                                }
+                            }
+                            if (bestIdx >= 0) {
+                                const Vec2 bounceDir = safeNormalize(m_npcs[static_cast<std::size_t>(bestIdx)].pos - proj.pos, dir);
+                                const float bounceSpd = glm::length(proj.vel) * 1.16f;
+                                proj.bouncesLeft -= 1;
+                                proj.hasBounced = true;
+                                proj.prevPos = proj.pos;
+                                proj.pos += bounceDir * 6.0f;
+                                proj.vel = bounceDir * bounceSpd;
+                                proj.distanceLeft = m_config.qBounceRange;
+                                destroy = false;
+                                m_events.push_back({VisualEventKind::RicochetTrail, proj.prevPos, proj.pos, bounceDir, 13.0f, 1.6f});
+                                m_audioCues.push_back({AudioCueKind::RicochetQ, proj.pos, 0.92f});
+                            }
+                        }
                     } else {
                         m_events.push_back({VisualEventKind::VolleyHit, proj.prevPos, proj.pos, dir, 22.0f, 1.4f});
                         m_audioCues.push_back({AudioCueKind::VolleyImpact, proj.pos, 0.82f});
@@ -660,9 +819,10 @@ void ArenaWorld::updateProjectiles(float dt) {
         }
 
         if (!destroy) {
-            const auto trailKind = (proj.kind == SkillKind::FireballQ)
-                ? VisualEventKind::FireballTrail
-                : VisualEventKind::VolleyTrail;
+            VisualEventKind trailKind = VisualEventKind::VolleyTrail;
+            if (proj.kind == SkillKind::FireballQ) {
+                trailKind = proj.hasBounced ? VisualEventKind::RicochetTrail : VisualEventKind::FireballTrail;
+            }
             const float trailRadius = (proj.kind == SkillKind::FireballQ) ? 11.5f : 7.5f;
             const float trailStrength = (proj.kind == SkillKind::FireballQ) ? 1.35f : 0.90f;
             m_events.push_back({trailKind, proj.prevPos, proj.pos, dir, trailRadius, trailStrength});
@@ -686,6 +846,7 @@ void ArenaWorld::updateProjectiles(float dt) {
         }
     }
     m_npcs = std::move(survivingNpcs);
+    checkHeartMilestone();
 }
 
 void ArenaWorld::updateNpcs(float dt) {
@@ -726,6 +887,11 @@ void ArenaWorld::updateNpcs(float dt) {
             const float hitDist = (m_player.radius + npc.radius) * 0.85f;
             const Vec2 d = m_player.pos - npc.pos;
             if (glm::dot(d, d) <= hitDist * hitDist) {
+                if (m_extraLives > 0) {
+                    // Consume the Heart -> Electric-Smoke Second Wind Revive + Awakening!
+                    triggerReviveAwakening();
+                    return;
+                }
                 m_alive = false;
                 m_screenShake = 0.85f;
                 m_events.push_back({VisualEventKind::PlayerHit, m_player.pos, m_player.pos, safeNormalize(d), 46.0f, 2.5f});

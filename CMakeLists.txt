@@ -10,6 +10,7 @@ include(FetchContent)
 
 find_package(Vulkan REQUIRED)
 find_package(SDL3 REQUIRED)
+find_package(SQLite3 REQUIRED)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 
 # --- Third-party dependencies via FetchContent (pinned tags) ---
@@ -102,9 +103,10 @@ endforeach()
 
 add_custom_target(sandshot_shaders DEPENDS ${SANDSHOT_SPV_OUTPUTS})
 
-# --- Production executable (C++20 + Vulkan 1.3 + SDL3 + ImGui) ---
+# --- Production executable (C++20 + Vulkan 1.3 + SDL3 + ImGui + SQLite3) ---
 add_executable(sandshot
     src/main.cpp
+    src/core/score_db.cpp
     src/game/world.cpp
     src/audio/sound_engine.cpp
     src/vk/vma_impl.cpp
@@ -115,6 +117,7 @@ add_dependencies(sandshot sandshot_shaders)
 target_include_directories(sandshot PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(sandshot PRIVATE
     SDL3::SDL3
+    SQLite::SQLite3
     Vulkan::Vulkan
     vk-bootstrap::vk-bootstrap
     GPUOpen::VulkanMemoryAllocator
@@ -133,3 +136,20 @@ target_compile_options(sandshot PRIVATE
 set_source_files_properties(src/vk/vma_impl.cpp PROPERTIES
     COMPILE_OPTIONS "-w"
 )
+
+# --- Unit tests for SQLite score persistence (CPU-only, headless) ---
+enable_testing()
+add_executable(score_db_tests
+    tests/score_db_test.cpp
+    src/core/score_db.cpp
+)
+target_include_directories(score_db_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(score_db_tests PRIVATE
+    SQLite::SQLite3
+    glm::glm
+)
+target_compile_options(score_db_tests PRIVATE
+    -Wall -Wextra -Wpedantic
+    $<$<BOOL:${SANDSHOT_WERROR}>:-Werror>
+)
+add_test(NAME score_db_tests COMMAND score_db_tests)

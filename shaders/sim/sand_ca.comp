@@ -10,6 +10,10 @@ const ivec2 kOffsets[4] = ivec2[4](
     ivec2(1, 0)
 );
 
+const uint kMaxTileEmitters = 64u;
+shared uint sTileEmitters[kMaxTileEmitters];
+shared uint sTileEmitterCount;
+
 uint readSand(ivec2 c, ivec2 dim) {
     if (c.x < 0 || c.y < 0 || c.x >= dim.x || c.y >= dim.y) {
         return packCell(MAT_CLIFF, 0u, 80u, 0u, 0u);
@@ -27,7 +31,7 @@ bool isImmovable(uint m) { return (m == MAT_CLIFF || m == MAT_SKULL); }
 bool isFlammable(uint m) { return (m == MAT_GRASS || m == MAT_BUSH); }
 bool isLoose(uint m)     { return (m == MAT_FIRE || m == MAT_EMBER || m == MAT_ASH || m == MAT_WATER || m == MAT_ARMOR_SHARD); }
 
-uint applyEmittersToCell(ivec2 coord, uint cell, float rnd) {
+uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCount) {
     uint mat = cellMat(cell);
     if (isImmovable(mat)) return cell;
 
@@ -35,9 +39,8 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd) {
     uint shade = cellShade(cell);
     uint aux   = cellAux(cell);
 
-    uint count = uParams.emitterCount;
-    for (uint i = 0u; i < count; ++i) {
-        GpuEmitter e = emitters[i];
+    for (uint ti = 0u; ti < tileEmitterCount; ++ti) {
+        GpuEmitter e = emitters[sTileEmitters[ti]];
         float r = max(e.radius, 2.0);
         float d = sdSegment(arenaPos, e.prevPos, e.pos);
         if (d > r * 1.45) continue;
@@ -61,6 +64,21 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd) {
                 } else if (rnd < 0.78) {
                     return packCell(MAT_FIRE, uint(225.0 + 30.0 * rnd), shade, aux, 1u);
                 }
+            }
+        } else if (e.kind == EV_REVIVE_EXPLOSION) {
+            // Electrified smoke crater + crackling cyan plasma embers (aux == 254u) in the pixel-sand!
+            if (normD < 1.15) {
+                if (mat == MAT_WATER) {
+                    return packCell(MAT_WATER, 255u, 250u, aux, 1u);
+                } else if (normD < 0.42 && rnd < 0.80) {
+                    return packCell(MAT_SCORCH, uint(190.0 * (1.0 - normD)), uint(45.0 + 40.0 * rnd), aux, 0u);
+                } else if (rnd < 0.72) {
+                    return packCell(MAT_EMBER, uint(215.0 + 40.0 * rnd), uint(200.0 + 55.0 * rnd), 254u, 1u);
+                }
+            }
+        } else if (e.kind == EV_RICOCHET_TRAIL) {
+            if (normD < 0.78 && mat != MAT_WATER && rnd < 0.45) {
+                return packCell(MAT_EMBER, uint(190.0 + 60.0 * rnd), 230u, 254u, 1u);
             }
         } else if (e.kind == EV_VOLLEY_HIT) {
             if (normD < 0.85 && mat != MAT_WATER && rnd < 0.60) {
@@ -150,6 +168,41 @@ void main() {
 
     ivec2 offset = kOffsets[pc.passIndex & 3u];
     ivec2 p = blockId * 2 - offset;
+
+    // Cooperative 8x8 workgroup AABB culling of emitters (16x16 sim pixels per workgroup!)
+    // Must execute before any early return so every invocation reaches barrier().
+    uint localIdx = gl_LocalInvocationIndex;
+    uint totalEmitters = uParams.emitterCount;
+    uint tileEmitterCount = 0u;
+
+    if (pc.aux0 != 0u && totalEmitters > 0u) {
+        if (localIdx == 0u) {
+            sTileEmitterCount = 0u;
+        }
+        barrier();
+
+        ivec2 minPix = ivec2(gl_WorkGroupID.xy * 8u) * 2 - offset;
+        ivec2 maxPix = ivec2(gl_WorkGroupID.xy * 8u + uvec2(7u)) * 2 - offset + ivec2(1, 1);
+        vec2 tileMin = simToArena(vec2(minPix) + 0.5);
+        vec2 tileMax = simToArena(vec2(maxPix) + 0.5);
+
+        for (uint i = localIdx; i < totalEmitters; i += 64u) {
+            GpuEmitter e = emitters[i];
+            float pad = max(e.radius, 2.0) * 1.45;
+            vec2 eMin = min(e.prevPos, e.pos) - vec2(pad);
+            vec2 eMax = max(e.prevPos, e.pos) + vec2(pad);
+            if (eMax.x >= tileMin.x && eMin.x <= tileMax.x &&
+                eMax.y >= tileMin.y && eMin.y <= tileMax.y) {
+                uint slot = atomicAdd(sTileEmitterCount, 1u);
+                if (slot < kMaxTileEmitters) {
+                    sTileEmitters[slot] = i;
+                }
+            }
+        }
+        barrier();
+        tileEmitterCount = min(sTileEmitterCount, kMaxTileEmitters);
+    }
+
     if (p.x >= dim.x || p.y >= dim.y || p.x < -1 || p.y < -1) return;
 
     ivec2 c00 = p + ivec2(0, 0);
@@ -170,11 +223,11 @@ void main() {
     float r2 = float(h2 & 0xFFFFu) / 65536.0;
     float r3 = float((h2 >> 16u) & 0xFFFFu) / 65536.0;
 
-    if (pc.aux0 != 0u && uParams.emitterCount > 0u) {
-        v[0] = applyEmittersToCell(c00, v[0], r0);
-        v[1] = applyEmittersToCell(c10, v[1], r1);
-        v[2] = applyEmittersToCell(c01, v[2], r2);
-        v[3] = applyEmittersToCell(c11, v[3], r3);
+    if (tileEmitterCount > 0u) {
+        v[0] = applyEmittersToCell(c00, v[0], r0, tileEmitterCount);
+        v[1] = applyEmittersToCell(c10, v[1], r1, tileEmitterCount);
+        v[2] = applyEmittersToCell(c01, v[2], r2, tileEmitterCount);
+        v[3] = applyEmittersToCell(c11, v[3], r3, tileEmitterCount);
     }
 
     uint maxFireHeat = 0u;
@@ -195,15 +248,16 @@ void main() {
 
     vec2 fuv = (vec2(p) + 1.0) / vec2(dim);
     vec2 fluidVel = texture(sVel0, clamp(fuv, vec2(0.001), vec2(0.999))).xy;
-    float fluidSpeed = length(fluidVel);
+    float fluidSpeedSq = dot(fluidVel, fluidVel);
 
-    if (anyActive || fluidSpeed > 2.2) {
+    if (anyActive || fluidSpeedSq > 4.84) {
         v[0] = evolveCell(v[0], maxFireHeat, anyWater, r0);
         v[1] = evolveCell(v[1], maxFireHeat, anyWater, r1);
         v[2] = evolveCell(v[2], maxFireHeat, anyWater, r2);
         v[3] = evolveCell(v[3], maxFireHeat, anyWater, r3);
 
-        if (fluidSpeed > 2.2) {
+        if (fluidSpeedSq > 4.84) {
+            float fluidSpeed = sqrt(fluidSpeedSq);
             float prob = clamp((fluidSpeed - 2.0) * 0.12, 0.0, 0.85);
             if (abs(fluidVel.x) > abs(fluidVel.y) * 0.5 && r0 < prob) {
                 bool canSwapTop = !isImmovable(cellMat(v[0])) && !isImmovable(cellMat(v[1])) &&

@@ -27,6 +27,10 @@ const uint EV_PLAYER_HIT       = 9u;
 const uint EV_CHAOS_EXPLOSION  = 10u;
 const uint EV_ROCK_DESTROY     = 11u;
 const uint EV_ROCK_SPAWN       = 12u;
+const uint EV_HEART_SPAWN      = 13u;
+const uint EV_HEART_PICKUP     = 14u;
+const uint EV_REVIVE_EXPLOSION = 15u;
+const uint EV_RICOCHET_TRAIL   = 16u;
 
 // --- Exact 2.5D Perspective Camera Constants (1:1 with VulkanEngine::screenToArena) ---
 const float kCamD0     = 1.24;
@@ -118,6 +122,10 @@ layout(std140, set = 0, binding = 0) uniform SimParamsUbo {
     vec2 chaosRingPos;
     float chaosRingAlpha;
     float chaosBlastRadius;
+
+    vec2 revivePos;
+    float reviveAlpha;
+    uint playerAwakened;
 } uParams;
 
 layout(std430, set = 0, binding = 1) readonly buffer EmitterBuf  { GpuEmitter  emitters[];  };

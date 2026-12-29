@@ -44,6 +44,10 @@ enum class VisualEventKind : std::uint32_t {
     ChaosExplosion = 10,
     RockDestroy = 11,
     RockSpawn = 12,
+    HeartSpawn = 13,
+    HeartPickup = 14,
+    ReviveExplosion = 15,
+    RicochetTrail = 16,
 };
 
 enum class AudioCueKind : std::uint8_t {
@@ -59,6 +63,9 @@ enum class AudioCueKind : std::uint8_t {
     CastR = 9,
     RockBreak = 10,
     RockSpawn = 11,
+    HeartPickup = 12,
+    ReviveExplosion = 13,
+    RicochetQ = 14,
 };
 
 struct AudioCue {
@@ -105,11 +112,21 @@ struct ArenaConfig {
     float eMaxRange{180.0f};
     float eInvulnDuration{0.15f};
 
-    // R: Chaos Ultimate Explosion (30s cooldown)
+    // R: Chaos Ultimate Explosion (30s base CD -> 15s when Awakened!)
     float rCooldown{30.0f};
+    float rAwakenedCooldown{15.0f};
     float rBlastRadius{265.0f};
     float rInvulnDuration{0.28f};
     int rRockDamage{4};
+
+    // Second Wind / Heart Milestone
+    std::uint32_t heartScoreThreshold{30};
+    float heartPickupRadius{18.0f};
+    float awakenedEInvulnDuration{4.0f};
+    float awakenedSpeedMult{1.12f};
+    float awakenedQSpeedMult{1.12f};
+    float awakenedQRadiusMult{1.15f};
+    float qBounceRange{480.0f};
 
     // Destructible rocks
     int rockMaxHp{3};
@@ -149,10 +166,21 @@ struct Player {
     Vec2 chaosRingPos{480.0f, 270.0f};
     float chaosRingTimer{0.0f};
 
+    // Second Wind electric-smoke revive animation state
+    Vec2 revivePos{480.0f, 270.0f};
+    float reviveAnimTimer{0.0f};
+
     float qCooldownLeft{0.0f};
     float wCooldownLeft{0.0f};
     float eCooldownLeft{0.0f};
     float rCooldownLeft{0.0f};
+};
+
+struct HeartPickup {
+    bool active{false};
+    Vec2 pos{480.0f, 270.0f};
+    float radius{16.0f};
+    float age{0.0f};
 };
 
 struct Npc {
@@ -175,6 +203,9 @@ struct Projectile {
     float radius{10.0f};
     float distanceLeft{600.0f};
     float age{0.0f};
+    int bouncesLeft{0};
+    bool hasBounced{false};
+    bool castShadow{true};
 };
 
 struct VisualEvent {

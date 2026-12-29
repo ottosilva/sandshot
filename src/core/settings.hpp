@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/types.hpp"
+#include "sim/gpu_types.hpp"
 
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_keyboard.h>
@@ -39,6 +40,7 @@ struct UserSettings {
     float masterVolume{0.72f};
     bool audioMuted{false};
     bool fullscreen{true};
+    int qualityPreset{sim::kDefaultQualityPreset};
 
     void save(const std::string& path = "sandshot_settings.cfg") const {
         std::ofstream f(path);
@@ -54,7 +56,8 @@ struct UserSettings {
           << "key_restart=" << static_cast<int>(keys.restart) << "\n"
           << "volume=" << masterVolume << "\n"
           << "muted=" << (audioMuted ? 1 : 0) << "\n"
-          << "fullscreen=" << (fullscreen ? 1 : 0) << "\n";
+          << "fullscreen=" << (fullscreen ? 1 : 0) << "\n"
+          << "quality_preset=" << qualityPreset << "\n";
     }
 
     void load(const std::string& path = "sandshot_settings.cfg") {
@@ -79,6 +82,7 @@ struct UserSettings {
                 else if (k == "volume") masterVolume = std::clamp(std::stof(v), 0.0f, 1.5f);
                 else if (k == "muted") audioMuted = (std::stoi(v) != 0);
                 else if (k == "fullscreen") fullscreen = (std::stoi(v) != 0);
+                else if (k == "quality_preset") qualityPreset = std::clamp(std::stoi(v), 0, sim::kQualityPresetCount - 1);
             } catch (...) {}
         }
     }

@@ -23,6 +23,13 @@ Para abrir el juego luego de instalar:
 - Buscá **Sandshot** en tu launcher de aplicaciones (`Super + Space` en Omarchy/Hyprland) o en el escritorio.
 - O desde terminal: `sandshot` (o `./build/sandshot --windowed` para modo ventana).
 
+Para actualizar a una versión nueva luego de instalar:
+```bash
+git pull
+cmake --build build   # o ./scripts/install.sh si hubo cambios en el instalador/ícono
+```
+*(Cerrá y volvé a abrir **Sandshot** desde el launcher o terminal; el acceso apunta directo a `build/sandshot`.)*
+
 Para desinstalar los accesos del escritorio:
 ```bash
 ./scripts/install.sh --uninstall
@@ -54,6 +61,13 @@ Todos los controles son **remapeables desde el menú** (`ESC → CONTROLES Y AJU
 | **`F11` / `M`** | Pantalla completa / Mutear audio | Alterna modo pantalla o silencio al instante. |
 
 ### Mecánicas destacadas
+- **Puntuación y Corazón de Vida Extra (30 pts):** eliminar un NPC suma **+1 punto** y romper una piedra suma **+2 puntos**. Al llegar a los **30 puntos** aparece un **corazón 2.5D flotante** lejos de tu posición en el suelo que podés recoger para ganar **1 vida extra**.
+- **Segunda Oportunidad / Despertar Eléctrico:** al morir llevando el corazón, se consume con una **explosión de humo + rayos eléctricos + brasas de plasma cian** en el motor pixel-sand/Navier-Stokes y tu caballero despierta más fuerte:
+  - Más velocidad de movimiento y `Q` ligeramente más rápida/grande.
+  - **`Q` con rebote:** al impactar un NPC rebota cargada de electricidad hacia el enemigo más cercano.
+  - **`W`:** se mantiene igual.
+  - **`E` (Flash):** te vuelve **invulnerable durante 4 segundos** (con escudo visual y barra de cuenta regresiva).
+  - **`R` (Caos):** el cooldown baja de **30s a 15s**.
 - **Rocas voxel destructibles:** cada piedra aguanta `2 / 3 / 4` golpes según dificultad (Fácil / Medio / Difícil), muestra grietas incandescentes al recibir daño y explota en escombros voxel actualizando las sombras SDF en GPU sin tirones. Cuando se rompen **todas** las piedras, emergen 5 nuevas en posiciones aleatorias.
 - **Spawns iniciales pseudoaleatorios y cadencia progresiva:** en cada partida los NPCs entran desde bordes distintos alejados del jugador con dificultad creciente.
 - **Legibilidad en combate:** los vórtices de humo Navier-Stokes fluyen detrás de los personajes erguidos en 2.5D para que el humo de un poder errado nunca tape a los enemigos.

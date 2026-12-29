@@ -57,7 +57,8 @@ void main() {
 
     if (pt.life <= 0.0) {
         if (uParams.emitterCount > 0u) {
-            uint stride = max(1u, uParams.particleCount / 2200u);
+            uint targetSpawns = clamp(uParams.particleCount / 60u, 350u, 2400u);
+            uint stride = max(1u, uParams.particleCount / targetSpawns);
             if (((idx + uParams.frameIndex * 7919u) % stride) == 0u) {
                 uint eIdx = (h2 >> 8u) % uParams.emitterCount;
                 GpuEmitter e = emitters[eIdx];
@@ -105,6 +106,38 @@ void main() {
                     vec3 c1 = vec3(1.0, 0.22, 0.10);
                     vec3 c2 = vec3(1.0, 0.88, 0.24);
                     pt.color = vec4(mix(c1, c2, r3), float(MAT_EMBER));
+                } else if (e.kind == EV_REVIVE_EXPLOSION) {
+                    // Electric-Smoke Second Wind fountain: cyan-white lightning arcs + violet/smoke sparks!
+                    pt.pos = spawnArena + randDir * (e.radius * 0.55 * sqrt(r2));
+                    vec2 tang = vec2(-randDir.y, randDir.x);
+                    pt.vel = randDir * (135.0 + 330.0 * r2) + tang * (65.0 * (r1 - 0.5));
+                    pt.z = 10.0 + 24.0 * r1;
+                    pt.vz = 110.0 + 190.0 * r2;
+                    pt.maxLife = 0.70 + 0.85 * r3;
+                    pt.life = pt.maxLife;
+                    if (r3 < 0.55) {
+                        pt.color = vec4(mix(vec3(0.22, 0.88, 1.0), vec3(0.92, 0.98, 1.0), r1), 0.0);
+                    } else if (r3 < 0.85) {
+                        pt.color = vec4(vec3(0.65, 0.35, 1.0), 0.0);
+                    } else {
+                        pt.color = vec4(vec3(1.0, 0.92, 0.35), float(MAT_EMBER));
+                    }
+                } else if (e.kind == EV_RICOCHET_TRAIL) {
+                    pt.pos = pArena;
+                    pt.vel = -e.dir * (40.0 + 75.0 * r2) + randDir * 45.0;
+                    pt.z = 12.0 + 5.0 * r3;
+                    pt.vz = 18.0 + 40.0 * r2;
+                    pt.maxLife = 0.24 + 0.30 * r3;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(mix(vec3(0.25, 0.92, 1.0), vec3(1.0, 0.96, 0.62), r3), 0.0);
+                } else if (e.kind == EV_HEART_SPAWN || e.kind == EV_HEART_PICKUP) {
+                    pt.pos = spawnArena + randDir * (e.radius * 0.45 * sqrt(r2));
+                    pt.vel = randDir * (65.0 + 145.0 * r2);
+                    pt.z = 8.0 + 14.0 * r1;
+                    pt.vz = 55.0 + 95.0 * r2;
+                    pt.maxLife = 0.45 + 0.50 * r3;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(mix(vec3(1.0, 0.14, 0.34), vec3(1.0, 0.92, 0.45), r3), 0.0);
                 } else if (e.kind == EV_NPC_DEATH) {
                     // Shattering 2.5D white/crimson voxel armor chunks!
                     pt.pos = pArena;
@@ -169,9 +202,13 @@ void main() {
                     pt.life = pt.maxLife;
                     pt.color = vec4(vec3(0.56, 0.46, 0.32), 0.0);
                 }
+
+                // Only write to VRAM when a dead particle actually spawned (saves >95% SSBO write bandwidth!)
+                if (pt.life > 0.0) {
+                    particles[idx] = pt;
+                }
             }
         }
-        particles[idx] = pt;
         return;
     }
 
@@ -222,17 +259,25 @@ void main() {
             float prio = clamp(0.18 + lifeFrac * 0.52 + clamp(pt.z / 38.0, 0.0, 0.30), 0.05, 1.0);
             vec3 c = pt.color.rgb * (0.48 + 0.52 * lifeFrac);
             uint packed = packOverlayPixel(c, prio);
-            imageAtomicMax(uParticleOverlay, drawCoord, packed);
+            // Read-before-atomic avoids hardware L2 atomic contention when many explosion sparks overlap!
+            if (imageLoad(uParticleOverlay, drawCoord).r < packed) {
+                imageAtomicMax(uParticleOverlay, drawCoord, packed);
+            }
 
-            // Crisp voxel cube splat (2x2 or 3x3 scaled by perspective depth & resolution!)
-            int rad = (uParams.simWidth >= 1920u) ? 2 : 1;
-            if (lifeFrac > 0.30) {
+            // Adaptive voxel cube splat: 1x1 on low-res (<960w), 2x2 on 540p-1080p, 3x3 fresh on 1440p
+            int rad = 0;
+            if (uParams.simWidth >= 2560u && lifeFrac > 0.55) {
+                rad = 2;
+            } else if (uParams.simWidth >= 960u && lifeFrac > 0.34) {
+                rad = 1;
+            }
+            if (rad > 0) {
                 uint subPack = packOverlayPixel(c * 0.86, prio * 0.88);
                 for (int dy = 0; dy <= rad; ++dy) {
                     for (int dx = 0; dx <= rad; ++dx) {
                         if (dx == 0 && dy == 0) continue;
                         ivec2 sc = drawCoord + ivec2(dx, dy);
-                        if (sc.x < dim.x && sc.y < dim.y) {
+                        if (sc.x < dim.x && sc.y < dim.y && imageLoad(uParticleOverlay, sc).r < subPack) {
                             imageAtomicMax(uParticleOverlay, sc, subPack);
                         }
                     }

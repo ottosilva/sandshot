@@ -21,7 +21,7 @@ namespace {
 
 struct CliOptions {
     int smokeFrames{0};
-    int qualityPreset{0};
+    int qualityPreset{-1};
     bool enableValidation{false};
     bool startChaos{false};
     bool forceWindowed{false};
@@ -41,7 +41,7 @@ CliOptions parseArgs(int argc, char** argv) {
             opts.startChaos = true;
             opts.forceWindowed = true;
         } else if (std::strcmp(argv[i], "--preset") == 0 && i + 1 < argc) {
-            opts.qualityPreset = std::clamp(std::atoi(argv[++i]), 0, 2);
+            opts.qualityPreset = std::clamp(std::atoi(argv[++i]), 0, sandshot::sim::kQualityPresetCount - 1);
         } else if (std::strcmp(argv[i], "--windowed") == 0) {
             opts.forceWindowed = true;
         } else if (std::strcmp(argv[i], "--validate") == 0) {
@@ -110,12 +110,19 @@ int main(int argc, char** argv) {
     sound.setMuted(settings.audioMuted);
 
     sandshot::game::ArenaWorld world{settings.difficulty};
-    sandshot::vk::SimTuning tuning{};
-    tuning.qualityPreset = cli.qualityPreset;
-    tuning.activeParticles = static_cast<int>(sandshot::sim::kQualityPresets[cli.qualityPreset].particleCount);
+    const int initialPreset = (cli.qualityPreset >= 0)
+        ? cli.qualityPreset
+        : std::clamp(settings.qualityPreset, 0, sandshot::sim::kQualityPresetCount - 1);
+    const auto& presetCfg = sandshot::sim::kQualityPresets[initialPreset];
 
-    if (cli.qualityPreset != 0) {
-        engine.setQualityPreset(cli.qualityPreset, world.rocks());
+    sandshot::vk::SimTuning tuning{};
+    tuning.qualityPreset = initialPreset;
+    tuning.activeParticles = static_cast<int>(presetCfg.particleCount);
+    tuning.pressureIters = presetCfg.pressureIters;
+    tuning.sandPasses = presetCfg.sandPasses;
+
+    if (initialPreset != sandshot::sim::kDefaultQualityPreset) {
+        engine.setQualityPreset(initialPreset, world.rocks());
     } else {
         engine.resetTerrain(world.rocks());
     }
@@ -146,6 +153,7 @@ int main(int argc, char** argv) {
     gpuHitboxes.reserve(sandshot::vk::VulkanEngine::kMaxHitboxes);
 
     int renderedFrames = 0;
+    bool deferredObstacleRefresh = false;
 
     while (running) {
         sandshot::game::InputState frameInput{};
@@ -288,9 +296,43 @@ int main(int argc, char** argv) {
         }
 
         // Pack GPU buffers from authoritative CPU state
+        // Coalesce multi-tick swept projectile trails and cap footsteps to avoid 120 Hz emitter snowballing
         gpuEmitters.clear();
         const auto events = world.consumeEvents();
+        bool hasBigExplosion = false;
+        std::uint32_t footstepCount = 0;
         for (const auto& e : events) {
+            if (e.kind == sandshot::game::VisualEventKind::ChaosExplosion ||
+                e.kind == sandshot::game::VisualEventKind::ReviveExplosion) {
+                hasBigExplosion = true;
+            }
+            if (e.kind == sandshot::game::VisualEventKind::Footstep) {
+                if (footstepCount >= 6u) continue;
+                ++footstepCount;
+            }
+
+            const std::uint32_t kindU32 = static_cast<std::uint32_t>(e.kind);
+            const bool isTrail = (e.kind == sandshot::game::VisualEventKind::FireballTrail ||
+                                  e.kind == sandshot::game::VisualEventKind::VolleyTrail ||
+                                  e.kind == sandshot::game::VisualEventKind::RicochetTrail);
+            if (isTrail) {
+                bool merged = false;
+                for (auto& existing : gpuEmitters) {
+                    if (existing.kind != kindU32) continue;
+                    const float dx = existing.pos.x - e.prevPos.x;
+                    const float dy = existing.pos.y - e.prevPos.y;
+                    const float dirDot = existing.dir.x * e.dir.x + existing.dir.y * e.dir.y;
+                    if ((dx * dx + dy * dy) <= 2.25f && dirDot > 0.995f) {
+                        existing.pos = e.pos;
+                        existing.radius = std::max(existing.radius, e.radius);
+                        existing.strength = std::max(existing.strength, e.strength);
+                        merged = true;
+                        break;
+                    }
+                }
+                if (merged) continue;
+            }
+
             if (gpuEmitters.size() >= sandshot::vk::VulkanEngine::kMaxEmitters) break;
             sandshot::sim::GpuEmitter ge{};
             ge.prevPos = e.prevPos;
@@ -298,7 +340,7 @@ int main(int argc, char** argv) {
             ge.dir = e.dir;
             ge.radius = e.radius;
             ge.strength = e.strength;
-            ge.kind = static_cast<std::uint32_t>(e.kind);
+            ge.kind = kindU32;
             gpuEmitters.push_back(ge);
         }
 
@@ -333,7 +375,16 @@ int main(int argc, char** argv) {
             ge.radius = proj.radius;
             ge.animPhase = proj.age;
             ge.kind = (proj.kind == sandshot::game::SkillKind::FireballQ) ? 2u : 3u;
+            ge.flags = (proj.hasBounced ? 1u : 0u) | (proj.castShadow ? 0u : 2u);
             gpuEntities.push_back(ge);
+        }
+        if (world.heartPickup().active && gpuEntities.size() < sandshot::vk::VulkanEngine::kMaxEntities) {
+            sandshot::sim::GpuEntity he{};
+            he.pos = world.heartPickup().pos;
+            he.radius = world.heartPickup().radius;
+            he.animPhase = world.heartPickup().age;
+            he.kind = 5u; // floating 2.5D ruby heart pickup
+            gpuEntities.push_back(he);
         }
         for (const auto& rock : world.rocks()) {
             if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;
@@ -374,6 +425,9 @@ int main(int argc, char** argv) {
         params.chaosRingPos = world.player().chaosRingPos;
         params.chaosRingAlpha = std::clamp(world.player().chaosRingTimer / 0.72f, 0.0f, 1.0f);
         params.chaosBlastRadius = world.config().rBlastRadius;
+        params.revivePos = world.player().revivePos;
+        params.reviveAlpha = std::clamp(world.player().reviveAnimTimer / 0.95f, 0.0f, 1.0f);
+        params.playerAwakened = world.isAwakened() ? 1u : 0u;
 
         const float shake = world.screenShake();
         if (shake > 0.001f) {
@@ -381,7 +435,13 @@ int main(int argc, char** argv) {
             params.screenShakeY = std::cos(static_cast<float>(simClock) * 89.0f) * shake * 5.0f;
         }
 
-        const bool refreshObstacles = world.consumeObstaclesDirty();
+        bool refreshObstacles = world.consumeObstaclesDirty() || deferredObstacleRefresh;
+        deferredObstacleRefresh = false;
+        if (refreshObstacles && hasBigExplosion) {
+            // Defer the 10-pass JFA rebuild by 1 frame so it never stacks onto the Chaos/Revive burst frame
+            deferredObstacleRefresh = true;
+            refreshObstacles = false;
+        }
         sandshot::ui::HudActions hudActions{};
         engine.renderFrame(params, gpuEmitters, gpuEntities, gpuHitboxes, tuning, refreshObstacles, [&]() {
             hudActions = sandshot::ui::drawGameHudAndProfiler(world, engine, tuning, settings, hudState);
