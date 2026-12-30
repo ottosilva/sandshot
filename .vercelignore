@@ -1,16 +1,16 @@
-# Only upload web/, api/, and vercel.json to Vercel
-build/
-references/
-src/
-shaders/
-tests/
-scripts/
-assets/
-CMakeLists.txt
-AGENTS.md
-README.md
-web/node_modules/
-web/dist/
+# Only upload /web, /api, and /vercel.json to Vercel (anchored at repo root!)
+/build/
+/references/
+/src/
+/shaders/
+/tests/
+/scripts/
+/assets/
+/CMakeLists.txt
+/AGENTS.md
+/README.md
+/web/node_modules/
+/web/dist/
 *.db
 *.cfg
 *.spv
