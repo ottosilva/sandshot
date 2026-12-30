@@ -79,6 +79,33 @@ struct AudioCue {
     float gain{1.0f};
 };
 
+enum class HudNoticeKind : std::uint8_t {
+    KillScore = 0,
+    StreakX2Activated = 1,
+    StreakBroken = 2,
+    HeartSpawned = 3,
+    HeartCollected = 4,
+    ReviveTriggered = 5,
+};
+
+struct HudNotice {
+    HudNoticeKind kind{HudNoticeKind::KillScore};
+    Vec2 worldPos{480.0f, 270.0f};
+    std::uint32_t value{0};
+    bool bonus{false};
+};
+
+struct FinalScoreBreakdown {
+    std::uint32_t kills{0};
+    std::uint32_t combatScore{0};
+    std::uint32_t bestStreak{0};
+    std::uint32_t streakBonus{0};
+    float distanceKm{0.0f};
+    float activeMoveRatio{0.0f};
+    float mobilityMultiplier{1.0f};
+    std::uint32_t finalScore{0};
+};
+
 struct RockObstacle {
     std::uint32_t id{0};
     Vec2 pos{0.0f, 0.0f};
@@ -119,9 +146,15 @@ struct ArenaConfig {
     float rBlastRadius{265.0f};
     float rInvulnDuration{0.28f};
 
-    // Heart Milestone (spawns every 50 accumulated kills; grants 1 extra life + electric revive blast)
-    std::uint32_t heartScoreInterval{50};
+    // Heart Milestone (spawns every 100 accumulated kills; grants +1 Heart life + electric revive blast)
+    std::uint32_t heartKillsInterval{100};
     float heartPickupRadius{28.0f};
+
+    // Consecutive Q skillshot streak threshold for x2 points per kill
+    std::uint32_t skillshotStreakThreshold{25};
+
+    // Arena units corresponding to 1.0 km of walking/kiting distance
+    float unitsPerKm{4000.0f};
 
     // Water wading slow for NPCs passing through wet water
     float waterNpcSlowMult{0.72f};
@@ -208,6 +241,7 @@ struct Projectile {
     float distanceLeft{600.0f};
     float age{0.0f};
     bool castShadow{true};
+    bool fromPlayerQ{false};
 };
 
 struct VisualEvent {

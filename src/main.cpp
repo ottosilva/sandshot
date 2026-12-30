@@ -28,8 +28,9 @@ struct CliOptions {
     bool forceWindowed{false};
     std::string dbPathOverride;
     std::string dumpFramePath;
+    std::string dumpScreenPath;
     std::string dumpAtlasPath;
-    std::string demoScene; // "", "evap", "refill", "flash"
+    std::string demoScene; // "", "evap", "refill", "flash", "hud_x2", "gameover"
 };
 
 CliOptions parseArgs(int argc, char** argv) {
@@ -57,6 +58,8 @@ CliOptions parseArgs(int argc, char** argv) {
             opts.dbPathOverride = argv[++i];
         } else if (std::strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) {
             opts.dumpFramePath = argv[++i];
+        } else if (std::strcmp(argv[i], "--dump-screen") == 0 && i + 1 < argc) {
+            opts.dumpScreenPath = argv[++i];
         } else if (std::strcmp(argv[i], "--dump-atlas") == 0 && i + 1 < argc) {
             opts.dumpAtlasPath = argv[++i];
         } else if (std::strcmp(argv[i], "--demo-scene") == 0 && i + 1 < argc) {
@@ -99,7 +102,10 @@ int main(int argc, char** argv) {
     settings.load();
 
     const bool startFullscreen = !cli.forceWindowed && settings.fullscreen;
-    SDL_WindowFlags winFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    SDL_WindowFlags winFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (cli.smokeFrames == 0) {
+        winFlags |= SDL_WINDOW_RESIZABLE;
+    }
     if (startFullscreen) {
         winFlags |= SDL_WINDOW_FULLSCREEN;
     }
@@ -174,13 +180,66 @@ int main(int argc, char** argv) {
         world.tryCastR();
     }
     if (!cli.demoScene.empty()) {
-        world.setGodMode(true);
         if (cli.demoScene == "evap" || cli.demoScene == "refill") {
-            // Move player near upper stream and detonate R to showcase water evaporation & waterfall refill
+            world.setGodMode(true);
             world.tryCastF({545.0f, 165.0f});
             world.tryCastR();
         } else if (cli.demoScene == "flash") {
+            world.setGodMode(true);
             world.tryCastF({650.0f, 210.0f});
+        } else if (cli.demoScene == "hud_x2" || cli.demoScene == "gameover") {
+            // Deterministic showcase: 28 consecutive Q skillshots (x2 active!), walking km, + 100 kills Heart!
+            world.setAutoSpawn(false);
+            world.setGodMode(true);
+            world.reset(1337u);
+            sandshot::game::InputState moveIn{};
+            for (int k = 0; k < 27; ++k) {
+                world.spawnNpcAt(world.player().pos + sandshot::game::Vec2{75.0f, 0.0f}, 0.01f);
+                world.tryCastQ(world.player().pos + sandshot::game::Vec2{120.0f, 0.0f});
+                moveIn.moveAxis = ((k % 2) == 0) ? sandshot::game::Vec2{0.0f, 1.0f} : sandshot::game::Vec2{0.0f, -1.0f};
+                for (int s = 0; s < 36; ++s) {
+                    world.step(1.0f / 60.0f, moveIn);
+                }
+            }
+            // Spawn 75 more and clear with R -> crosses 100 kills -> Heart spawns on arena!
+            for (int i = 0; i < 75; ++i) {
+                const float a = static_cast<float>(i) * 0.08f;
+                world.spawnNpcAt(world.player().pos + sandshot::game::Vec2{std::cos(a), std::sin(a)} * 95.0f, 5.0f);
+            }
+            world.tryCastR();
+            if (cli.demoScene == "hud_x2") {
+                // Collect the Heart so 2 ruby hearts show, then fire 1 more Q so Overdrive x25 + Heart are live!
+                sandshot::game::InputState toHeart{};
+                toHeart.cursorWorld = world.heartPickup().pos;
+                toHeart.rightClickPressed = true;
+                for (int s = 0; s < 300 && world.heartPickup().active; ++s) {
+                    world.step(1.0f / 60.0f, toHeart);
+                    toHeart.rightClickPressed = false;
+                }
+                world.consumeEvents();
+                world.consumeAudioCues();
+                for (const auto& n : world.consumeHudNotices()) {
+                    sandshot::ui::pushHudNotice(hudState, n);
+                }
+                // Re-push Overdrive x25 callout so the screenshot showcases the callout banner too!
+                sandshot::ui::pushHudNotice(hudState, {sandshot::game::HudNoticeKind::StreakX2Activated, world.player().pos, 27u, true});
+                world.setAutoSpawn(true);
+            } else {
+                // Trigger Game Over cleanly so we can inspect the prorated final score card!
+                world.setGodMode(false);
+                sandshot::game::InputState idle{};
+                for (int s = 0; s < 40; ++s) world.step(1.0f / 60.0f, idle);
+                world.spawnNpcAt(world.player().pos, 100.0f);
+                world.step(1.0f / 60.0f, idle);
+                hudState.activeAlias = "Otto";
+                hudState.lastRunBreakdown = world.computeFinalScore();
+                world.setBestScore(std::max(world.bestScore(), hudState.lastRunBreakdown.finalScore));
+                hudState.lastRunWasPractice = false;
+                hudState.lastRunWasNewBest = true;
+                hudState.lastSavedRunRank = 1;
+                hudState.wasAliveLastFrame = false;
+                hudState.gameOverRevealTimer = 1.0f;
+            }
         }
     }
 
@@ -197,9 +256,11 @@ int main(int argc, char** argv) {
         hudState.lastSavedRunRank = 0;
         hudState.lastRunWasNewBest = false;
         hudState.lastRunWasPractice = false;
+        hudState.lastRunBreakdown = {};
         hudState.showGameOverLeaderboard = false;
         hudState.editingAlias = false;
         hudState.aliasError.clear();
+        sandshot::ui::resetHudRunAnimations(hudState);
     };
 
     bool running = true;
@@ -387,24 +448,34 @@ int main(int argc, char** argv) {
                 hudState.showGameOverLeaderboard = false;
                 hudState.editingAlias = false;
                 hudState.lastRunWasPractice = runUsedPractice;
+                hudState.lastRunBreakdown = world.computeFinalScore();
+                world.setBestScore(std::max(world.bestScore(), hudState.lastRunBreakdown.finalScore));
 
                 if (!runUsedPractice && cli.smokeFrames == 0 && scoreDb.isOpen()) {
                     const std::uint32_t prevBest = scoreDb.bestScore();
+                    const auto& br = hudState.lastRunBreakdown;
                     const std::int64_t runId = scoreDb.recordRun(
                         hudState.activeAlias,
-                        world.score(),
+                        br.finalScore,
                         world.survivalTime(),
                         world.difficulty(),
-                        world.rocksBrokenTotal()
+                        0u,
+                        br.kills,
+                        br.bestStreak,
+                        br.distanceKm
                     );
                     hudState.lastSavedRunId = runId;
                     hudState.lastSavedRunAlias = hudState.activeAlias;
                     hudState.lastSavedRunRank = (runId > 0) ? scoreDb.rankOfRun(runId) : 0;
-                    hudState.lastRunWasNewBest = (runId > 0 && world.score() > prevBest && world.score() > 0);
+                    hudState.lastRunWasNewBest = (runId > 0 && br.finalScore > prevBest && br.finalScore > 0);
                     refreshLeaderboard();
                 }
             }
             wasAlive = world.isAlive();
+
+            for (const auto& notice : world.consumeHudNotices()) {
+                sandshot::ui::pushHudNotice(hudState, notice);
+            }
         } else {
             accumulator = 0.0;
         }
@@ -666,6 +737,9 @@ int main(int argc, char** argv) {
         if (cli.smokeFrames > 0 && renderedFrames >= cli.smokeFrames) {
             if (!cli.dumpFramePath.empty()) {
                 engine.dumpOutputToPpm(cli.dumpFramePath);
+            }
+            if (!cli.dumpScreenPath.empty()) {
+                engine.dumpScreenToPpm(cli.dumpScreenPath);
             }
             if (!cli.dumpAtlasPath.empty()) {
                 engine.dumpSpriteAtlasToPpm(cli.dumpAtlasPath);

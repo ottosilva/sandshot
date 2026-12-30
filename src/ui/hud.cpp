@@ -11,6 +11,55 @@ namespace sandshot::ui {
 
 namespace {
 
+// ============================================================================
+// Twilight Sanctuary Master Palette (UI/HUD Designer Specification)
+// ============================================================================
+constexpr ImU32 kObsidianDeep  = IM_COL32(8, 16, 26, 234);
+constexpr ImU32 kObsidianTop   = IM_COL32(18, 34, 52, 228);
+constexpr ImU32 kObsidianGlass = IM_COL32(11, 21, 32, 222);
+constexpr ImU32 kDropShadow    = IM_COL32(2, 5, 10, 178);
+constexpr ImU32 kGoldBright    = IM_COL32(255, 228, 143, 255);
+constexpr ImU32 kGoldAntique   = IM_COL32(232, 194, 88, 232);
+constexpr ImU32 kGoldMuted     = IM_COL32(158, 125, 52, 190);
+constexpr ImU32 kTealArcane    = IM_COL32(50, 212, 220, 255);
+constexpr ImU32 kTealBright    = IM_COL32(140, 244, 250, 255);
+constexpr ImU32 kRubyBright    = IM_COL32(255, 77, 124, 255);
+constexpr ImU32 kRubyCore      = IM_COL32(242, 36, 92, 255);
+constexpr ImU32 kRubyDeep      = IM_COL32(130, 13, 48, 255);
+constexpr ImU32 kRubySpec      = IM_COL32(255, 235, 242, 240);
+constexpr ImU32 kAmberFire     = IM_COL32(255, 138, 36, 255);
+constexpr ImU32 kSolarGold     = IM_COL32(255, 210, 74, 255);
+constexpr ImU32 kTextIvory     = IM_COL32(248, 246, 238, 255);
+constexpr ImU32 kTextSlate     = IM_COL32(155, 176, 196, 232);
+constexpr ImU32 kAshBreak      = IM_COL32(217, 56, 70, 240);
+
+ImU32 withAlpha(ImU32 col, float alphaScale) {
+    const int a = static_cast<int>(std::clamp(static_cast<float>((col >> IM_COL32_A_SHIFT) & 0xFFu) * alphaScale, 0.0f, 255.0f));
+    return (col & ~IM_COL32_A_MASK) | (static_cast<ImU32>(a) << IM_COL32_A_SHIFT);
+}
+
+ImU32 lerpColor(ImU32 a, ImU32 b, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    const auto ch = [t](ImU32 ca, ImU32 cb, int shift) -> ImU32 {
+        const float va = static_cast<float>((ca >> shift) & 0xFFu);
+        const float vb = static_cast<float>((cb >> shift) & 0xFFu);
+        return static_cast<ImU32>(std::clamp(va + (vb - va) * t, 0.0f, 255.0f)) << shift;
+    };
+    return ch(a, b, IM_COL32_R_SHIFT) | ch(a, b, IM_COL32_G_SHIFT) |
+           ch(a, b, IM_COL32_B_SHIFT) | ch(a, b, IM_COL32_A_SHIFT);
+}
+
+float easeOutCubic(float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    const float u = 1.0f - t;
+    return 1.0f - u * u * u;
+}
+
+float easeInQuad(float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    return t * t;
+}
+
 ImFont* getTitleFont() {
     ImGuiIO& io = ImGui::GetIO();
     if (io.Fonts && io.Fonts->Fonts.Size > 1) {
@@ -41,9 +90,176 @@ void beginAliasEdit(HudState& state) {
     state.aliasError.clear();
 }
 
+ImU32 difficultyColorU32(game::Difficulty d) {
+    switch (d) {
+        case game::Difficulty::Easy:   return IM_COL32(92, 224, 138, 255);
+        case game::Difficulty::Medium: return IM_COL32(242, 180, 56, 255);
+        case game::Difficulty::Hard:   return IM_COL32(242, 84, 84, 255);
+    }
+    return kGoldAntique;
+}
+
+// ============================================================================
+// Reusable Twilight Sanctuary Vector Primitives (ImDrawList, Zero PNGs)
+// ============================================================================
+void drawDiamond(ImDrawList* dl, ImVec2 c, float rx, float ry, ImU32 col) {
+    ImVec2 pts[4] = {
+        {c.x, c.y - ry},
+        {c.x + rx, c.y},
+        {c.x, c.y + ry},
+        {c.x - rx, c.y},
+    };
+    dl->AddConvexPolyFilled(pts, 4, col);
+}
+
+void buildChamferPts(ImVec2 pMin, ImVec2 pMax, float cut, ImVec2 out[8]) {
+    const float c = std::min(cut, std::min((pMax.x - pMin.x) * 0.45f, (pMax.y - pMin.y) * 0.45f));
+    out[0] = {pMin.x + c, pMin.y};
+    out[1] = {pMax.x - c, pMin.y};
+    out[2] = {pMax.x,     pMin.y + c};
+    out[3] = {pMax.x,     pMax.y - c};
+    out[4] = {pMax.x - c, pMax.y};
+    out[5] = {pMin.x + c, pMax.y};
+    out[6] = {pMin.x,     pMax.y - c};
+    out[7] = {pMin.x,     pMin.y + c};
+}
+
+void drawChamferPanel(
+    ImDrawList* dl,
+    ImVec2 pMin,
+    ImVec2 pMax,
+    float cut,
+    ImU32 fillTop,
+    ImU32 fillBot,
+    ImU32 borderCol,
+    float borderW = 1.4f,
+    bool drawShadow = true
+) {
+    ImVec2 pts[8];
+    buildChamferPts(pMin, pMax, cut, pts);
+
+    if (drawShadow) {
+        ImVec2 sh[8];
+        for (int i = 0; i < 8; ++i) sh[i] = {pts[i].x + 2.0f, pts[i].y + 3.0f};
+        dl->AddConvexPolyFilled(sh, 8, kDropShadow);
+    }
+
+    dl->AddConvexPolyFilled(pts, 8, fillBot);
+
+    const float c = std::min(cut, std::min((pMax.x - pMin.x) * 0.45f, (pMax.y - pMin.y) * 0.45f));
+    const float glossBot = pMin.y + (pMax.y - pMin.y) * 0.48f;
+    if (pMax.x - pMin.x > c * 2.0f + 2.0f && glossBot > pMin.y + 2.0f) {
+        dl->AddRectFilledMultiColor(
+            {pMin.x + c, pMin.y + 1.0f},
+            {pMax.x - c, glossBot},
+            fillTop, fillTop,
+            withAlpha(fillBot, 0.0f), withAlpha(fillBot, 0.0f)
+        );
+        dl->AddLine(
+            {pMin.x + c + 2.0f, pMin.y + 1.5f},
+            {pMax.x - c - 2.0f, pMin.y + 1.5f},
+            IM_COL32(255, 238, 185, 68),
+            1.0f
+        );
+    }
+
+    if (borderW > 0.0f) {
+        dl->AddPolyline(pts, 8, borderCol, ImDrawFlags_Closed, borderW);
+    }
+}
+
+void drawCornerClasps(ImDrawList* dl, ImVec2 pMin, ImVec2 pMax, float cut, float len = 11.0f, ImU32 col = kGoldBright) {
+    const float c = std::min(cut, std::min((pMax.x - pMin.x) * 0.45f, (pMax.y - pMin.y) * 0.45f));
+    const float lx = std::min(len, (pMax.x - pMin.x) * 0.25f);
+    const float ly = std::min(len, (pMax.y - pMin.y) * 0.30f);
+
+    ImVec2 tl[4] = {{pMin.x + c + lx, pMin.y}, {pMin.x + c, pMin.y}, {pMin.x, pMin.y + c}, {pMin.x, pMin.y + c + ly}};
+    ImVec2 tr[4] = {{pMax.x - c - lx, pMin.y}, {pMax.x - c, pMin.y}, {pMax.x, pMin.y + c}, {pMax.x, pMin.y + c + ly}};
+    ImVec2 bl[4] = {{pMin.x + c + lx, pMax.y}, {pMin.x + c, pMax.y}, {pMin.x, pMax.y - c}, {pMin.x, pMax.y - c - ly}};
+    ImVec2 br[4] = {{pMax.x - c - lx, pMax.y}, {pMax.x - c, pMax.y}, {pMax.x, pMax.y - c}, {pMax.x, pMax.y - c - ly}};
+
+    dl->AddPolyline(tl, 4, col, 0, 1.8f);
+    dl->AddPolyline(tr, 4, col, 0, 1.8f);
+    dl->AddPolyline(bl, 4, col, 0, 1.8f);
+    dl->AddPolyline(br, 4, col, 0, 1.8f);
+}
+
+void drawFiligreeRule(ImDrawList* dl, float cx, float y, float halfW, ImU32 col = kGoldAntique, float alpha = 1.0f) {
+    if (halfW < 10.0f) return;
+    const ImU32 cMain = withAlpha(col, alpha);
+    const ImU32 cGem  = withAlpha(kGoldBright, alpha);
+    dl->AddTriangleFilled({cx - halfW, y}, {cx - 6.0f, y - 1.4f}, {cx - 6.0f, y + 1.4f}, cMain);
+    dl->AddTriangleFilled({cx + halfW, y}, {cx + 6.0f, y + 1.4f}, {cx + 6.0f, y - 1.4f}, cMain);
+    drawDiamond(dl, {cx, y}, 4.5f, 3.2f, cGem);
+}
+
+// ============================================================================
+// Faceted Ruby Heart Vector Sprite (strictly convex polygons + gold bezel)
+// ============================================================================
+void drawRubyHeart(ImDrawList* dl, ImVec2 center, float baseR, float scale = 1.0f, float alpha = 1.0f, bool emptySocket = false) {
+    const float r = baseR * scale;
+    auto P = [center, r](float dx, float dy) -> ImVec2 {
+        return {center.x + dx * r, center.y + dy * r};
+    };
+
+    const ImVec2 C  = P( 0.00f, -0.34f);
+    const ImVec2 LT = P(-0.48f, -0.84f);
+    const ImVec2 LO = P(-0.98f, -0.32f);
+    const ImVec2 LB = P(-0.62f,  0.30f);
+    const ImVec2 RT = P( 0.48f, -0.84f);
+    const ImVec2 RO = P( 0.98f, -0.32f);
+    const ImVec2 RB = P( 0.62f,  0.30f);
+    const ImVec2 B  = P( 0.00f,  0.96f);
+    const ImVec2 M  = P( 0.00f, -0.02f);
+
+    if (emptySocket) {
+        ImVec2 leftHalf[5]  = {C, LT, LO, LB, B};
+        ImVec2 rightHalf[5] = {C, RT, RO, RB, B};
+        dl->AddConvexPolyFilled(leftHalf, 5, withAlpha(IM_COL32(28, 12, 20, 232), alpha));
+        dl->AddConvexPolyFilled(rightHalf, 5, withAlpha(IM_COL32(24, 10, 18, 232), alpha));
+        ImVec2 rim[8] = {LT, LO, LB, B, RB, RO, RT, C};
+        dl->AddPolyline(rim, 8, withAlpha(kGoldMuted, alpha), ImDrawFlags_Closed, 1.25f);
+        return;
+    }
+
+    // 1. Soft crimson ambient aura
+    dl->AddCircleFilled(center, r * 1.32f, withAlpha(IM_COL32(242, 36, 92, 42), alpha), 16);
+
+    // 2. Dark ink silhouette contour (two scaled convex halves)
+    auto Po = [center, r](float dx, float dy) -> ImVec2 {
+        return {center.x + dx * r * 1.16f, center.y + dy * r * 1.16f};
+    };
+    ImVec2 outL[5] = {Po(0.00f, -0.34f), Po(-0.48f, -0.84f), Po(-0.98f, -0.32f), Po(-0.62f, 0.30f), Po(0.00f, 0.96f)};
+    ImVec2 outR[5] = {Po(0.00f, -0.34f), Po( 0.48f, -0.84f), Po( 0.98f, -0.32f), Po( 0.62f, 0.30f), Po(0.00f, 0.96f)};
+    dl->AddConvexPolyFilled(outL, 5, withAlpha(IM_COL32(10, 5, 14, 240), alpha));
+    dl->AddConvexPolyFilled(outR, 5, withAlpha(IM_COL32(10, 5, 14, 240), alpha));
+
+    // 3..6. Four ruby facets (lit upper-left -> mid upper-right -> bevel lower-left -> shadow lower-right)
+    ImVec2 f1[4] = {C, LT, LO, M};
+    ImVec2 f2[4] = {C, M, RO, RT};
+    ImVec2 f3[4] = {M, LO, LB, B};
+    ImVec2 f4[4] = {M, B, RB, RO};
+    dl->AddConvexPolyFilled(f1, 4, withAlpha(kRubyBright, alpha));
+    dl->AddConvexPolyFilled(f2, 4, withAlpha(IM_COL32(232, 26, 82, 255), alpha));
+    dl->AddConvexPolyFilled(f3, 4, withAlpha(IM_COL32(182, 16, 62, 255), alpha));
+    dl->AddConvexPolyFilled(f4, 4, withAlpha(kRubyDeep, alpha));
+
+    // 7. Central luminous ruby table
+    drawDiamond(dl, P(0.0f, 0.02f), r * 0.40f, r * 0.36f, withAlpha(kRubyCore, alpha));
+
+    // 8. Crisp specular glint diamond + pinprick highlight
+    drawDiamond(dl, P(-0.44f, -0.48f), r * 0.18f, r * 0.15f, withAlpha(kRubySpec, alpha));
+    dl->AddCircleFilled(P(-0.22f, -0.56f), std::max(0.8f, r * 0.07f), withAlpha(kRubySpec, alpha), 8);
+
+    // 9. Burnished gold bezel rim & top jewel clasp
+    ImVec2 rim[8] = {LT, LO, LB, B, RB, RO, RT, C};
+    dl->AddPolyline(rim, 8, withAlpha(IM_COL32(232, 194, 88, 215), alpha), ImDrawFlags_Closed, 1.3f);
+    dl->AddCircleFilled(C, std::max(1.2f, r * 0.13f), withAlpha(kGoldBright, alpha), 8);
+}
+
 void drawFireballIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     const float r = size * 0.24f;
-    const float a = ready ? 1.0f : 0.45f;
+    const float a = ready ? 1.0f : 0.42f;
     const ImU32 outerCol = ImGui::GetColorU32(ImVec4(0.95f, 0.30f, 0.04f, a));
     const ImU32 midCol   = ImGui::GetColorU32(ImVec4(1.00f, 0.62f, 0.10f, a));
     const ImU32 coreCol  = ImGui::GetColorU32(ImVec4(1.00f, 0.96f, 0.72f, a));
@@ -63,11 +279,10 @@ void drawFireballIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
 }
 
 void drawArcaneShiftIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
-    const float a = ready ? 1.0f : 0.45f;
-    const ImU32 auraCol = ImGui::GetColorU32(ImVec4(0.18f, 0.72f, 0.98f, a));
-    const ImU32 coreCol = ImGui::GetColorU32(ImVec4(0.76f, 0.96f, 1.00f, a));
+    const float a = ready ? 1.0f : 0.42f;
+    const ImU32 auraCol = ImGui::GetColorU32(ImVec4(0.18f, 0.78f, 0.96f, a));
+    const ImU32 coreCol = ImGui::GetColorU32(ImVec4(0.76f, 0.97f, 1.00f, a));
 
-    // Ghost trail circle + crisp forward arcane blink chevron
     dl->AddCircle({center.x - size * 0.22f, center.y}, size * 0.14f, auraCol, 18, 2.0f);
     dl->AddLine({center.x - size * 0.18f, center.y}, {center.x + size * 0.18f, center.y}, auraCol, 4.0f);
     dl->AddLine({center.x - size * 0.08f, center.y}, {center.x + size * 0.20f, center.y}, coreCol, 2.0f);
@@ -81,15 +296,14 @@ void drawArcaneShiftIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) 
 }
 
 void drawLolFlashIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
-    const float a = ready ? 1.0f : 0.45f;
+    const float a = ready ? 1.0f : 0.42f;
     const ImU32 goldCol = ImGui::GetColorU32(ImVec4(0.98f, 0.86f, 0.14f, a));
     const ImU32 hotCol  = ImGui::GetColorU32(ImVec4(1.00f, 0.99f, 0.82f, a));
 
-    // Iconic LoL-style radiant 4-point golden diamond starburst + secondary diagonal rays
     for (int k = 0; k < 2; ++k) {
         const float rot = (k == 0) ? 0.0f : 0.785398f;
-        const float rLong = size * (k == 0 ? 0.40f : 0.25f);
-        const float rMid  = size * (k == 0 ? 0.11f : 0.08f);
+        const float rLong = size * (k == 0 ? 0.39f : 0.24f);
+        const float rMid  = size * (k == 0 ? 0.10f : 0.075f);
         ImVec2 pts[8];
         for (int i = 0; i < 8; ++i) {
             const float ang = rot + static_cast<float>(i) * (3.14159265f * 0.25f);
@@ -100,25 +314,57 @@ void drawLolFlashIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
             dl->AddTriangleFilled(center, pts[i], pts[(i + 1) % 8], (k == 0) ? goldCol : hotCol);
         }
     }
-    dl->AddCircleFilled(center, size * 0.12f, hotCol);
+    dl->AddCircleFilled(center, size * 0.11f, hotCol);
 }
 
 void drawChaosIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
-    const float a = ready ? 1.0f : 0.42f;
+    const float a = ready ? 1.0f : 0.40f;
     const ImU32 ringCol  = ImGui::GetColorU32(ImVec4(0.98f, 0.18f, 0.12f, a));
     const ImU32 flameCol = ImGui::GetColorU32(ImVec4(1.00f, 0.56f, 0.10f, a));
     const ImU32 coreCol  = ImGui::GetColorU32(ImVec4(1.00f, 0.95f, 0.68f, a));
 
-    dl->AddCircle(center, size * 0.34f, ringCol, 24, 2.6f);
+    dl->AddCircle(center, size * 0.33f, ringCol, 24, 2.5f);
     for (int i = 0; i < 8; ++i) {
         const float ang = static_cast<float>(i) * (3.14159265f * 0.25f) + 0.2f;
         const ImVec2 p0{center.x + std::cos(ang) * size * 0.10f, center.y + std::sin(ang) * size * 0.10f};
-        const ImVec2 p1{center.x + std::cos(ang) * size * 0.39f, center.y + std::sin(ang) * size * 0.39f};
-        dl->AddLine(p0, p1, flameCol, 3.0f);
+        const ImVec2 p1{center.x + std::cos(ang) * size * 0.38f, center.y + std::sin(ang) * size * 0.38f};
+        dl->AddLine(p0, p1, flameCol, 2.8f);
     }
-    dl->AddCircleFilled(center, size * 0.20f, ringCol);
-    dl->AddCircleFilled(center, size * 0.13f, flameCol);
-    dl->AddCircleFilled(center, size * 0.07f, coreCol);
+    dl->AddCircleFilled(center, size * 0.19f, ringCol);
+    dl->AddCircleFilled(center, size * 0.12f, flameCol);
+    dl->AddCircleFilled(center, size * 0.065f, coreCol);
+}
+
+// Mathematically smooth GPU-interpolated radial dark feather (zero banding, zero box, melts into terrain!)
+void drawSoftBackdrop(ImDrawList* dl, ImVec2 center, float rx, float ry, float maxAlpha = 0.42f) {
+    constexpr int kSegs = 28;
+    const ImU32 cCenter = IM_COL32(4, 9, 15, static_cast<int>(std::clamp(maxAlpha * 255.0f, 0.0f, 255.0f)));
+    const ImU32 cEdge   = IM_COL32(4, 9, 15, 0);
+    const ImVec2 uv     = ImGui::GetFontTexUvWhitePixel();
+
+    dl->PrimReserve(kSegs * 3, kSegs + 1);
+    const ImDrawIdx baseIdx = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx);
+    dl->PrimWriteVtx(center, uv, cCenter);
+    for (int i = 0; i < kSegs; ++i) {
+        const float ang = static_cast<float>(i) * (6.2831853f / static_cast<float>(kSegs));
+        dl->PrimWriteVtx({center.x + std::cos(ang) * rx, center.y + std::sin(ang) * ry}, uv, cEdge);
+    }
+    for (int i = 0; i < kSegs; ++i) {
+        const ImDrawIdx next = static_cast<ImDrawIdx>((i + 1) % kSegs);
+        dl->PrimWriteIdx(baseIdx);
+        dl->PrimWriteIdx(static_cast<ImDrawIdx>(baseIdx + 1 + i));
+        dl->PrimWriteIdx(static_cast<ImDrawIdx>(baseIdx + 1 + next));
+    }
+}
+
+// High-contrast crisp game text with soft dark halo + drop shadow (readable over grass, stone, water, or fire!)
+void drawOutlinedText(ImDrawList* dl, ImFont* font, float px, ImVec2 pos, ImU32 col, const char* text, float alpha = 1.0f) {
+    const ImU32 shHard = withAlpha(IM_COL32(4, 8, 14, 225), alpha);
+    const ImU32 shSoft = withAlpha(IM_COL32(4, 8, 14, 145), alpha);
+    dl->AddText(font, px, {pos.x - 1.0f, pos.y + 1.0f}, shSoft, text);
+    dl->AddText(font, px, {pos.x + 1.0f, pos.y - 1.0f}, shSoft, text);
+    dl->AddText(font, px, {pos.x + 1.5f, pos.y + 2.0f}, shHard, text);
+    dl->AddText(font, px, pos, withAlpha(col, alpha), text);
 }
 
 void drawSkillSlot(
@@ -128,49 +374,118 @@ void drawSkillSlot(
     const std::string& keyLabel,
     float cooldownLeft,
     float cooldownMax,
-    int iconKind
+    int iconKind,
+    float readyFlash
 ) {
     const ImVec2 botRight{topLeft.x + boxSize, topLeft.y + boxSize};
     const ImVec2 center{topLeft.x + boxSize * 0.5f, topLeft.y + boxSize * 0.5f};
     const bool ready = cooldownLeft <= 0.001f;
+    const float rad = boxSize * 0.50f;
 
-    dl->AddRectFilled({topLeft.x + 2, topLeft.y + 3}, {botRight.x + 2, botRight.y + 3},
-                      IM_COL32(0, 0, 0, 160), 4.0f);
-    const ImU32 bgCol = (iconKind == 3) ? IM_COL32(42, 14, 18, 242) : IM_COL32(12, 28, 48, 240);
-    dl->AddRectFilled(topLeft, botRight, bgCol, 4.0f);
+    // Soft floating ground shadow (zero outer container frame!)
+    dl->AddCircleFilled({center.x + 1.5f, center.y + 3.0f}, rad + 2.5f, IM_COL32(2, 6, 11, 130), 28);
 
-    if (iconKind == 0) drawFireballIcon(dl, center, boxSize, ready);
-    else if (iconKind == 1) drawArcaneShiftIcon(dl, center, boxSize, ready);
-    else if (iconKind == 2) drawLolFlashIcon(dl, center, boxSize, ready);
-    else drawChaosIcon(dl, center, boxSize, ready);
+    // Translucent dark-glass medallion that lets the glade terrain peek softly beneath
+    const ImU32 bgCol = (iconKind == 3)
+        ? IM_COL32(34, 10, 16, ready ? 175 : 150)
+        : IM_COL32(8, 18, 30, ready ? 168 : 145);
+    dl->AddCircleFilled(center, rad, bgCol, 28);
+
+    // Subtle thin glowing ring when ready (no chunky square border!)
+    ImU32 ringCol = ready ? withAlpha(kGoldAntique, 0.72f) : IM_COL32(110, 128, 148, 95);
+    if (iconKind == 3 && ready) ringCol = withAlpha(kAmberFire, 0.85f);
+    if (iconKind == 2 && ready) ringCol = withAlpha(kSolarGold, 0.85f);
+    if (iconKind == 1 && ready) ringCol = withAlpha(kTealArcane, 0.80f);
+    dl->AddCircle(center, rad, ringCol, 28, ready ? 1.8f : 1.1f);
+
+    if (iconKind == 0) drawFireballIcon(dl, center, boxSize * 0.90f, ready);
+    else if (iconKind == 1) drawArcaneShiftIcon(dl, center, boxSize * 0.90f, ready);
+    else if (iconKind == 2) drawLolFlashIcon(dl, center, boxSize * 0.90f, ready);
+    else drawChaosIcon(dl, center, boxSize * 0.90f, ready);
 
     if (!ready && cooldownMax > 0.001f) {
         const float frac = std::clamp(cooldownLeft / cooldownMax, 0.0f, 1.0f);
-        const float sweepH = boxSize * frac;
-        dl->AddRectFilled(topLeft, {botRight.x, topLeft.y + sweepH}, IM_COL32(6, 10, 18, 190), 4.0f);
+        // Translucent dark pie/sweep veil clipped inside circle + crisp arc progress ring
+        dl->AddCircleFilled(center, rad - 1.0f, IM_COL32(4, 9, 16, 155), 28);
+        const float startA = -1.5707963f;
+        const float endA = startA + (1.0f - frac) * 6.2831853f;
+        dl->PathClear();
+        dl->PathArcTo(center, rad, startA, endA, 24);
+        dl->PathStroke(iconKind == 1 ? kTealBright : kGoldBright, 0, 2.2f);
 
         char cdBuf[16];
         if (cooldownLeft >= 9.95f) std::snprintf(cdBuf, sizeof(cdBuf), "%.0f", std::ceil(cooldownLeft));
         else std::snprintf(cdBuf, sizeof(cdBuf), "%.1f", cooldownLeft);
-        const ImVec2 txtSz = ImGui::CalcTextSize(cdBuf);
-        const ImVec2 txtPos{center.x - txtSz.x * 0.5f, center.y - txtSz.y * 0.5f};
-        dl->AddText({txtPos.x + 1, txtPos.y + 1}, IM_COL32(0, 0, 0, 235), cdBuf);
-        dl->AddText(txtPos, IM_COL32(255, 244, 200, 255), cdBuf);
+        ImFont* font = ImGui::GetFont();
+        const float cdPx = 18.0f;
+        const ImVec2 txtSz = font->CalcTextSizeA(cdPx, FLT_MAX, 0.0f, cdBuf);
+        drawOutlinedText(dl, font, cdPx, {center.x - txtSz.x * 0.5f, center.y - txtSz.y * 0.5f}, kTextIvory, cdBuf);
     }
 
-    ImU32 borderCol = ready ? IM_COL32(242, 214, 82, 255) : IM_COL32(105, 118, 138, 220);
-    if (iconKind == 3 && ready) borderCol = IM_COL32(255, 128, 66, 255);
-    dl->AddRect(topLeft, botRight, borderCol, 4.0f, 0, ready ? 2.4f : 1.5f);
+    // Expanding ready pop ring
+    if (readyFlash > 0.01f) {
+        const float p = 1.0f - std::clamp(readyFlash / 0.35f, 0.0f, 1.0f);
+        const ImU32 flashCol = (iconKind == 3) ? kAmberFire : kGoldBright;
+        dl->AddCircle(center, rad + p * 8.0f, withAlpha(flashCol, 1.0f - p), 28, 2.2f * (1.0f - p) + 0.5f);
+    }
 
+    // Minimalist key label tucked cleanly at bottom of medallion (no boxy badge!)
     const std::string shortKey = (keyLabel.size() > 4) ? keyLabel.substr(0, 4) : keyLabel;
     ImFont* font = ImGui::GetFont();
     const float kSize = 13.0f;
     const ImVec2 ksz = font->CalcTextSizeA(kSize, FLT_MAX, 0.0f, shortKey.c_str());
-    const float pillW = std::max(20.0f, ksz.x + 8.0f);
-    const ImVec2 kbMin{botRight.x - pillW - 2.0f, botRight.y - 19.0f};
-    dl->AddRectFilled(kbMin, {botRight.x - 2.0f, botRight.y - 2.0f}, IM_COL32(8, 13, 20, 235), 3.0f);
-    dl->AddText(font, kSize, {kbMin.x + (pillW - ksz.x) * 0.5f, kbMin.y + 2.0f},
-                ready ? IM_COL32(255, 232, 120, 255) : IM_COL32(150, 160, 175, 220), shortKey.c_str());
+    const ImVec2 kPos{center.x - ksz.x * 0.5f, botRight.y - 7.0f};
+    dl->AddCircleFilled({center.x, botRight.y - 1.0f}, std::max(10.5f, ksz.x * 0.5f + 5.0f), IM_COL32(6, 12, 20, 210), 16);
+    dl->AddCircle({center.x, botRight.y - 1.0f}, std::max(10.5f, ksz.x * 0.5f + 5.0f),
+                  ready ? withAlpha(kGoldAntique, 0.78f) : IM_COL32(90, 106, 122, 130), 16, 1.0f);
+    drawOutlinedText(dl, font, kSize, {kPos.x, kPos.y - 1.0f}, ready ? kGoldBright : IM_COL32(150, 164, 180, 220), shortKey.c_str());
+}
+
+void drawTargetIcon(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
+    drawDiamond(dl, c, r * 0.72f, r * 0.72f, col);
+    drawDiamond(dl, c, r * 0.34f, r * 0.34f, kObsidianDeep);
+    dl->AddLine({c.x - r * 1.15f, c.y}, {c.x - r * 0.55f, c.y}, col, 1.5f);
+    dl->AddLine({c.x + r * 0.55f, c.y}, {c.x + r * 1.15f, c.y}, col, 1.5f);
+    dl->AddLine({c.x, c.y - r * 1.15f}, {c.x, c.y - r * 0.55f}, col, 1.5f);
+    dl->AddLine({c.x, c.y + r * 0.55f}, {c.x, c.y + r * 1.15f}, col, 1.5f);
+}
+
+void drawStrideChevrons(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
+    for (int i = 0; i < 2; ++i) {
+        const float ox = (i == 0 ? -s * 0.45f : s * 0.30f);
+        ImVec2 pts[3] = {
+            {c.x + ox - s * 0.40f, c.y - s * 0.65f},
+            {c.x + ox + s * 0.30f, c.y},
+            {c.x + ox - s * 0.40f, c.y + s * 0.65f},
+        };
+        dl->AddPolyline(pts, 3, col, 0, 1.9f);
+    }
+}
+
+void drawModalSanctuaryChrome() {
+    ImDrawList* wdl = ImGui::GetWindowDrawList();
+    const ImVec2 wMin = ImGui::GetWindowPos();
+    const ImVec2 wSz  = ImGui::GetWindowSize();
+    const ImVec2 wMax{wMin.x + wSz.x, wMin.y + wSz.y};
+
+    // Soft golden top bar glow + double chamfer frame + corner clasps
+    wdl->AddRectFilledMultiColor(
+        {wMin.x + 16.0f, wMin.y + 3.0f},
+        {wMax.x - 16.0f, wMin.y + 6.0f},
+        IM_COL32(235, 130, 35, 0),
+        IM_COL32(255, 224, 120, 255),
+        IM_COL32(255, 224, 120, 255),
+        IM_COL32(235, 130, 35, 0)
+    );
+    ImVec2 outerPts[8];
+    buildChamferPts({wMin.x + 1.0f, wMin.y + 1.0f}, {wMax.x - 1.0f, wMax.y - 1.0f}, 11.0f, outerPts);
+    wdl->AddPolyline(outerPts, 8, kGoldAntique, ImDrawFlags_Closed, 1.5f);
+
+    ImVec2 innerPts[8];
+    buildChamferPts({wMin.x + 5.0f, wMin.y + 5.0f}, {wMax.x - 5.0f, wMax.y - 5.0f}, 8.5f, innerPts);
+    wdl->AddPolyline(innerPts, 8, IM_COL32(232, 194, 88, 65), ImDrawFlags_Closed, 1.0f);
+
+    drawCornerClasps(wdl, {wMin.x + 1.0f, wMin.y + 1.0f}, {wMax.x - 1.0f, wMax.y - 1.0f}, 11.0f, 16.0f, kGoldBright);
 }
 
 void drawRebindRow(const char* label, SDL_Scancode sc, RebindAction action, HudState& state) {
@@ -205,18 +520,24 @@ void drawCenteredText(ImFont* font, float size, const char* text, ImVec4 col) {
     ImGui::PopFont();
 }
 
-void drawGoldTopAccent() {
-    ImDrawList* wdl = ImGui::GetWindowDrawList();
-    const ImVec2 wMin = ImGui::GetWindowPos();
-    const ImVec2 wSz  = ImGui::GetWindowSize();
-    wdl->AddRectFilledMultiColor(
-        {wMin.x + 12.0f, wMin.y + 3.0f},
-        {wMin.x + wSz.x - 12.0f, wMin.y + 6.0f},
-        IM_COL32(235, 130, 35, 0),
-        IM_COL32(255, 215, 85, 255),
-        IM_COL32(255, 215, 85, 255),
-        IM_COL32(235, 130, 35, 0)
-    );
+void queueCallout(HudState& state, CalloutKind kind, std::string title, std::string sub, float duration) {
+    HudCallout next{kind, std::move(title), std::move(sub), 0.0f, duration};
+    if (state.activeCallout.kind == CalloutKind::None) {
+        state.activeCallout = std::move(next);
+        return;
+    }
+    // Priority: HeartRevive > Overdrive25 > HeartSpawned > HeartCollected > StreakBroken
+    if (static_cast<int>(kind) >= static_cast<int>(state.activeCallout.kind)) {
+        // Fast-fade current callout and queue the higher-priority one immediately
+        const float remaining = state.activeCallout.duration - state.activeCallout.age;
+        if (remaining > 0.16f) {
+            state.activeCallout.duration = state.activeCallout.age + 0.16f;
+        }
+        state.pendingCallout = std::move(next);
+    } else if (state.pendingCallout.kind == CalloutKind::None ||
+               static_cast<int>(kind) >= static_cast<int>(state.pendingCallout.kind)) {
+        state.pendingCallout = std::move(next);
+    }
 }
 
 void drawRecentAliasChips(HudState& state, HudActions& actions, const char* idPrefix, bool excludeActive) {
@@ -265,21 +586,21 @@ void drawInlineAliasSection(HudState& state, HudActions& actions, const char* id
         std::string tblId = std::string("##AliasRow_") + idTag;
         if (ImGui::BeginTable(tblId.c_str(), 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Player", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 118.0f);
+            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 122.0f);
             ImGui::TableNextRow();
 
             ImGui::TableSetColumnIndex(0);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(ImVec4(0.70f, 0.78f, 0.86f, 0.92f), "Jugador:");
+            ImGui::TextColored(ImVec4(0.66f, 0.75f, 0.84f, 0.92f), "Jugador:");
             ImGui::SameLine(0.0f, 6.0f);
-            ImGui::TextColored(ImVec4(1.00f, 0.88f, 0.42f, 1.0f), "%s",
+            ImGui::TextColored(ImVec4(1.00f, 0.88f, 0.44f, 1.0f), "%s",
                                state.activeAlias.empty() ? "Jugador" : state.activeAlias.c_str());
 
             ImGui::TableSetColumnIndex(1);
             std::string changeLabel = std::string("Cambiar alias##") + idTag;
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.24f, 0.36f, 0.95f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.23f, 0.36f, 0.54f, 1.0f));
-            if (ImGui::Button(changeLabel.c_str(), ImVec2(-1.0f, 28.0f))) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.22f, 0.33f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.34f, 0.50f, 1.0f));
+            if (ImGui::Button(changeLabel.c_str(), ImVec2(-1.0f, 26.0f))) {
                 beginAliasEdit(state);
             }
             ImGui::PopStyleColor(2);
@@ -295,7 +616,7 @@ void drawInlineAliasSection(HudState& state, HudActions& actions, const char* id
             std::string reassignLabel = "Reasignar esta partida a " + state.activeAlias + "##reassign_" + idTag;
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.42f, 0.30f, 0.95f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.54f, 0.38f, 1.0f));
-            if (ImGui::Button(reassignLabel.c_str(), ImVec2(-1.0f, 28.0f))) {
+            if (ImGui::Button(reassignLabel.c_str(), ImVec2(-1.0f, 26.0f))) {
                 actions.reassignLastRunAlias = true;
             }
             ImGui::PopStyleColor(2);
@@ -321,11 +642,11 @@ void drawInlineAliasSection(HudState& state, HudActions& actions, const char* id
     const float halfW = (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f;
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.34f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.68f, 0.42f, 1.0f));
-    const bool saveClicked = ImGui::Button((std::string("Guardar##save_") + idTag).c_str(), ImVec2(halfW, 30.0f));
+    const bool saveClicked = ImGui::Button((std::string("Guardar##save_") + idTag).c_str(), ImVec2(halfW, 28.0f));
     ImGui::PopStyleColor(2);
 
     ImGui::SameLine(0.0f, 8.0f);
-    if (ImGui::Button((std::string("Cancelar##cancel_") + idTag).c_str(), ImVec2(halfW, 30.0f))) {
+    if (ImGui::Button((std::string("Cancelar##cancel_") + idTag).c_str(), ImVec2(halfW, 28.0f))) {
         state.editingAlias = false;
         state.aliasError.clear();
     }
@@ -333,7 +654,7 @@ void drawInlineAliasSection(HudState& state, HudActions& actions, const char* id
     if (enterPressed || saveClicked) {
         const std::string clean = core::ScoreDb::sanitizeAlias(state.aliasDraft);
         if (clean.empty()) {
-            state.aliasError = "Ingresa un alias valido (al menos 1 caracter).";
+            state.aliasError = "Ingresa un alias válido (al menos 1 carácter).";
             state.focusAliasInput = true;
         } else {
             actions.aliasChanged = true;
@@ -379,11 +700,11 @@ bool drawLeaderboardContent(HudState& state, HudActions& actions, ImFont* titleF
 
     filterBtn("TODAS##lf_all",   -1, ImVec4(0.18f, 0.50f, 0.78f, 1.0f));
     ImGui::SameLine(0.0f, 6.0f);
-    filterBtn("FACIL##lf_0",      0, ImVec4(0.16f, 0.58f, 0.32f, 1.0f));
+    filterBtn("FÁCIL##lf_0",      0, ImVec4(0.16f, 0.58f, 0.32f, 1.0f));
     ImGui::SameLine(0.0f, 6.0f);
     filterBtn("MEDIO##lf_1",      1, ImVec4(0.84f, 0.54f, 0.10f, 1.0f));
     ImGui::SameLine(0.0f, 6.0f);
-    filterBtn("DIFICIL##lf_2",    2, ImVec4(0.78f, 0.18f, 0.18f, 1.0f));
+    filterBtn("DIFÍCIL##lf_2",    2, ImVec4(0.78f, 0.18f, 0.18f, 1.0f));
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -391,8 +712,8 @@ bool drawLeaderboardContent(HudState& state, HudActions& actions, ImFont* titleF
 
     if (state.topScores.empty()) {
         ImGui::Spacing();
-        drawCenteredText(ImGui::GetFont(), 16.0f, "Aun no hay puntajes registrados.", ImVec4(0.72f, 0.78f, 0.85f, 0.90f));
-        drawCenteredText(ImGui::GetFont(), 14.0f, "Termina una partida para entrar al Top 10!", ImVec4(0.56f, 0.72f, 0.86f, 0.85f));
+        drawCenteredText(ImGui::GetFont(), 16.0f, "Aún no hay puntajes registrados.", ImVec4(0.72f, 0.78f, 0.85f, 0.90f));
+        drawCenteredText(ImGui::GetFont(), 14.0f, "¡Termina una partida para entrar al Top 10!", ImVec4(0.56f, 0.72f, 0.86f, 0.85f));
         ImGui::Spacing();
     } else {
         const ImGuiTableFlags tableFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
@@ -464,7 +785,146 @@ bool drawLeaderboardContent(HudState& state, HudActions& actions, ImFont* titleF
     return backClicked;
 }
 
+// ============================================================================
+// Game Over 2x2 Stat Card Helper (drawn directly onto modal's WindowDrawList)
+// ============================================================================
+void drawStatCard(
+    ImDrawList* wdl,
+    ImFont* uiFont,
+    ImFont* titleFont,
+    ImVec2 pMin,
+    ImVec2 pMax,
+    ImU32 accentCol,
+    const char* label,
+    const char* valueText,
+    ImU32 valueCol,
+    const char* subText,
+    ImU32 subCol,
+    bool showX2Badge = false
+) {
+    drawChamferPanel(wdl, pMin, pMax, 6.0f, IM_COL32(15, 26, 40, 238), kObsidianDeep, withAlpha(accentCol, 0.55f), 1.2f, false);
+
+    // Left 3px colored accent bar
+    wdl->AddRectFilled({pMin.x + 2.0f, pMin.y + 8.0f}, {pMin.x + 5.0f, pMax.y - 8.0f}, accentCol, 1.5f);
+
+    const float tx = pMin.x + 13.0f;
+    wdl->AddText(uiFont, 11.0f, {tx, pMin.y + 7.0f}, kTextSlate, label);
+
+    const float valPx = 23.0f;
+    const ImVec2 valSz = titleFont->CalcTextSizeA(valPx, FLT_MAX, 0.0f, valueText);
+    wdl->AddText(titleFont, valPx, {tx + 1.0f, pMin.y + 21.0f}, IM_COL32(0, 0, 0, 210), valueText);
+    wdl->AddText(titleFont, valPx, {tx, pMin.y + 20.0f}, valueCol, valueText);
+
+    if (showX2Badge) {
+        const ImVec2 bMin{tx + valSz.x + 8.0f, pMin.y + 23.0f};
+        const ImVec2 bMax{bMin.x + 30.0f, bMin.y + 18.0f};
+        drawChamferPanel(wdl, bMin, bMax, 4.0f, kSolarGold, kAmberFire, kGoldBright, 1.2f, false);
+        const ImVec2 bSz = titleFont->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, "x2");
+        wdl->AddText(titleFont, 12.5f,
+                     {bMin.x + (30.0f - bSz.x) * 0.5f, bMin.y + (18.0f - bSz.y) * 0.5f},
+                     IM_COL32(16, 10, 4, 255), "x2");
+    }
+
+    wdl->AddText(uiFont, 12.0f, {tx, pMax.y - 19.0f}, subCol, subText);
+}
+
 } // namespace
+
+void resetHudRunAnimations(HudState& state) {
+    state.prevScore = 0;
+    state.scorePopTimer = 0.0f;
+    for (auto& pip : state.scorePips) pip = ScorePip{};
+    state.nextScorePip = 0;
+
+    state.prevTotalHearts = 1;
+    state.brokenHeartSlot = 0;
+    state.heartGainTimer = 0.0f;
+    state.heartBreakTimer = 0.0f;
+
+    state.prevStreak = 0;
+    state.brokenStreakCount = 0;
+    state.streakHitTimer = 0.0f;
+    state.streakBreakTimer = 0.0f;
+    state.overdriveBlend = 0.0f;
+
+    state.activeCallout = HudCallout{};
+    state.pendingCallout = HudCallout{};
+
+    for (int i = 0; i < 4; ++i) {
+        state.prevCooldowns[i] = 0.0f;
+        state.slotReadyFlash[i] = 0.0f;
+    }
+    state.prevDistanceKm = 0.0f;
+    state.moveActivitySmoothed = 0.0f;
+    state.gameOverRevealTimer = 0.0f;
+    state.wasAliveLastFrame = true;
+}
+
+void pushHudNotice(HudState& state, const game::HudNotice& notice) {
+    using game::HudNoticeKind;
+    char buf[96];
+    switch (notice.kind) {
+        case HudNoticeKind::KillScore: {
+            // Coalesce rapid same-frame multi-kills (e.g., R blast or Q splash) into one crisp "+16" pip!
+            bool merged = false;
+            for (auto& existing : state.scorePips) {
+                if (existing.active && existing.age < 0.09f) {
+                    existing.delta += static_cast<int>(notice.value);
+                    existing.age = 0.0f;
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) {
+                ScorePip& pip = state.scorePips[static_cast<std::size_t>(state.nextScorePip)];
+                state.nextScorePip = (state.nextScorePip + 1) % static_cast<int>(state.scorePips.size());
+                pip.delta = static_cast<int>(notice.value);
+                pip.age = 0.0f;
+                pip.jitterX = static_cast<float>((state.nextScorePip % 3) - 1) * 10.0f;
+                pip.active = true;
+            }
+            state.scorePopTimer = 0.24f;
+            break;
+        }
+        case HudNoticeKind::StreakX2Activated: {
+            queueCallout(state, CalloutKind::Overdrive25,
+                         "¡RACHA x25 - PUNTOS x2!",
+                         "CADA BAJA OTORGA DOBLE PUNTAJE", 2.35f);
+            break;
+        }
+        case HudNoticeKind::StreakBroken: {
+            state.brokenStreakCount = notice.value;
+            state.streakBreakTimer = 0.65f;
+            if (notice.value >= 10u) {
+                std::snprintf(buf, sizeof(buf), "RACHA DE %u TERMINADA", notice.value);
+                queueCallout(state, CalloutKind::StreakBroken,
+                             buf, "VUELVE A ENCADENAR Q PARA x2", 1.85f);
+            }
+            break;
+        }
+        case HudNoticeKind::HeartSpawned: {
+            queueCallout(state, CalloutKind::HeartSpawned,
+                         "¡CORAZÓN EN LA ARENA!",
+                         "RECÓGELO PARA GANAR +1 VIDA EXTRA", 2.25f);
+            break;
+        }
+        case HudNoticeKind::HeartCollected: {
+            state.heartGainTimer = 0.70f;
+            std::snprintf(buf, sizeof(buf), "VIDAS ACTIVAS: %u", notice.value);
+            queueCallout(state, CalloutKind::HeartCollected,
+                         "+1 CORAZÓN DE VIDA", buf, 1.95f);
+            break;
+        }
+        case HudNoticeKind::ReviveTriggered: {
+            state.brokenHeartSlot = std::clamp(static_cast<int>(notice.value), 0, 4);
+            state.heartBreakTimer = 0.65f;
+            queueCallout(state, CalloutKind::HeartRevive,
+                         "¡SEGUNDA OPORTUNIDAD!",
+                         "CORAZÓN CONSUMIDO · INVULNERABLE", 2.25f);
+            break;
+        }
+    }
+}
 
 HudActions drawGameHudAndProfiler(
     game::ArenaWorld& world,
@@ -476,104 +936,502 @@ HudActions drawGameHudAndProfiler(
     HudActions actions{};
     const ImGuiIO& io = ImGui::GetIO();
     const ImVec2 disp = io.DisplaySize;
-    // Draw gameplay HUD on BackgroundDrawList so menus/modals ALWAYS sit crisply ABOVE it with zero dimming!
+    const float uiDt = std::clamp(io.DeltaTime, 0.0005f, 0.05f);
+    const float tNow = static_cast<float>(ImGui::GetTime());
+
+    // Gameplay HUD draws on BackgroundDrawList so menus/modals ALWAYS sit crisply ABOVE it!
     ImDrawList* bgDl = ImGui::GetBackgroundDrawList();
     const auto& p = world.player();
     const auto& cfg = world.config();
+    ImFont* uiFont = ImGui::GetFont();
     ImFont* titleFont = getTitleFont();
 
-    // --- 1. Gameplay HUD (hidden behind clean title screen until first start, visible while playing) ---
-    if (!state.showMainMenu || state.hasStartedOnce) {
-        // Top-center Score Counter
-        char scoreBuf[32];
-        std::snprintf(scoreBuf, sizeof(scoreBuf), "%u", world.score());
-        const float scorePx = 46.0f;
-        const ImVec2 sz = titleFont->CalcTextSizeA(scorePx, FLT_MAX, 0.0f, scoreBuf);
-        const ImVec2 pos{disp.x * 0.5f - sz.x * 0.5f, 12.0f};
-        bgDl->AddText(titleFont, scorePx, {pos.x + 2.0f, pos.y + 3.0f}, IM_COL32(0, 0, 0, 220), scoreBuf);
-        bgDl->AddText(titleFont, scorePx, pos, IM_COL32(252, 250, 244, 255), scoreBuf);
-
-        char timeBuf[24];
-        formatDuration(world.survivalTime(), timeBuf, sizeof(timeBuf));
-
-        char subBuf[128];
-        const char* aliasShown = state.activeAlias.empty() ? "Jugador" : state.activeAlias.c_str();
-        if (world.bestScore() > 0) {
-            std::snprintf(subBuf, sizeof(subBuf), "%s   |   %s   |   %s   |   MEJOR %u",
-                          aliasShown, timeBuf, game::difficultyLabel(world.difficulty()), world.bestScore());
-        } else {
-            std::snprintf(subBuf, sizeof(subBuf), "%s   |   %s   |   %s",
-                          aliasShown, timeBuf, game::difficultyLabel(world.difficulty()));
+    // --- 0. Tick HUD micro-animation timers ---
+    {
+        if (world.survivalTime() < 0.04f && state.prevScore > 0u) {
+            resetHudRunAnimations(state);
         }
-        ImFont* uiFont = ImGui::GetFont();
-        const ImVec2 bsz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, subBuf);
-        const ImVec2 bpos{disp.x * 0.5f - bsz.x * 0.5f, pos.y + sz.y - 2.0f};
-        bgDl->AddText(uiFont, 14.0f, {bpos.x + 1, bpos.y + 1}, IM_COL32(0, 0, 0, 200), subBuf);
-        bgDl->AddText(uiFont, 14.0f, bpos, IM_COL32(244, 212, 108, 240), subBuf);
 
-        // Heart Milestone / Extra Lives Status Pill right under score!
-        {
-            char statusBuf[112];
-            ImU32 statusCol = IM_COL32(220, 225, 232, 220);
-            ImU32 pillBg    = IM_COL32(10, 16, 26, 175);
-            const std::uint32_t nextH = world.nextHeartScore();
-            if (world.heartPickup().active) {
-                if (world.extraLives() > 0) {
-                    std::snprintf(statusBuf, sizeof(statusBuf), "CORAZON EN LA ARENA!  |  Vidas extra: x%d", world.extraLives());
+        if (world.score() > state.prevScore) {
+            state.scorePopTimer = 0.24f;
+        }
+        state.prevScore = world.score();
+        state.scorePopTimer = std::max(0.0f, state.scorePopTimer - uiDt);
+
+        for (auto& pip : state.scorePips) {
+            if (!pip.active) continue;
+            pip.age += uiDt;
+            if (pip.age >= 0.65f) pip.active = false;
+        }
+
+        const int curHearts = world.totalHearts();
+        if (curHearts > state.prevTotalHearts && state.heartGainTimer <= 0.0f) {
+            state.heartGainTimer = 0.70f;
+        } else if (curHearts < state.prevTotalHearts && world.isAlive() && state.heartBreakTimer <= 0.0f) {
+            state.brokenHeartSlot = std::clamp(curHearts, 0, 4);
+            state.heartBreakTimer = 0.65f;
+        }
+        state.prevTotalHearts = curHearts;
+        state.heartGainTimer = std::max(0.0f, state.heartGainTimer - uiDt);
+        state.heartBreakTimer = std::max(0.0f, state.heartBreakTimer - uiDt);
+
+        const std::uint32_t curStreak = world.skillshotStreak();
+        if (curStreak > state.prevStreak) {
+            state.streakHitTimer = 0.22f;
+        }
+        state.prevStreak = curStreak;
+        state.streakHitTimer = std::max(0.0f, state.streakHitTimer - uiDt);
+        state.streakBreakTimer = std::max(0.0f, state.streakBreakTimer - uiDt);
+
+        const float targetOv = world.isDoubleScoreActive() ? 1.0f : 0.0f;
+        state.overdriveBlend += (targetOv - state.overdriveBlend) * std::min(1.0f, uiDt * 8.5f);
+
+        // Callout queue tick
+        if (state.activeCallout.kind != CalloutKind::None) {
+            state.activeCallout.age += uiDt;
+            if (state.activeCallout.age >= state.activeCallout.duration) {
+                if (state.pendingCallout.kind != CalloutKind::None) {
+                    state.activeCallout = std::move(state.pendingCallout);
+                    state.pendingCallout = HudCallout{};
                 } else {
-                    std::snprintf(statusBuf, sizeof(statusBuf), "CORAZON EN LA ARENA! Recogelo para ganar 1 vida");
+                    state.activeCallout = HudCallout{};
                 }
-                statusCol = IM_COL32(255, 115, 140, 255);
-                pillBg    = IM_COL32(52, 12, 22, 215);
-            } else if (world.extraLives() > 0) {
-                std::snprintf(statusBuf, sizeof(statusBuf), "VIDAS EXTRA: x%d  |  Proximo Corazon: %u / %u",
-                              world.extraLives(), world.score(), nextH);
-                statusCol = IM_COL32(255, 92, 128, 255);
-                pillBg    = IM_COL32(42, 10, 20, 205);
-            } else {
-                std::snprintf(statusBuf, sizeof(statusBuf), "Proximo Corazon a los %u pts  (%u / %u)",
-                              nextH, std::min(world.score(), nextH), nextH);
-                statusCol = IM_COL32(225, 180, 188, 215);
             }
-            const ImVec2 stSz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, statusBuf);
-            const ImVec2 stPos{disp.x * 0.5f - stSz.x * 0.5f, bpos.y + 20.0f};
-            bgDl->AddRectFilled({stPos.x - 10, stPos.y - 3}, {stPos.x + stSz.x + 10, stPos.y + stSz.y + 3}, pillBg, 6.0f);
-            bgDl->AddText(uiFont, 14.0f, stPos, statusCol, statusBuf);
         }
 
-        // High-Contrast Screen-Space Heart Locator (immune to bright terrain / bloom!)
+        // Skill ready flash triggers
+        const float curCds[4] = {p.qCooldownLeft, p.eCooldownLeft, p.fCooldownLeft, p.rCooldownLeft};
+        for (int i = 0; i < 4; ++i) {
+            if (state.prevCooldowns[i] > 0.01f && curCds[i] <= 0.001f) {
+                state.slotReadyFlash[i] = 0.35f;
+            }
+            state.prevCooldowns[i] = curCds[i];
+            state.slotReadyFlash[i] = std::max(0.0f, state.slotReadyFlash[i] - uiDt);
+        }
+
+        // Live movement activity bar for the km odometer wing
+        const float curKm = world.distanceKm();
+        const float deltaKm = std::max(0.0f, curKm - state.prevDistanceKm);
+        state.prevDistanceKm = curKm;
+        const float maxKmPerSec = cfg.playerSpeed / std::max(1.0f, cfg.unitsPerKm);
+        const float instAct = std::clamp((deltaKm / uiDt) / std::max(0.001f, maxKmPerSec), 0.0f, 1.0f);
+        state.moveActivitySmoothed += (instAct - state.moveActivitySmoothed) * std::min(1.0f, uiDt * 9.0f);
+
+        // Game Over reveal timer (for smooth hero final score count-up)
+        if (state.wasAliveLastFrame && !world.isAlive()) {
+            state.gameOverRevealTimer = 0.0f;
+        }
+        if (!world.isAlive()) {
+            state.gameOverRevealTimer = std::min(2.0f, state.gameOverRevealTimer + uiDt);
+        }
+        state.wasAliveLastFrame = world.isAlive();
+    }
+
+    // --- 1. Frameless Floating Gameplay HUD (melts directly over the glade terrain — zero boxes/frames!) ---
+    if (!state.showMainMenu || state.hasStartedOnce) {
+        const float cx = disp.x * 0.5f;
+        const bool isX2 = world.isDoubleScoreActive();
+        const float ov = state.overdriveBlend;
+
+        // ====================================================================
+        // 1A. Top-Left Floating Ruby Hearts + Next 100-Kill Crystal Gauge (Frameless!)
+        // ====================================================================
+        {
+            const int totalHearts = std::max(0, world.totalHearts());
+            const int visHearts = std::clamp(totalHearts, 1, 5);
+            const int overflow = std::max(0, totalHearts - 5);
+            const float heartPitch = 28.0f;
+            const float heartsBlockW = static_cast<float>(visHearts) * heartPitch + (overflow > 0 ? 30.0f : 0.0f);
+            const float hX0 = 20.0f;
+            const float hCy = 58.0f;
+
+            // Ultra-soft shadow cushion beneath hearts so they pop cleanly over bright grass/waterfall
+            drawSoftBackdrop(bgDl, {hX0 + (heartsBlockW + 96.0f) * 0.45f, hCy},
+                             (heartsBlockW + 124.0f) * 0.55f, 24.0f, 0.36f);
+
+            const float hbPeriod = (totalHearts <= 1 && world.isAlive()) ? 0.85f : 1.40f;
+            const float hbPhase = std::fmod(tNow, hbPeriod);
+            const float beat = 1.0f
+                + 0.085f * std::exp(-std::pow((hbPhase - 0.12f) / 0.055f, 2.0f))
+                + 0.055f * std::exp(-std::pow((hbPhase - 0.29f) / 0.065f, 2.0f));
+
+            for (int i = 0; i < visHearts; ++i) {
+                const ImVec2 hc{hX0 + 12.0f + static_cast<float>(i) * heartPitch, hCy};
+                if (totalHearts == 0) {
+                    drawRubyHeart(bgDl, hc, 11.4f, 1.0f, 0.55f, true);
+                    continue;
+                }
+
+                float hScale = (i == 0) ? beat : 1.0f;
+                if (state.heartGainTimer > 0.01f && i == visHearts - 1) {
+                    const float prog = 1.0f - std::clamp(state.heartGainTimer / 0.70f, 0.0f, 1.0f);
+                    if (prog < 0.35f) {
+                        hScale = 0.25f + (1.38f - 0.25f) * easeOutCubic(prog / 0.35f);
+                    } else {
+                        hScale = 1.38f + (1.0f - 1.38f) * easeOutCubic((prog - 0.35f) / 0.65f);
+                    }
+                    const float ringR = 11.0f + prog * 28.0f;
+                    bgDl->AddCircle(hc, ringR, withAlpha(kGoldBright, (1.0f - prog) * 0.92f), 24, 2.2f * (1.0f - prog) + 0.5f);
+                    for (int sp = 0; sp < 6; ++sp) {
+                        const float ang = static_cast<float>(sp) * 1.0471975f + 0.26f;
+                        const float dist = 10.0f + prog * 24.0f;
+                        const float sr = 3.2f * (1.0f - prog);
+                        drawDiamond(bgDl, {hc.x + std::cos(ang) * dist, hc.y + std::sin(ang) * dist},
+                                    sr, sr, withAlpha((sp & 1) ? kRubyBright : kGoldBright, 1.0f - prog));
+                    }
+                }
+                // Grounded soft shadow right below each ruby heart
+                bgDl->AddCircleFilled({hc.x + 1.5f, hc.y + 3.0f}, 11.5f * hScale, IM_COL32(4, 6, 12, 115), 16);
+                drawRubyHeart(bgDl, hc, 11.8f, hScale, 1.0f, false);
+            }
+
+            // Shattering ruby shard particles when a Heart was consumed by Revive!
+            if (state.heartBreakTimer > 0.01f) {
+                const float prog = 1.0f - std::clamp(state.heartBreakTimer / 0.65f, 0.0f, 1.0f);
+                const ImVec2 bc{hX0 + 12.0f + static_cast<float>(state.brokenHeartSlot) * heartPitch, hCy};
+                if (prog < 0.16f) {
+                    bgDl->AddCircleFilled(bc, 16.0f * (1.0f - prog / 0.16f), withAlpha(kRubySpec, 0.85f), 16);
+                }
+                const ImVec2 dirs[4] = {{-18.0f, -14.0f}, {16.0f, -12.0f}, {-12.0f, 10.0f}, {15.0f, 8.0f}};
+                for (int s = 0; s < 4; ++s) {
+                    const ImVec2 sc{bc.x + dirs[s].x * prog, bc.y + dirs[s].y * prog + 38.0f * prog * prog};
+                    const float sz = 4.6f * (1.0f - prog * 0.6f);
+                    drawDiamond(bgDl, sc, sz, sz * 0.8f, withAlpha((s & 1) ? kRubyBright : kRubyCore, 1.0f - prog));
+                }
+            }
+
+            if (overflow > 0) {
+                char ovBuf[12];
+                std::snprintf(ovBuf, sizeof(ovBuf), "+%d", overflow);
+                drawOutlinedText(bgDl, titleFont, 15.0f,
+                                 {hX0 + 6.0f + static_cast<float>(visHearts) * heartPitch, hCy - 8.5f},
+                                 kGoldBright, ovBuf);
+            }
+
+            // Next-100-Kills mini crystal heart + slim frameless progress bar
+            const float gX = hX0 + heartsBlockW + 10.0f;
+            const std::uint32_t interval = std::max<std::uint32_t>(1u, cfg.heartKillsInterval);
+            const std::uint32_t modKills = world.kills() % interval;
+            const float heartFrac = world.heartPickup().active ? 1.0f : (static_cast<float>(modKills) / static_cast<float>(interval));
+            const ImVec2 miniC{gX + 8.0f, hCy};
+            const float miniPulse = world.heartPickup().active ? (1.0f + 0.15f * std::sin(tNow * 10.0f)) : 1.0f;
+            drawRubyHeart(bgDl, miniC, 7.2f, miniPulse, 0.88f, true);
+            if (heartFrac > 0.01f) {
+                const float clipTop = miniC.y + 8.0f - 16.0f * heartFrac;
+                bgDl->PushClipRect({miniC.x - 10.0f, clipTop}, {miniC.x + 10.0f, miniC.y + 10.0f}, true);
+                drawRubyHeart(bgDl, miniC, 7.2f, miniPulse, 1.0f, false);
+                bgDl->PopClipRect();
+            }
+
+            const float tx = gX + 21.0f;
+            const float barW = 68.0f;
+            if (world.heartPickup().active) {
+                const ImU32 alertCol = lerpColor(kGoldBright, kRubyBright, 0.5f + 0.5f * std::sin(tNow * 11.0f));
+                drawOutlinedText(bgDl, uiFont, 12.5f, {tx, hCy - 13.0f}, alertCol, "¡EN ARENA!");
+                const ImVec2 bMin{tx, hCy + 4.0f};
+                const ImVec2 bMax{tx + barW, bMin.y + 4.5f};
+                bgDl->AddRectFilled({bMin.x - 1.0f, bMin.y - 1.0f}, {bMax.x + 1.0f, bMax.y + 1.0f}, IM_COL32(4, 8, 14, 175), 2.5f);
+                bgDl->AddRectFilledMultiColor(bMin, bMax, kRubyCore, kGoldBright, kGoldBright, kRubyCore);
+            } else {
+                char numBuf[16], denBuf[16];
+                std::snprintf(numBuf, sizeof(numBuf), "%u", modKills);
+                std::snprintf(denBuf, sizeof(denBuf), "/%u", interval);
+                const ImVec2 nsz = uiFont->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, numBuf);
+                drawOutlinedText(bgDl, uiFont, 12.5f, {tx, hCy - 13.0f}, kTextIvory, numBuf);
+                drawOutlinedText(bgDl, uiFont, 11.5f, {tx + nsz.x + 1.0f, hCy - 12.0f}, kTextSlate, denBuf);
+
+                const ImVec2 bMin{tx, hCy + 4.5f};
+                const ImVec2 bMax{tx + barW, bMin.y + 4.0f};
+                bgDl->AddRectFilled(bMin, bMax, IM_COL32(6, 12, 20, 165), 2.0f);
+                const float fillW = barW * heartFrac;
+                if (fillW > 1.0f) {
+                    bgDl->AddRectFilledMultiColor(bMin, {bMin.x + fillW, bMax.y}, kRubyDeep, kRubyBright, kRubyBright, kRubyDeep);
+                    bgDl->AddRectFilled({bMin.x + fillW - 1.5f, bMin.y}, {bMin.x + fillW, bMax.y}, kGoldBright);
+                }
+            }
+        }
+
+        // ====================================================================
+        // 1B. Top-Center Floating Score + Integrated Frameless Q Streak Bar
+        // ====================================================================
+        {
+            // Soft radial vignette directly behind floating score & streak (zero hard box or frame!)
+            drawSoftBackdrop(bgDl, {cx, 54.0f}, 215.0f, 52.0f, 0.42f);
+
+            // Hero score digits floating directly over the glade!
+            char scoreBuf[32];
+            std::snprintf(scoreBuf, sizeof(scoreBuf), "%u", world.score());
+            const float popT = std::clamp(state.scorePopTimer / 0.24f, 0.0f, 1.0f);
+            const float popScale = 1.0f + 0.18f * easeOutCubic(popT);
+            const float scorePx = 44.0f * popScale;
+            const ImVec2 sSz = titleFont->CalcTextSizeA(scorePx, FLT_MAX, 0.0f, scoreBuf);
+            const ImVec2 sPos{cx - sSz.x * 0.5f, 8.0f + (44.0f - sSz.y) * 0.5f};
+
+            // Warm subtle aura behind score digits when x2 Overdrive is roaring!
+            if (ov > 0.05f) {
+                const float pulse = 0.72f + 0.28f * std::sin(tNow * 6.5f);
+                bgDl->AddCircleFilled({cx, 31.0f}, 36.0f, withAlpha(kAmberFire, 0.14f * ov * pulse), 24);
+            }
+            drawOutlinedText(bgDl, titleFont, scorePx, sPos, isX2 ? IM_COL32(255, 240, 174, 255) : kTextIvory, scoreBuf);
+
+            // Floating coalesced +1 / +2 / +16 score pips
+            for (const auto& pip : state.scorePips) {
+                if (!pip.active) continue;
+                const float pr = std::clamp(pip.age / 0.65f, 0.0f, 1.0f);
+                const float alpha = (pr < 0.45f) ? 1.0f : (1.0f - (pr - 0.45f) / 0.55f);
+                char pBuf[16];
+                std::snprintf(pBuf, sizeof(pBuf), "+%d", pip.delta);
+                const bool dbl = (pip.delta >= 2);
+                ImFont* pFont = dbl ? titleFont : uiFont;
+                const float pPx = dbl ? 18.0f : 15.0f;
+                const ImVec2 pPos{cx + sSz.x * 0.5f + 12.0f + pip.jitterX, 22.0f - 24.0f * pr};
+                drawOutlinedText(bgDl, pFont, pPx, pPos, dbl ? kSolarGold : IM_COL32(184, 242, 255, 255), pBuf, alpha);
+                if (dbl) {
+                    drawDiamond(bgDl, {pPos.x - 5.5f, pPos.y + 9.0f}, 2.8f, 2.8f, withAlpha(kGoldBright, alpha));
+                }
+            }
+
+            // Compact meta strip floating cleanly under the digits
+            char timeBuf[24];
+            formatDuration(world.survivalTime(), timeBuf, sizeof(timeBuf));
+            const char* aliasShown = state.activeAlias.empty() ? "Jugador" : state.activeAlias.c_str();
+            const char* diffTxt = game::difficultyLabel(world.difficulty());
+
+            char bestPart[32] = "";
+            if (world.bestScore() > 0u) {
+                std::snprintf(bestPart, sizeof(bestPart), " · MEJOR %u", world.bestScore());
+            }
+            const float mPx = 12.5f;
+            const std::string sAlias = aliasShown;
+            const std::string sMid   = std::string(" · ") + timeBuf + " · ";
+            const std::string sDiff  = diffTxt;
+            const std::string sBest  = bestPart;
+            const float w1 = uiFont->CalcTextSizeA(mPx, FLT_MAX, 0.0f, sAlias.c_str()).x;
+            const float w2 = uiFont->CalcTextSizeA(mPx, FLT_MAX, 0.0f, sMid.c_str()).x;
+            const float w3 = uiFont->CalcTextSizeA(mPx, FLT_MAX, 0.0f, sDiff.c_str()).x;
+            const float w4 = uiFont->CalcTextSizeA(mPx, FLT_MAX, 0.0f, sBest.c_str()).x;
+            float mx = cx - (w1 + w2 + w3 + w4) * 0.5f;
+            const float my = 52.0f;
+            drawOutlinedText(bgDl, uiFont, mPx, {mx, my}, kGoldBright, sAlias.c_str()); mx += w1;
+            drawOutlinedText(bgDl, uiFont, mPx, {mx, my}, kTextIvory,  sMid.c_str());   mx += w2;
+            drawOutlinedText(bgDl, uiFont, mPx, {mx, my}, difficultyColorU32(world.difficulty()), sDiff.c_str()); mx += w3;
+            if (!sBest.empty()) {
+                drawOutlinedText(bgDl, uiFont, mPx, {mx, my}, kGoldAntique, sBest.c_str());
+            }
+
+            // Frameless Q Skillshot Streak Meter floating cleanly right below meta strip!
+            const std::uint32_t streak = world.skillshotStreak();
+            const std::uint32_t thresh = std::max<std::uint32_t>(1u, cfg.skillshotStreakThreshold);
+            const float barW = 286.0f + 18.0f * ov;
+            const float shakeDx = (state.streakBreakTimer > 0.001f)
+                ? std::sin(state.streakBreakTimer * 52.0f) * 6.0f * (state.streakBreakTimer / 0.65f)
+                : 0.0f;
+            const float sLeft = cx - barW * 0.5f + shakeDx;
+            const float sRight = sLeft + barW;
+            const float sCy = 78.0f;
+            const float breakFrac = std::clamp(state.streakBreakTimer / 0.65f, 0.0f, 1.0f);
+
+            // Left: Q diamond pip + streak counter
+            const float hitPop = 1.0f + 0.14f * easeOutCubic(std::clamp(state.streakHitTimer / 0.22f, 0.0f, 1.0f));
+            drawDiamond(bgDl, {sLeft + 8.0f, sCy}, 5.2f * hitPop, 5.2f * hitPop, IM_COL32(6, 10, 16, 210));
+            drawDiamond(bgDl, {sLeft + 8.0f, sCy}, 4.2f * hitPop, 4.2f * hitPop, isX2 ? kSolarGold : kAmberFire);
+            drawDiamond(bgDl, {sLeft + 8.0f, sCy}, 1.8f, 1.8f, kTextIvory);
+
+            if (isX2) {
+                char qBuf[24];
+                std::snprintf(qBuf, sizeof(qBuf), "Q %u", streak);
+                const float qPx = 15.0f * hitPop;
+                const ImVec2 qSz = titleFont->CalcTextSizeA(qPx, FLT_MAX, 0.0f, qBuf);
+                drawOutlinedText(bgDl, titleFont, qPx, {sLeft + 18.0f, sCy - qSz.y * 0.5f}, kSolarGold, qBuf);
+            } else {
+                char nBuf[16], dBuf[16];
+                std::snprintf(nBuf, sizeof(nBuf), "Q %u", streak);
+                std::snprintf(dBuf, sizeof(dBuf), "/%u", thresh);
+                const ImVec2 nSz = uiFont->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, nBuf);
+                drawOutlinedText(bgDl, uiFont, 13.0f, {sLeft + 18.0f, sCy - nSz.y * 0.5f}, kTextIvory, nBuf);
+                drawOutlinedText(bgDl, uiFont, 11.5f, {sLeft + 18.0f + nSz.x + 1.0f, sCy - nSz.y * 0.5f + 1.0f}, kTextSlate, dBuf);
+            }
+
+            // Center: 5 Floating Energy Segments (no enclosing box!)
+            const float trackX = sLeft + 74.0f;
+            const float trackW = barW - 122.0f;
+            const float trackH = 7.5f + 2.0f * ov;
+            const float trackY = sCy - trackH * 0.5f;
+
+            if (breakFrac > 0.05f) {
+                bgDl->AddRectFilled({trackX, trackY}, {trackX + trackW, trackY + trackH},
+                                    withAlpha(IM_COL32(130, 24, 34, 210), breakFrac), 3.0f);
+                const char* brTxt = "RACHA ROTA";
+                const ImVec2 bSz = uiFont->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, brTxt);
+                drawOutlinedText(bgDl, uiFont, 13.0f, {trackX + (trackW - bSz.x) * 0.5f, sCy - bSz.y * 0.5f},
+                                 IM_COL32(255, 168, 176, 255), brTxt, std::min(1.0f, breakFrac * 1.6f));
+            } else if (isX2) {
+                // Molten-gold floating energy bar + sweep sheen + rising diamond ember pips
+                bgDl->AddRectFilled({trackX - 1.5f, trackY - 1.5f}, {trackX + trackW + 1.5f, trackY + trackH + 1.5f},
+                                    IM_COL32(4, 8, 14, 185), 3.5f);
+                bgDl->AddRectFilledMultiColor(
+                    {trackX, trackY}, {trackX + trackW, trackY + trackH},
+                    IM_COL32(255, 120, 24, 255), kSolarGold, kSolarGold, IM_COL32(255, 120, 24, 255)
+                );
+                const float sweepU = std::fmod(tNow * 0.90f, 1.40f) - 0.20f;
+                const float sx0 = trackX + sweepU * trackW;
+                bgDl->PushClipRect({trackX, trackY}, {trackX + trackW, trackY + trackH}, true);
+                ImVec2 sheen[4] = {
+                    {sx0 - 10.0f, trackY + trackH}, {sx0 + 6.0f, trackY + trackH},
+                    {sx0 + 18.0f, trackY},          {sx0 + 2.0f, trackY}
+                };
+                bgDl->AddConvexPolyFilled(sheen, 4, IM_COL32(255, 252, 220, 180));
+                bgDl->PopClipRect();
+
+                for (int e = 0; e < 5; ++e) {
+                    const float ep = std::fmod(tNow * 1.30f + static_cast<float>(e) * 0.21f, 1.0f);
+                    const float ex = trackX + trackW * (0.12f + 0.19f * static_cast<float>(e)) + std::sin(ep * 6.0f + static_cast<float>(e)) * 3.0f;
+                    const float ey = trackY - 2.0f - ep * 12.0f;
+                    const float er = 2.6f * (1.0f - ep);
+                    drawDiamond(bgDl, {ex, ey}, er, er * 1.2f, withAlpha((e & 1) ? kGoldBright : kAmberFire, 1.0f - ep));
+                }
+            } else {
+                constexpr int kSegs = 5;
+                const float segGap = 4.0f;
+                const float segW = (trackW - segGap * (kSegs - 1)) / static_cast<float>(kSegs);
+                const float perSeg = static_cast<float>(thresh) / static_cast<float>(kSegs);
+
+                for (int seg = 0; seg < kSegs; ++seg) {
+                    const ImVec2 segMin{trackX + static_cast<float>(seg) * (segW + segGap), trackY};
+                    const ImVec2 segMax{segMin.x + segW, trackY + trackH};
+                    // Subtle dark shadow backing per segment (no big container!)
+                    bgDl->AddRectFilled({segMin.x - 1.0f, segMin.y - 1.0f}, {segMax.x + 1.0f, segMax.y + 1.0f},
+                                        IM_COL32(5, 10, 16, 155), 2.5f);
+
+                    const float segFill = std::clamp((static_cast<float>(streak) - static_cast<float>(seg) * perSeg) / perSeg, 0.0f, 1.0f);
+                    if (segFill > 0.001f) {
+                        ImU32 cL = IM_COL32(38, 184, 204, 255);
+                        ImU32 cR = IM_COL32(72, 228, 238, 255);
+                        if (seg == 2 || seg == 3) {
+                            cL = IM_COL32(60, 200, 196, 255);
+                            cR = IM_COL32(255, 176, 56, 255);
+                        } else if (seg == 4) {
+                            cL = kAmberFire;
+                            cR = IM_COL32(255, 224, 102, 255);
+                        }
+                        const float fw = segW * segFill;
+                        bgDl->AddRectFilledMultiColor(segMin, {segMin.x + fw, segMax.y}, cL, cR, cR, cL);
+                        if (segFill < 0.999f) {
+                            bgDl->AddRectFilled({segMin.x + fw - 1.5f, segMin.y}, {segMin.x + fw, segMax.y}, kGoldBright);
+                        }
+                    }
+                }
+            }
+
+            // Right: Floating multiplier seal ("1x" subtle text -> glowing golden-fire "x2" emblem!)
+            if (isX2) {
+                const float pulse = 0.5f + 0.5f * std::sin(tNow * 14.0f);
+                const ImVec2 xC{sRight - 18.0f, sCy};
+                bgDl->AddCircleFilled(xC, 15.0f + 2.5f * pulse, withAlpha(kAmberFire, 0.30f + 0.22f * pulse), 20);
+                bgDl->AddCircleFilled(xC, 12.0f, kSolarGold, 20);
+                bgDl->AddCircle(xC, 12.0f, kGoldBright, 20, 1.4f);
+                const ImVec2 xSz = titleFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, "x2");
+                bgDl->AddText(titleFont, 14.0f, {xC.x - xSz.x * 0.5f, xC.y - xSz.y * 0.5f}, IM_COL32(18, 10, 4, 255), "x2");
+            } else {
+                const ImVec2 xSz = uiFont->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, "1x");
+                drawOutlinedText(bgDl, uiFont, 13.0f, {sRight - 30.0f, sCy - xSz.y * 0.5f}, kTextSlate, "1x");
+            }
+        }
+
+        // ====================================================================
+        // 1C. Floating Game Callout (Frameless Feathered Shadow + Filigree Accent)
+        // ====================================================================
+        if (state.activeCallout.kind != CalloutKind::None && !state.showMainMenu) {
+            const auto& co = state.activeCallout;
+            const float dur = std::max(0.45f, co.duration);
+            const float t = co.age;
+
+            float alpha = 1.0f;
+            float yOff = 0.0f;
+            float wingFrac = 1.0f;
+            float titleScale = 1.0f;
+            if (t < 0.24f) {
+                const float ep = easeOutCubic(t / 0.24f);
+                alpha = ep;
+                yOff = (1.0f - ep) * 16.0f;
+                wingFrac = ep;
+                titleScale = 0.90f + 0.10f * ep;
+            } else if (t > dur - 0.40f) {
+                const float qp = easeInQuad((t - (dur - 0.40f)) / 0.40f);
+                alpha = 1.0f - qp;
+                yOff = -10.0f * qp;
+            }
+
+            ImU32 titleCol = kSolarGold;
+            ImU32 subCol   = IM_COL32(255, 224, 168, 255);
+            ImU32 ruleCol  = kGoldAntique;
+            bool flankHearts = false;
+            switch (co.kind) {
+                case CalloutKind::Overdrive25:
+                    titleCol = kSolarGold; subCol = IM_COL32(255, 224, 168, 255); ruleCol = kSolarGold; break;
+                case CalloutKind::HeartSpawned:
+                    titleCol = kRubyBright; subCol = IM_COL32(255, 206, 220, 255); ruleCol = kRubyCore; flankHearts = true; break;
+                case CalloutKind::HeartCollected:
+                    titleCol = kGoldBright; subCol = IM_COL32(255, 178, 200, 255); ruleCol = kGoldAntique; flankHearts = true; break;
+                case CalloutKind::HeartRevive:
+                    titleCol = kTealBright; subCol = IM_COL32(255, 236, 170, 255); ruleCol = kTealArcane; break;
+                case CalloutKind::StreakBroken:
+                    titleCol = IM_COL32(255, 146, 154, 255); subCol = IM_COL32(210, 194, 200, 240); ruleCol = kAshBreak; break;
+                case CalloutKind::None:
+                    break;
+            }
+
+            const float tPx = 22.0f * titleScale;
+            const ImVec2 tSz = titleFont->CalcTextSizeA(tPx, FLT_MAX, 0.0f, co.title.c_str());
+            const ImVec2 sSz = uiFont->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, co.sub.c_str());
+            const float halfW = std::clamp(std::max(tSz.x, sSz.x) * 0.5f + 56.0f, 165.0f, 265.0f);
+            const float topY = 104.0f + yOff;
+
+            // Pure soft diffused glow/shadow behind text (zero boxy ribbon!)
+            drawSoftBackdrop(bgDl, {cx, topY + 22.0f}, halfW * 1.05f, 28.0f, 0.44f * alpha);
+
+            // Delicate fading bottom hairline accent
+            drawFiligreeRule(bgDl, cx, topY + 45.0f, halfW * 0.62f * wingFrac, ruleCol, alpha * 0.78f);
+
+            const float ornamentX = tSz.x * 0.5f + 16.0f;
+            if (flankHearts) {
+                drawRubyHeart(bgDl, {cx - ornamentX, topY + 14.0f}, 6.4f, 1.0f, alpha, false);
+                drawRubyHeart(bgDl, {cx + ornamentX, topY + 14.0f}, 6.4f, 1.0f, alpha, false);
+            } else {
+                drawDiamond(bgDl, {cx - ornamentX, topY + 14.0f}, 4.4f, 4.4f, withAlpha(ruleCol, alpha));
+                drawDiamond(bgDl, {cx + ornamentX, topY + 14.0f}, 4.4f, 4.4f, withAlpha(ruleCol, alpha));
+            }
+
+            drawOutlinedText(bgDl, titleFont, tPx, {cx - tSz.x * 0.5f, topY + 2.0f}, titleCol, co.title.c_str(), alpha);
+            drawOutlinedText(bgDl, uiFont, 12.5f, {cx - sSz.x * 0.5f, topY + 27.0f}, subCol, co.sub.c_str(), alpha);
+        }
+
+        // ====================================================================
+        // 1D. Screen-Space Heart Locator (Clean Floating Tag + Orbit Compass)
+        // ====================================================================
         if (world.heartPickup().active && !state.showMainMenu) {
-            const float tNow = static_cast<float>(ImGui::GetTime());
             const float bobPx = std::sin(tNow * 6.5f) * 6.0f;
             const auto hTop = engine.arenaToScreen(world.heartPickup().pos, 34.0f, cfg.width, cfg.height);
             const auto hBase = engine.arenaToScreen(world.heartPickup().pos, 6.0f, cfg.width, cfg.height);
 
-            // 1. Crisp pulsing black+crimson target ring around the Heart
             const float cyc = std::fmod(tNow * 1.15f, 1.0f);
             const float ringR = 22.0f + cyc * 32.0f;
             const int ringA = static_cast<int>((1.0f - cyc) * 235.0f);
             bgDl->AddCircle({hBase.x, hBase.y}, ringR + 1.5f, IM_COL32(8, 4, 12, ringA), 32, 4.0f);
             bgDl->AddCircle({hBase.x, hBase.y}, ringR,        IM_COL32(255, 36, 92, ringA), 32, 2.2f);
 
-            // 2. Floating dark-obsidian badge + bold downward crimson arrow right over the Heart
             const char* tag = "VIDA EXTRA";
-            const ImVec2 tsz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, tag);
+            const ImVec2 tsz = uiFont->CalcTextSizeA(13.5f, FLT_MAX, 0.0f, tag);
             const ImVec2 badgeC{hTop.x, hTop.y - 26.0f + bobPx};
-            const ImVec2 bMin{badgeC.x - tsz.x * 0.5f - 10.0f, badgeC.y - tsz.y * 0.5f - 4.0f};
-            const ImVec2 bMax{badgeC.x + tsz.x * 0.5f + 10.0f, badgeC.y + tsz.y * 0.5f + 4.0f};
-            bgDl->AddRectFilled(bMin, bMax, IM_COL32(14, 6, 20, 238), 6.0f);
-            bgDl->AddRect(bMin, bMax, IM_COL32(255, 48, 102, 255), 6.0f, 0, 2.2f);
-            bgDl->AddText(uiFont, 14.0f, {badgeC.x - tsz.x * 0.5f, badgeC.y - tsz.y * 0.5f},
-                          IM_COL32(255, 236, 150, 255), tag);
+            drawSoftBackdrop(bgDl, badgeC, tsz.x * 0.55f + 16.0f, 14.0f, 0.58f);
+            drawOutlinedText(bgDl, uiFont, 13.5f, {badgeC.x - tsz.x * 0.5f, badgeC.y - tsz.y * 0.5f}, kGoldBright, tag);
 
-            // Bold downward pointer chevron below badge
-            const ImVec2 tip{hTop.x, bMax.y + 12.0f};
-            const ImVec2 lPt{hTop.x - 9.0f, bMax.y + 2.0f};
-            const ImVec2 rPt{hTop.x + 9.0f, bMax.y + 2.0f};
-            bgDl->AddTriangleFilled({lPt.x - 2, lPt.y - 1}, {rPt.x + 2, rPt.y - 1}, {tip.x, tip.y + 2.5f}, IM_COL32(8, 4, 12, 245));
-            bgDl->AddTriangleFilled(lPt, rPt, tip, IM_COL32(255, 42, 98, 255));
+            const ImVec2 tip{hTop.x, badgeC.y + tsz.y * 0.5f + 14.0f};
+            const ImVec2 lPt{hTop.x - 8.0f, badgeC.y + tsz.y * 0.5f + 4.0f};
+            const ImVec2 rPt{hTop.x + 8.0f, badgeC.y + tsz.y * 0.5f + 4.0f};
+            bgDl->AddTriangleFilled({lPt.x - 2, lPt.y - 1}, {rPt.x + 2, rPt.y - 1}, {tip.x, tip.y + 2.5f}, IM_COL32(8, 4, 12, 240));
+            bgDl->AddTriangleFilled(lPt, rPt, tip, kRubyCore);
 
-            // 3. Orbiting crimson compass pointer around the Player pointing straight to the Heart!
             if (world.isAlive()) {
                 const auto pScr = engine.arenaToScreen(p.pos, 12.0f, cfg.width, cfg.height);
                 const float dx = hBase.x - pScr.x;
@@ -592,103 +1450,158 @@ HudActions drawGameHudAndProfiler(
                                             {aL.x + px * 2.0f - ux * 1.5f, aL.y + py * 2.0f - uy * 1.5f},
                                             {aR.x - px * 2.0f - ux * 1.5f, aR.y - py * 2.0f - uy * 1.5f},
                                             IM_COL32(10, 4, 14, 245));
-                    bgDl->AddTriangleFilled(aTip, aL, aR, IM_COL32(255, 38, 94, 255));
+                    bgDl->AddTriangleFilled(aTip, aL, aR, kRubyCore);
                 }
             }
         }
 
-        // Bottom-center 4-Skill Ability Bar (Q, E, F Flash LoL, R Chaos)
-        const float boxSize = std::clamp(disp.y * 0.088f, 58.0f, 78.0f);
-        const float gap = 12.0f;
-        const float totalW = boxSize * 4.0f + gap * 3.0f;
-        const float startX = disp.x * 0.5f - totalW * 0.5f;
-        const float y = disp.y - boxSize - 18.0f;
+        // ====================================================================
+        // 1E. Bottom Floating Skill Medallions (Q / E / F / R) + Frameless Kills & km
+        // ====================================================================
+        {
+            const float boxSize = std::clamp(disp.y * 0.082f, 54.0f, 68.0f);
+            const float gap = 14.0f;
+            const float slotsW = boxSize * 4.0f + gap * 3.0f;
+            const float startX = cx - slotsW * 0.5f;
+            const float slotY = disp.y - boxSize - 22.0f;
 
-        // Revive safety invulnerability countdown bar directly above ability bar!
-        if (p.invulnTimer > 0.22f) {
-            constexpr float maxBar = 1.65f;
-            const float frac = std::clamp(p.invulnTimer / maxBar, 0.0f, 1.0f);
-            const float barW = 210.0f;
-            const float barH = 16.0f;
-            const ImVec2 bMin{disp.x * 0.5f - barW * 0.5f, y - 28.0f};
-            bgDl->AddRectFilled(bMin, {bMin.x + barW, bMin.y + barH}, IM_COL32(8, 16, 28, 210), 6.0f);
-            bgDl->AddRectFilled(bMin, {bMin.x + barW * frac, bMin.y + barH}, IM_COL32(72, 224, 255, 235), 6.0f);
-            bgDl->AddRect(bMin, {bMin.x + barW, bMin.y + barH}, IM_COL32(255, 235, 130, 230), 6.0f, 0, 1.4f);
-            char invBuf[32];
-            std::snprintf(invBuf, sizeof(invBuf), "INVULNERABLE %.1fs", p.invulnTimer);
-            const ImVec2 isz = uiFont->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, invBuf);
-            bgDl->AddText(uiFont, 13.0f, {disp.x * 0.5f - isz.x * 0.5f, bMin.y + 1.0f}, IM_COL32(10, 14, 22, 255), invBuf);
+            // Soft low-profile glow/shadow cushion under bottom HUD (zero enclosing frame!)
+            drawSoftBackdrop(bgDl, {cx, slotY + boxSize * 0.55f}, slotsW * 0.85f, 38.0f, 0.34f);
+
+            // Revive Invulnerability Bar floating cleanly above skills
+            if (p.invulnTimer > 0.22f) {
+                constexpr float maxBar = 1.65f;
+                const float frac = std::clamp(p.invulnTimer / maxBar, 0.0f, 1.0f);
+                const float ibW = 200.0f;
+                const float ibH = 6.0f;
+                const float ibY = slotY - 14.0f;
+                char invBuf[32];
+                std::snprintf(invBuf, sizeof(invBuf), "INVULNERABLE %.1fs", p.invulnTimer);
+                const ImVec2 isz = uiFont->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, invBuf);
+                drawOutlinedText(bgDl, uiFont, 12.5f, {cx - isz.x * 0.5f, ibY - 16.0f}, kTealBright, invBuf);
+                bgDl->AddRectFilled({cx - ibW * 0.5f, ibY}, {cx + ibW * 0.5f, ibY + ibH}, IM_COL32(6, 12, 20, 175), 3.0f);
+                bgDl->AddRectFilledMultiColor({cx - ibW * 0.5f, ibY}, {cx - ibW * 0.5f + ibW * frac, ibY + ibH},
+                                              kTealArcane, kTealBright, kTealBright, kTealArcane);
+            }
+
+            // 4 Floating Circular Medallions directly over terrain
+            drawSkillSlot(bgDl, {startX, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castQ),
+                          p.qCooldownLeft, cfg.qCooldown, 0, state.slotReadyFlash[0]);
+            drawSkillSlot(bgDl, {startX + (boxSize + gap), slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castE),
+                          p.eCooldownLeft, cfg.eCooldown, 1, state.slotReadyFlash[1]);
+            drawSkillSlot(bgDl, {startX + (boxSize + gap) * 2.0f, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castF),
+                          p.fCooldownLeft, cfg.fCooldown, 2, state.slotReadyFlash[2]);
+            drawSkillSlot(bgDl, {startX + (boxSize + gap) * 3.0f, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castR),
+                          p.rCooldownLeft, world.activeRCooldownMax(), 3, state.slotReadyFlash[3]);
+
+            // Left Floating Stat: Kills ("BAJAS") directly over terrain!
+            {
+                const float lx = startX - 96.0f;
+                const float lCy = slotY + boxSize * 0.55f;
+                drawTargetIcon(bgDl, {lx + 10.0f, lCy}, 6.5f, kGoldAntique);
+                char kBuf[24];
+                std::snprintf(kBuf, sizeof(kBuf), "%u", world.kills());
+                drawOutlinedText(bgDl, titleFont, 18.0f, {lx + 24.0f, lCy - 14.0f}, kTextIvory, kBuf);
+                drawOutlinedText(bgDl, uiFont, 10.5f, {lx + 24.0f, lCy + 6.0f}, kTextSlate, "BAJAS");
+            }
+
+            // Right Floating Stat: Walking Distance ("km") directly over terrain!
+            {
+                const float rx = startX + slotsW + 24.0f;
+                const float rCy = slotY + boxSize * 0.55f;
+                const bool moving = (state.moveActivitySmoothed > 0.15f);
+                const ImU32 chevCol = moving ? kTealBright : IM_COL32(115, 140, 158, 220);
+                drawStrideChevrons(bgDl, {rx + 8.0f, rCy}, 6.8f, chevCol);
+
+                char kmNum[24];
+                std::snprintf(kmNum, sizeof(kmNum), "%.2f", world.distanceKm());
+                const ImVec2 ksz = titleFont->CalcTextSizeA(17.5f, FLT_MAX, 0.0f, kmNum);
+                drawOutlinedText(bgDl, titleFont, 17.5f, {rx + 22.0f, rCy - 14.0f}, kTextIvory, kmNum);
+                drawOutlinedText(bgDl, uiFont, 11.5f, {rx + 22.0f + ksz.x + 3.0f, rCy - 10.0f}, kTealBright, "km");
+                drawOutlinedText(bgDl, uiFont, 10.5f, {rx + 22.0f, rCy + 5.5f}, kTextSlate, "DISTANCIA");
+
+                // Slim floating activity indicator line under DISTANCIA
+                const float actMaxW = 74.0f;
+                const float actW = actMaxW * std::clamp(state.moveActivitySmoothed, 0.0f, 1.0f);
+                bgDl->AddRectFilled({rx + 22.0f, rCy + 20.0f}, {rx + 22.0f + actMaxW, rCy + 22.5f}, IM_COL32(6, 12, 20, 145), 1.5f);
+                if (actW > 1.0f) {
+                    bgDl->AddRectFilledMultiColor({rx + 22.0f, rCy + 20.0f}, {rx + 22.0f + actW, rCy + 22.5f},
+                                                  kTealArcane, kTealBright, kTealBright, kTealArcane);
+                }
+            }
         }
 
-        drawSkillSlot(bgDl, {startX, y}, boxSize, core::KeyBindings::keyName(settings.keys.castQ), p.qCooldownLeft, cfg.qCooldown, 0);
-        drawSkillSlot(bgDl, {startX + boxSize + gap, y}, boxSize, core::KeyBindings::keyName(settings.keys.castE), p.eCooldownLeft, cfg.eCooldown, 1);
-        drawSkillSlot(bgDl, {startX + (boxSize + gap) * 2.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castF), p.fCooldownLeft, cfg.fCooldown, 2);
-        drawSkillSlot(bgDl, {startX + (boxSize + gap) * 3.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castR), p.rCooldownLeft, world.activeRCooldownMax(), 3);
-
-        // Subtle FPS chip top-right
-        const auto& t = engine.gpuTimings();
-        char perfChip[96];
-        std::snprintf(perfChip, sizeof(perfChip), "%.0f FPS  |  GPU %.1f ms", state.fpsSmoothed, t.totalGpuMs);
-        const ImVec2 psz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, perfChip);
-        const ImVec2 ppos{disp.x - psz.x - 16.0f, 14.0f};
-        bgDl->AddRectFilled({ppos.x - 9, ppos.y - 4}, {disp.x - 7, ppos.y + psz.y + 4}, IM_COL32(8, 13, 20, 175), 6.0f);
-        bgDl->AddText(uiFont, 14.0f, ppos, IM_COL32(150, 240, 198, 240), perfChip);
+        // ====================================================================
+        // 1F. Top-Right Frameless FPS / GPU Telemetry
+        // ====================================================================
+        {
+            const auto& t = engine.gpuTimings();
+            char perfChip[96];
+            std::snprintf(perfChip, sizeof(perfChip), "%.0f FPS · %.1f ms", state.fpsSmoothed, t.totalGpuMs);
+            const ImVec2 psz = uiFont->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, perfChip);
+            drawOutlinedText(bgDl, uiFont, 13.0f, {disp.x - psz.x - 16.0f, 14.0f},
+                             IM_COL32(158, 244, 204, 235), perfChip);
+        }
     }
 
-    // Clickable Top-Left Menu button while actively playing
+    // Minimalist Frameless Top-Left Menu button while actively playing
     if (!state.showMainMenu) {
-        ImGui::SetNextWindowPos({12.0f, 10.0f}, ImGuiCond_Always);
+        ImGui::SetNextWindowPos({14.0f, 10.0f}, ImGuiCond_Always);
         ImGuiWindowFlags pillFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                      ImGuiWindowFlags_NoBackground;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
         if (ImGui::Begin("##TopLeftMenu", nullptr, pillFlags)) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.06f, 0.10f, 0.16f, 0.80f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.26f, 0.40f, 0.96f));
-            if (ImGui::Button("MENU  [ESC]", ImVec2(118.0f, 30.0f))) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.08f, 0.16f, 0.25f, 0.52f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.26f, 0.38f, 0.75f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.92f, 0.74f, 0.94f));
+            if (ImGui::Button("MENÚ [ESC]", ImVec2(102.0f, 24.0f))) {
                 state.showMainMenu = true;
                 state.menuScreen = MenuScreen::Main;
                 state.showGameOverLeaderboard = false;
                 state.editingAlias = false;
             }
-            ImGui::PopStyleColor(2);
+            ImGui::PopStyleColor(4);
         }
         ImGui::End();
-        ImGui::PopStyleVar();
+        ImGui::PopStyleVar(3);
     }
 
-    // --- 2. Sleek Game Menu (drawn cleanly ABOVE the softly dimmed background, NEVER covered by a dark veil!) ---
+    // --- 2. Sleek Game Menu (drawn cleanly ABOVE the softly dimmed background!) ---
     if (state.showMainMenu) {
-        bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(5, 10, 16, 108));
+        bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(5, 10, 16, 118));
 
         ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.50f}, ImGuiCond_Always, {0.5f, 0.5f});
-        float winW = 400.0f;
+        float winW = 410.0f;
         if (!state.needsInitialAlias) {
-            if (state.menuScreen == MenuScreen::Settings) winW = 470.0f;
+            if (state.menuScreen == MenuScreen::Settings) winW = 476.0f;
             else if (state.menuScreen == MenuScreen::Leaderboard) winW = 560.0f;
         }
         ImGui::SetNextWindowSize({winW, 0.0f}, ImGuiCond_Always);
         ImGui::SetNextWindowSizeConstraints(ImVec2(winW, 0.0f), ImVec2(winW, std::max(320.0f, disp.y - 36.0f)));
-        ImGui::SetNextWindowBgAlpha(0.95f);
+        ImGui::SetNextWindowBgAlpha(0.96f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGuiWindowFlags menuFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
                                      ImGuiWindowFlags_NoSavedSettings;
 
         if (ImGui::Begin("##SandshotGameMenu", nullptr, menuFlags)) {
-            drawGoldTopAccent();
+            drawModalSanctuaryChrome();
 
             if (state.needsInitialAlias) {
-                // === FIRST-LAUNCH ALIAS SETUP SCREEN ===
                 ImGui::Spacing();
                 drawCenteredText(titleFont, 44.0f, "SANDSHOT", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
-                drawCenteredText(ImGui::GetFont(), 14.0f, "2.5D PIXEL-VOXEL ARENA", ImVec4(0.56f, 0.78f, 0.94f, 0.92f));
+                drawCenteredText(uiFont, 14.0f, "2.5D PIXEL-VOXEL ARENA", ImVec4(0.56f, 0.78f, 0.94f, 0.92f));
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                drawCenteredText(ImGui::GetFont(), 17.0f, "INGRESA TU ALIAS", ImVec4(1.00f, 0.92f, 0.62f, 1.0f));
-                drawCenteredText(ImGui::GetFont(), 13.0f, "Se guardara para tus proximas partidas.", ImVec4(0.70f, 0.78f, 0.86f, 0.90f));
-                drawCenteredText(ImGui::GetFont(), 13.0f, "Podras cambiarlo luego si juega otra persona.", ImVec4(0.70f, 0.78f, 0.86f, 0.90f));
+                drawCenteredText(uiFont, 17.0f, "INGRESA TU ALIAS", ImVec4(1.00f, 0.92f, 0.62f, 1.0f));
+                drawCenteredText(uiFont, 13.0f, "Se guardará para tus próximas partidas.", ImVec4(0.70f, 0.78f, 0.86f, 0.90f));
+                drawCenteredText(uiFont, 13.0f, "Podrás cambiarlo luego si juega otra persona.", ImVec4(0.70f, 0.78f, 0.86f, 0.90f));
                 ImGui::Spacing();
 
                 if (state.focusAliasInput) {
@@ -705,7 +1618,7 @@ HudActions drawGameHudAndProfiler(
                 );
 
                 if (!state.aliasError.empty()) {
-                    ImGui::PushFont(ImGui::GetFont(), 13.0f);
+                    ImGui::PushFont(uiFont, 13.0f);
                     ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", state.aliasError.c_str());
                     ImGui::PopFont();
                 }
@@ -742,23 +1655,20 @@ HudActions drawGameHudAndProfiler(
                 }
                 ImGui::PopStyleColor(3);
             } else if (state.menuScreen == MenuScreen::Main) {
-                // === CLEAN MAIN GAME MENU ===
                 ImGui::Spacing();
                 drawCenteredText(titleFont, 44.0f, "SANDSHOT", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
-                drawCenteredText(ImGui::GetFont(), 14.0f, "2.5D PIXEL-VOXEL ARENA", ImVec4(0.56f, 0.78f, 0.94f, 0.92f));
+                drawCenteredText(uiFont, 14.0f, "2.5D PIXEL-VOXEL ARENA", ImVec4(0.56f, 0.78f, 0.94f, 0.92f));
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                // Active player alias row + inline editor for switching players
                 drawInlineAliasSection(state, actions, "menu", false);
 
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                // Clean 3-button Difficulty Selector
-                drawCenteredText(ImGui::GetFont(), 14.0f, "DIFICULTAD", ImVec4(0.76f, 0.82f, 0.88f, 0.88f));
+                drawCenteredText(uiFont, 14.0f, "DIFICULTAD", ImVec4(0.76f, 0.82f, 0.88f, 0.88f));
                 ImGui::Spacing();
                 const float btnW = (ImGui::GetContentRegionAvail().x - 16.0f) / 3.0f;
                 auto diffBtn = [&](const char* name, game::Difficulty d, ImVec4 activeCol, ImVec4 hoverCol) {
@@ -782,19 +1692,18 @@ HudActions drawGameHudAndProfiler(
                     ImGui::PopStyleColor(3);
                 };
 
-                diffBtn("FACIL",   game::Difficulty::Easy,   ImVec4(0.16f, 0.58f, 0.32f, 1.0f), ImVec4(0.20f, 0.68f, 0.38f, 1.0f));
+                diffBtn("FÁCIL",   game::Difficulty::Easy,   ImVec4(0.16f, 0.58f, 0.32f, 1.0f), ImVec4(0.20f, 0.68f, 0.38f, 1.0f));
                 ImGui::SameLine(0.0f, 8.0f);
                 diffBtn("MEDIO",   game::Difficulty::Medium, ImVec4(0.84f, 0.54f, 0.10f, 1.0f), ImVec4(0.94f, 0.64f, 0.16f, 1.0f));
                 ImGui::SameLine(0.0f, 8.0f);
-                diffBtn("DIFICIL", game::Difficulty::Hard,   ImVec4(0.78f, 0.18f, 0.18f, 1.0f), ImVec4(0.90f, 0.24f, 0.24f, 1.0f));
+                diffBtn("DIFÍCIL", game::Difficulty::Hard,   ImVec4(0.78f, 0.18f, 0.18f, 1.0f), ImVec4(0.90f, 0.24f, 0.24f, 1.0f));
 
                 ImGui::Spacing();
                 ImGui::Spacing();
 
-                // Hero PLAY / RESUME button
-                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.16f, 0.56f, 0.82f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.66f, 0.92f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.12f, 0.48f, 0.72f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.54f, 0.78f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.64f, 0.88f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.10f, 0.46f, 0.68f, 1.0f));
                 const char* playLabel = state.hasStartedOnce ? "REANUDAR" : "JUGAR";
                 if (ImGui::Button(playLabel, ImVec2(-1.0f, 48.0f))) {
                     state.showMainMenu = false;
@@ -839,29 +1748,27 @@ HudActions drawGameHudAndProfiler(
                 ImGui::PopStyleColor(3);
 
                 ImGui::Spacing();
-                drawCenteredText(ImGui::GetFont(), 13.0f, "WASD o Click der.: Mover  |  Q/E/F/R  |  F1: Profiler", ImVec4(0.62f, 0.70f, 0.78f, 0.78f));
+                drawCenteredText(uiFont, 12.5f, "WASD o Click der.: Mover · Q/E/F/R · 25 Q = x2 · F1: Profiler", ImVec4(0.62f, 0.72f, 0.80f, 0.82f));
             } else if (state.menuScreen == MenuScreen::Leaderboard) {
-                // === TOP 10 LEADERBOARD SUBMENU ===
-                if (drawLeaderboardContent(state, actions, titleFont, "<  VOLVER AL MENU")) {
+                if (drawLeaderboardContent(state, actions, titleFont, "<  VOLVER AL MENÚ")) {
                     state.menuScreen = MenuScreen::Main;
                 }
             } else {
-                // === CLEAN SETTINGS & KEYBINDS SUBMENU ===
                 drawCenteredText(titleFont, 26.0f, "CONTROLES Y AJUSTES", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                drawCenteredText(ImGui::GetFont(), 13.0f, "Movimiento: WASD (suelta para frenar) o Click Derecho", ImVec4(0.66f, 0.82f, 0.94f, 0.92f));
+                drawCenteredText(uiFont, 13.0f, "Movimiento: WASD (suelta para frenar) o Click Derecho", ImVec4(0.66f, 0.82f, 0.94f, 0.92f));
                 ImGui::Spacing();
 
                 if (ImGui::BeginTable("##Keybinds", 2, ImGuiTableFlags_SizingStretchProp)) {
-                    ImGui::TableSetupColumn("Accion", ImGuiTableColumnFlags_WidthStretch);
+                    ImGui::TableSetupColumn("Acción", ImGuiTableColumnFlags_WidthStretch);
                     ImGui::TableSetupColumn("Tecla", ImGuiTableColumnFlags_WidthFixed, 154.0f);
 
                     drawRebindRow("Bola de Fuego",          settings.keys.castQ,          RebindAction::CastQ,          state);
                     drawRebindRow("Destello Arcano",        settings.keys.castE,          RebindAction::CastE,          state);
-                    drawRebindRow("Flash Instantaneo (LoL)",settings.keys.castF,          RebindAction::CastF,          state);
+                    drawRebindRow("Flash Instantáneo (LoL)",settings.keys.castF,          RebindAction::CastF,          state);
                     drawRebindRow("Caos Ultimate (30s)",    settings.keys.castR,          RebindAction::CastR,          state);
                     drawRebindRow("Detener Click Der.",     settings.keys.stopMove,       RebindAction::StopMove,       state);
                     drawRebindRow("Hitboxes",               settings.keys.toggleHitboxes, RebindAction::ToggleHitboxes, state);
@@ -880,12 +1787,11 @@ HudActions drawGameHudAndProfiler(
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                // Graphics / Low-Spec Resolution Preset Selector (accessible to everyone!)
-                drawCenteredText(ImGui::GetFont(), 14.0f, "GRAFICOS Y RESOLUCION", ImVec4(0.76f, 0.82f, 0.88f, 0.90f));
+                drawCenteredText(uiFont, 14.0f, "GRÁFICOS Y RESOLUCIÓN", ImVec4(0.76f, 0.82f, 0.88f, 0.90f));
                 ImGui::Spacing();
                 const float qGap = 5.0f;
                 const float qBtnW = (ImGui::GetContentRegionAvail().x - qGap * 4.0f) / 5.0f;
-                ImGui::PushFont(ImGui::GetFont(), 14.0f);
+                ImGui::PushFont(uiFont, 14.0f);
                 for (int qi = 0; qi < sim::kQualityPresetCount; ++qi) {
                     if (qi > 0) ImGui::SameLine(0.0f, qGap);
                     const bool sel = (tuning.qualityPreset == qi);
@@ -916,9 +1822,9 @@ HudActions drawGameHudAndProfiler(
                 {
                     const auto& qp = sim::kQualityPresets[std::clamp(tuning.qualityPreset, 0, sim::kQualityPresetCount - 1)];
                     char qInfo[128];
-                    std::snprintf(qInfo, sizeof(qInfo), "%ux%u  |  Fluido %ux%u  |  %uk part.",
+                    std::snprintf(qInfo, sizeof(qInfo), "%ux%u · Fluido %ux%u · %uk part.",
                                   qp.simWidth, qp.simHeight, qp.fluidWidth, qp.fluidHeight, qp.particleCount / 1000u);
-                    drawCenteredText(ImGui::GetFont(), 13.0f, qInfo, ImVec4(0.62f, 0.78f, 0.90f, 0.88f));
+                    drawCenteredText(uiFont, 13.0f, qInfo, ImVec4(0.62f, 0.78f, 0.90f, 0.88f));
                 }
 
                 ImGui::Spacing();
@@ -941,7 +1847,7 @@ HudActions drawGameHudAndProfiler(
 
                 ImGui::Spacing();
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.48f, 0.72f, 1.0f));
-                if (ImGui::Button("<  VOLVER AL MENU", ImVec2(-1.0f, 40.0f))) {
+                if (ImGui::Button("<  VOLVER AL MENÚ", ImVec2(-1.0f, 40.0f))) {
                     state.menuScreen = MenuScreen::Main;
                     state.rebinding = RebindAction::None;
                 }
@@ -949,99 +1855,243 @@ HudActions drawGameHudAndProfiler(
             }
         }
         ImGui::End();
+        ImGui::PopStyleVar();
     }
 
-    // --- 3. Game Over Overlay (with alias switching & Top 10 access) ---
+    // --- 3. Game Over Statistics & Prorated Final Score Modal ---
     if (!world.isAlive() && !state.showMainMenu) {
-        bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(18, 4, 6, 110));
-        ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.48f}, ImGuiCond_Always, {0.5f, 0.5f});
-        const float goWinW = state.showGameOverLeaderboard ? 560.0f : 400.0f;
+        bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(8, 6, 14, 145));
+        ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.49f}, ImGuiCond_Always, {0.5f, 0.5f});
+        const float goWinW = state.showGameOverLeaderboard ? 560.0f : 504.0f;
         ImGui::SetNextWindowSize({goWinW, 0.0f}, ImGuiCond_Always);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(goWinW, 0.0f), ImVec2(goWinW, std::max(320.0f, disp.y - 36.0f)));
-        ImGui::SetNextWindowBgAlpha(0.95f);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(goWinW, 0.0f), ImVec2(goWinW, std::max(340.0f, disp.y - 28.0f)));
+        ImGui::SetNextWindowBgAlpha(0.96f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f, 16.0f));
         ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                  ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+
         if (ImGui::Begin("##GameOver", nullptr, flags)) {
-            drawGoldTopAccent();
+            drawModalSanctuaryChrome();
+            ImDrawList* wdl = ImGui::GetWindowDrawList();
 
             if (state.showGameOverLeaderboard) {
                 if (drawLeaderboardContent(state, actions, titleFont, "<  VOLVER A RESULTADOS")) {
                     state.showGameOverLeaderboard = false;
                 }
             } else {
-                drawCenteredText(titleFont, 34.0f, "DERROTADO", ImVec4(1.0f, 0.34f, 0.24f, 1.0f));
+                const auto br = (state.lastRunBreakdown.kills > 0u || state.lastRunBreakdown.finalScore > 0u || state.lastRunBreakdown.distanceKm > 0.0f)
+                    ? state.lastRunBreakdown
+                    : world.computeFinalScore();
 
-                if (state.lastRunWasPractice) {
-                    drawCenteredText(ImGui::GetFont(), 13.5f, "Modo practica (no guardado en ranking)",
-                                     ImVec4(0.76f, 0.72f, 0.62f, 0.92f));
-                } else if (state.lastRunWasNewBest) {
-                    drawCenteredText(ImGui::GetFont(), 15.0f, "NUEVO RECORD GLOBAL! (#1)",
-                                     ImVec4(1.00f, 0.86f, 0.30f, 1.0f));
-                } else if (world.score() > 0 && state.lastSavedRunRank >= 1 && state.lastSavedRunRank <= 10) {
-                    char rankBadge[64];
-                    std::snprintf(rankBadge, sizeof(rankBadge), "ENTRASTE AL TOP 10!  (Puesto #%d)", state.lastSavedRunRank);
-                    drawCenteredText(ImGui::GetFont(), 15.0f, rankBadge, ImVec4(0.45f, 0.92f, 1.00f, 1.0f));
+                // 1. Header + Filigree Rule
+                drawCenteredText(titleFont, 30.0f, "DERROTADO", ImVec4(0.95f, 0.28f, 0.28f, 1.0f));
+                {
+                    const ImVec2 cp = ImGui::GetCursorScreenPos();
+                    const float availW = ImGui::GetContentRegionAvail().x;
+                    drawFiligreeRule(wdl, cp.x + availW * 0.5f, cp.y + 2.0f, 165.0f, kGoldAntique, 0.92f);
+                    ImGui::Dummy(ImVec2(availW, 9.0f));
                 }
 
-                ImGui::Spacing();
-                ImGui::Separator();
-                ImGui::Spacing();
+                // 2. Hero Prorated Final Score Plaque (with 0.65s count-up!)
+                {
+                    const float availW = ImGui::GetContentRegionAvail().x;
+                    const float heroH = 84.0f;
+                    const ImVec2 pMin = ImGui::GetCursorScreenPos();
+                    const ImVec2 pMax{pMin.x + availW, pMin.y + heroH};
+                    const float hCx = pMin.x + availW * 0.5f;
 
-                char timeBuf[24];
-                formatDuration(world.survivalTime(), timeBuf, sizeof(timeBuf));
-                char stats[128];
-                std::snprintf(stats, sizeof(stats), "Puntuacion: %u   |   Tiempo: %s", world.score(), timeBuf);
-                drawCenteredText(ImGui::GetFont(), 18.0f, stats, ImVec4(1.0f, 0.96f, 0.85f, 1.0f));
-                std::snprintf(stats, sizeof(stats), "%s  |  Mejor: %u",
-                              game::difficultyLabel(world.difficulty()), world.bestScore());
-                drawCenteredText(ImGui::GetFont(), 14.5f, stats, ImVec4(0.76f, 0.82f, 0.88f, 0.92f));
+                    drawChamferPanel(wdl, pMin, pMax, 8.0f, IM_COL32(34, 28, 16, 240), IM_COL32(14, 16, 24, 242), kGoldAntique, 1.5f, false);
+                    drawCornerClasps(wdl, pMin, pMax, 8.0f, 10.0f, kGoldBright);
 
-                ImGui::Spacing();
-                ImGui::Separator();
-                ImGui::Spacing();
+                    const char* lbl = "PUNTAJE FINAL PRORRATEADO";
+                    const ImVec2 lSz = uiFont->CalcTextSizeA(11.0f, FLT_MAX, 0.0f, lbl);
+                    wdl->AddText(uiFont, 11.0f, {hCx - lSz.x * 0.5f, pMin.y + 6.0f}, kGoldAntique, lbl);
 
-                // Change alias right after finishing a match (for next player or to fix this run's alias)
+                    const float countT = easeOutCubic(std::clamp(state.gameOverRevealTimer / 0.65f, 0.0f, 1.0f));
+                    const auto shownFinal = static_cast<std::uint32_t>(std::lround(static_cast<double>(br.finalScore) * static_cast<double>(countT)));
+                    char finBuf[32];
+                    std::snprintf(finBuf, sizeof(finBuf), "%u", shownFinal);
+                    const ImVec2 fSz = titleFont->CalcTextSizeA(44.0f, FLT_MAX, 0.0f, finBuf);
+                    wdl->AddText(titleFont, 44.0f, {hCx - fSz.x * 0.5f + 2.0f, pMin.y + 18.0f}, IM_COL32(0, 0, 0, 225), finBuf);
+                    wdl->AddText(titleFont, 44.0f, {hCx - fSz.x * 0.5f, pMin.y + 16.0f}, IM_COL32(255, 242, 184, 255), finBuf);
+
+                    // Achievement pill
+                    char badgeBuf[80] = "";
+                    ImU32 badgeBg = IM_COL32(24, 30, 42, 230);
+                    ImU32 badgeRim = kGoldMuted;
+                    ImU32 badgeTxt = kTextSlate;
+                    bool goldDiamonds = false;
+                    if (state.lastRunWasPractice) {
+                        std::snprintf(badgeBuf, sizeof(badgeBuf), "MODO PRÁCTICA (NO GUARDADO)");
+                    } else if (state.lastRunWasNewBest) {
+                        std::snprintf(badgeBuf, sizeof(badgeBuf), "NUEVO RÉCORD GLOBAL (#1)");
+                        badgeBg = IM_COL32(66, 46, 12, 240);
+                        badgeRim = kSolarGold;
+                        badgeTxt = kGoldBright;
+                        goldDiamonds = true;
+                    } else if (br.finalScore > 0u && state.lastSavedRunRank >= 1 && state.lastSavedRunRank <= 10) {
+                        std::snprintf(badgeBuf, sizeof(badgeBuf), "ENTRASTE AL TOP 10 · PUESTO #%d", state.lastSavedRunRank);
+                        badgeBg = IM_COL32(12, 46, 56, 240);
+                        badgeRim = kTealArcane;
+                        badgeTxt = kTealBright;
+                    } else {
+                        std::snprintf(badgeBuf, sizeof(badgeBuf), "MEJOR HISTÓRICO: %u PTS", world.bestScore());
+                    }
+
+                    const ImVec2 bSz = uiFont->CalcTextSizeA(11.5f, FLT_MAX, 0.0f, badgeBuf);
+                    const float pillW = bSz.x + (goldDiamonds ? 34.0f : 20.0f);
+                    const ImVec2 pbMin{hCx - pillW * 0.5f, pMax.y - 22.0f};
+                    const ImVec2 pbMax{hCx + pillW * 0.5f, pMax.y - 4.0f};
+                    drawChamferPanel(wdl, pbMin, pbMax, 4.0f, badgeBg, kObsidianDeep, badgeRim, 1.1f, false);
+                    wdl->AddText(uiFont, 11.5f, {hCx - bSz.x * 0.5f, pbMin.y + 2.0f}, badgeTxt, badgeBuf);
+                    if (goldDiamonds) {
+                        drawDiamond(wdl, {pbMin.x + 9.0f, (pbMin.y + pbMax.y) * 0.5f}, 3.2f, 3.2f, kSolarGold);
+                        drawDiamond(wdl, {pbMax.x - 9.0f, (pbMin.y + pbMax.y) * 0.5f}, 3.2f, 3.2f, kSolarGold);
+                    }
+
+                    ImGui::Dummy(ImVec2(availW, heroH + 6.0f));
+                }
+
+                // 3. 2x2 Stat Card Grid (Kills, Max Streak Q, Distance km, Survival Time)
+                {
+                    const float availW = ImGui::GetContentRegionAvail().x;
+                    const float gutter = 8.0f;
+                    const float cardW = (availW - gutter) * 0.5f;
+                    const float cardH = 66.0f;
+                    const ImVec2 gridPos = ImGui::GetCursorScreenPos();
+
+                    // Card 1: Objetivos asesinados
+                    char killsVal[24], killsSub[48];
+                    std::snprintf(killsVal, sizeof(killsVal), "%u", br.kills);
+                    std::snprintf(killsSub, sizeof(killsSub), "+%u pts combate", br.combatScore);
+                    drawStatCard(wdl, uiFont, titleFont,
+                                 gridPos, {gridPos.x + cardW, gridPos.y + cardH},
+                                 kGoldAntique, "OBJETIVOS ASESINADOS", killsVal, kTextIvory, killsSub, kGoldBright);
+
+                    // Card 2: Mayor racha de skillshots (Q)
+                    const bool reachedX2 = (br.bestStreak >= cfg.skillshotStreakThreshold);
+                    char strVal[24], strSub[48];
+                    std::snprintf(strVal, sizeof(strVal), "%u", br.bestStreak);
+                    std::snprintf(strSub, sizeof(strSub), "+%u bono precisión", br.streakBonus);
+                    drawStatCard(wdl, uiFont, titleFont,
+                                 {gridPos.x + cardW + gutter, gridPos.y},
+                                 {gridPos.x + availW, gridPos.y + cardH},
+                                 reachedX2 ? kSolarGold : kTealArcane,
+                                 "MAYOR RACHA (Q)", strVal, reachedX2 ? kSolarGold : kTextIvory,
+                                 strSub, kAmberFire, reachedX2);
+
+                    // Card 3: Distancia recorrida (km) + Kiting rating tier
+                    const char* kiteTier = "Estático";
+                    ImU32 kiteCol = IM_COL32(240, 110, 100, 255);
+                    if (br.activeMoveRatio >= 0.78f) {
+                        kiteTier = "Maestro Kiter";
+                        kiteCol = IM_COL32(78, 240, 186, 255);
+                    } else if (br.activeMoveRatio >= 0.55f) {
+                        kiteTier = "Ágil";
+                        kiteCol = IM_COL32(92, 228, 242, 255);
+                    } else if (br.activeMoveRatio >= 0.30f) {
+                        kiteTier = "Moderado";
+                        kiteCol = kGoldAntique;
+                    }
+                    char kmVal[24], kmSub[64];
+                    std::snprintf(kmVal, sizeof(kmVal), "%.2f km", br.distanceKm);
+                    std::snprintf(kmSub, sizeof(kmSub), "%s · %.2fx", kiteTier, br.mobilityMultiplier);
+                    drawStatCard(wdl, uiFont, titleFont,
+                                 {gridPos.x, gridPos.y + cardH + gutter},
+                                 {gridPos.x + cardW, gridPos.y + cardH * 2.0f + gutter},
+                                 kTealArcane, "DISTANCIA RECORRIDA", kmVal, kTealBright, kmSub, kiteCol);
+
+                    // Card 4: Tiempo sobrevivido & Dificultad
+                    char timeVal[24], timeSub[64];
+                    formatDuration(world.survivalTime(), timeVal, sizeof(timeVal));
+                    std::snprintf(timeSub, sizeof(timeSub), "%s · Mejor: %u", game::difficultyLabel(world.difficulty()), world.bestScore());
+                    drawStatCard(wdl, uiFont, titleFont,
+                                 {gridPos.x + cardW + gutter, gridPos.y + cardH + gutter},
+                                 {gridPos.x + availW, gridPos.y + cardH * 2.0f + gutter},
+                                 difficultyColorU32(world.difficulty()),
+                                 "TIEMPO SOBREVIVIDO", timeVal, kTextIvory, timeSub, difficultyColorU32(world.difficulty()));
+
+                    ImGui::Dummy(ImVec2(availW, cardH * 2.0f + gutter + 6.0f));
+                }
+
+                // 4. 1-Line Transparent Color-Coded Proration Formula Ribbon
+                {
+                    const float availW = ImGui::GetContentRegionAvail().x;
+                    const float ribH = 28.0f;
+                    const ImVec2 rMin = ImGui::GetCursorScreenPos();
+                    const ImVec2 rMax{rMin.x + availW, rMin.y + ribH};
+                    drawChamferPanel(wdl, rMin, rMax, 5.0f, IM_COL32(28, 24, 16, 236), kObsidianDeep, kGoldMuted, 1.1f, false);
+
+                    char p1[32], p2[32], p3[32], p4[32];
+                    std::snprintf(p1, sizeof(p1), "(%u combate", br.combatScore);
+                    std::snprintf(p2, sizeof(p2), " + %u racha)", br.streakBonus);
+                    std::snprintf(p3, sizeof(p3), " × %.2fx mov", br.mobilityMultiplier);
+                    std::snprintf(p4, sizeof(p4), " = %u pts", br.finalScore);
+
+                    const float fp = 12.5f;
+                    const float w1 = uiFont->CalcTextSizeA(fp, FLT_MAX, 0.0f, p1).x;
+                    const float w2 = uiFont->CalcTextSizeA(fp, FLT_MAX, 0.0f, p2).x;
+                    const float w3 = uiFont->CalcTextSizeA(fp, FLT_MAX, 0.0f, p3).x;
+                    const float w4 = uiFont->CalcTextSizeA(fp, FLT_MAX, 0.0f, p4).x;
+                    float fx = rMin.x + (availW - (w1 + w2 + w3 + w4)) * 0.5f;
+                    const float fy = rMin.y + (ribH - 13.0f) * 0.5f;
+                    wdl->AddText(uiFont, fp, {fx, fy}, kGoldBright, p1); fx += w1;
+                    wdl->AddText(uiFont, fp, {fx, fy}, kAmberFire,  p2); fx += w2;
+                    wdl->AddText(uiFont, fp, {fx, fy}, kTealBright, p3); fx += w3;
+                    wdl->AddText(uiFont, fp, {fx, fy}, kSolarGold,  p4);
+
+                    ImGui::Dummy(ImVec2(availW, ribH + 6.0f));
+                }
+
+                // 5. Inline Alias Switcher & Action Buttons
                 drawInlineAliasSection(state, actions, "gameover", !state.lastRunWasPractice);
-
-                ImGui::Spacing();
                 ImGui::Spacing();
 
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.82f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.66f, 0.92f, 1.0f));
-                if (ImGui::Button("JUGAR DE NUEVO  [SPACE]", ImVec2(-1.0f, 44.0f))) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.44f, 0.60f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.56f, 0.75f, 1.0f));
+                if (ImGui::Button("JUGAR DE NUEVO  [SPACE]", ImVec2(-1.0f, 40.0f))) {
                     state.editingAlias = false;
                     actions.requestRestart = true;
                 }
                 ImGui::PopStyleColor(2);
 
-                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.32f, 0.24f, 0.08f, 0.96f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.48f, 0.36f, 0.12f, 1.00f));
+                const float halfW = (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f;
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.30f, 0.22f, 0.07f, 0.96f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.46f, 0.34f, 0.11f, 1.00f));
                 ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1.00f, 0.90f, 0.52f, 1.00f));
-                if (ImGui::Button("RANKING TOP 10", ImVec2(-1.0f, 36.0f))) {
+                if (ImGui::Button("RANKING TOP 10", ImVec2(halfW, 34.0f))) {
                     state.editingAlias = false;
                     state.showGameOverLeaderboard = true;
                 }
                 ImGui::PopStyleColor(3);
 
-                if (ImGui::Button("MENU  [ESC]", ImVec2(-1.0f, 34.0f))) {
+                ImGui::SameLine(0.0f, 8.0f);
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.10f, 0.16f, 0.24f, 0.96f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.25f, 0.37f, 1.00f));
+                if (ImGui::Button("MENÚ  [ESC]", ImVec2(halfW, 34.0f))) {
                     state.editingAlias = false;
                     state.showGameOverLeaderboard = false;
                     state.showMainMenu = true;
                     state.menuScreen = MenuScreen::Main;
                 }
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.16f, 0.18f, 0.96f));
-                if (ImGui::Button("SALIR DEL JUEGO", ImVec2(-1.0f, 34.0f))) {
+                ImGui::PopStyleColor(2);
+
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.46f, 0.11f, 0.14f, 0.96f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.62f, 0.16f, 0.20f, 1.00f));
+                if (ImGui::Button("SALIR DEL JUEGO", ImVec2(-1.0f, 30.0f))) {
                     actions.requestQuit = true;
                 }
-                ImGui::PopStyleColor();
+                ImGui::PopStyleColor(2);
             }
         }
         ImGui::End();
+        ImGui::PopStyleVar(2);
     }
 
     // --- 4. Collapsible Vulkan GPU Profiler & Tuning Drawer (F1 / Tab) ---
     if (state.showProfilerPanel) {
-        ImGui::SetNextWindowPos({14.0f, 52.0f}, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowPos({14.0f, 100.0f}, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({375.0f, 0.0f}, ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Sandshot - Vulkan GPU Profiler [F1]", &state.showProfilerPanel)) {
             const auto& t = engine.gpuTimings();
@@ -1051,15 +2101,16 @@ HudActions drawGameHudAndProfiler(
                         engine.simWidth(), engine.simHeight(),
                         static_cast<double>(engine.simWidth()) * engine.simHeight() / 1e6,
                         engine.fluidWidth(), engine.fluidHeight());
-            ImGui::Text("NPCs: %zu | Agua: %.0f%% | ValErr: %u",
-                        world.npcs().size(), world.waterFillFraction() * 100.0f, engine.validationErrors());
+            ImGui::Text("NPCs: %zu | Bajas: %u | Racha Q: %u | Agua: %.0f%% | ValErr: %u",
+                        world.npcs().size(), world.kills(), world.skillshotStreak(),
+                        world.waterFillFraction() * 100.0f, engine.validationErrors());
 
             ImGui::SeparatorText("Vulkan Timestamp Queries (ms)");
             auto passBar = [&](const char* label, float ms) {
-                char ov[32];
-                std::snprintf(ov, sizeof(ov), "%.3f ms", ms);
+                char ovTxt[32];
+                std::snprintf(ovTxt, sizeof(ovTxt), "%.3f ms", ms);
                 const float frac = std::clamp(ms / 8.0f, 0.0f, 1.0f);
-                ImGui::ProgressBar(frac, ImVec2(140.0f, 0.0f), ov);
+                ImGui::ProgressBar(frac, ImVec2(140.0f, 0.0f), ovTxt);
                 ImGui::SameLine();
                 ImGui::TextUnformatted(label);
             };

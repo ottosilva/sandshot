@@ -18,6 +18,9 @@ struct ScoreEntry {
     float survivalTime{0.0f};
     game::Difficulty difficulty{game::Difficulty::Medium};
     std::uint32_t rocksBroken{0};
+    std::uint32_t kills{0};
+    std::uint32_t bestStreak{0};
+    float distanceKm{0.0f};
     std::string createdAt;
 };
 
@@ -50,7 +53,10 @@ public:
         std::uint32_t score,
         float survivalTime,
         game::Difficulty difficulty,
-        std::uint32_t rocksBroken
+        std::uint32_t rocksBroken,
+        std::uint32_t kills = 0,
+        std::uint32_t bestStreak = 0,
+        float distanceKm = 0.0f
     );
 
     // Reassigns the alias of an already-recorded match (e.g., after changing alias at Game Over).

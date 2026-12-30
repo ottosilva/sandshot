@@ -30,6 +30,7 @@ public:
 
     std::vector<VisualEvent> consumeEvents();
     std::vector<AudioCue> consumeAudioCues();
+    std::vector<HudNotice> consumeHudNotices();
     std::vector<HitboxDebug> collectHitboxes() const;
 
     // Signals VulkanEngine to refresh obstacle SDF
@@ -46,7 +47,15 @@ public:
     bool isAlive() const { return m_alive; }
     bool isAwakened() const { return false; } // Kept for interface simplicity; Q/E no longer gain Awakened buffs
     int extraLives() const { return m_extraLives; }
-    std::uint32_t nextHeartScore() const { return m_nextHeartScore; }
+    int totalHearts() const { return m_alive ? (1 + m_extraLives) : 0; }
+    std::uint32_t kills() const { return m_kills; }
+    std::uint32_t nextHeartKills() const { return m_nextHeartKills; }
+    std::uint32_t skillshotStreak() const { return m_skillshotStreak; }
+    std::uint32_t bestSkillshotStreak() const { return m_bestSkillshotStreak; }
+    bool isDoubleScoreActive() const { return m_skillshotStreak >= m_config.skillshotStreakThreshold; }
+    std::uint32_t pointsPerKill() const { return isDoubleScoreActive() ? 2u : 1u; }
+    float distanceKm() const { return m_distanceUnits / std::max(1.0f, m_config.unitsPerKm); }
+    FinalScoreBreakdown computeFinalScore() const;
     float activeRCooldownMax() const { return m_config.rCooldown; }
     std::uint32_t score() const { return m_score; }
     std::uint32_t bestScore() const { return m_bestScore; }
@@ -67,6 +76,7 @@ public:
 
 private:
     void applyDifficultyConfig(Difficulty diff);
+    void registerNpcKill(Vec2 npcPos, Vec2 awayDir, float audioGain = 0.88f, bool emitDeathSfx = true);
     void checkHeartMilestone();
     void spawnHeartPickup();
     void triggerReviveExplosion();
@@ -87,6 +97,7 @@ private:
     std::vector<RockObstacle> m_rocks; // Intentionally empty (destructible rocks removed)
     std::vector<VisualEvent> m_events;
     std::vector<AudioCue> m_audioCues;
+    std::vector<HudNotice> m_hudNotices;
     HeartPickup m_heart{};
 
     std::array<float, kWaterStations> m_waterFill{};
@@ -95,7 +106,11 @@ private:
     bool m_alive{true};
     int m_extraLives{0};
     int m_pendingHeartSpawns{0};
-    std::uint32_t m_nextHeartScore{50};
+    std::uint32_t m_kills{0};
+    std::uint32_t m_nextHeartKills{100};
+    std::uint32_t m_skillshotStreak{0};
+    std::uint32_t m_bestSkillshotStreak{0};
+    float m_distanceUnits{0.0f};
     bool m_autoSpawn{true};
     bool m_godMode{false};
     bool m_obstaclesDirty{false};

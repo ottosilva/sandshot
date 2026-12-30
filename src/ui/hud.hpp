@@ -5,6 +5,7 @@
 #include "game/world.hpp"
 #include "vk/vulkan_engine.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -27,6 +28,30 @@ enum class MenuScreen : int {
     Main = 0,
     Settings = 1,
     Leaderboard = 2,
+};
+
+enum class CalloutKind : int {
+    None = 0,
+    StreakBroken = 1,
+    HeartCollected = 2,
+    HeartSpawned = 3,
+    Overdrive25 = 4,
+    HeartRevive = 5,
+};
+
+struct ScorePip {
+    int delta{0};
+    float age{0.0f};
+    float jitterX{0.0f};
+    bool active{false};
+};
+
+struct HudCallout {
+    CalloutKind kind{CalloutKind::None};
+    std::string title;
+    std::string sub;
+    float age{0.0f};
+    float duration{2.0f};
 };
 
 struct HudActions {
@@ -70,12 +95,43 @@ struct HudState {
     int lastSavedRunRank{0};
     bool lastRunWasNewBest{false};
     bool lastRunWasPractice{false};
+    game::FinalScoreBreakdown lastRunBreakdown{};
 
     // Cached SQLite Top 10 leaderboard & recent players
     int leaderboardFilter{-1}; // -1=All, 0=Easy, 1=Medium, 2=Hard
     std::vector<core::ScoreEntry> topScores;
     std::vector<std::string> recentAliases;
+
+    // Live Twilight Sanctuary HUD micro-animation state (zero heap churn)
+    std::uint32_t prevScore{0};
+    float scorePopTimer{0.0f};
+    std::array<ScorePip, 6> scorePips{};
+    int nextScorePip{0};
+
+    int prevTotalHearts{1};
+    int brokenHeartSlot{0};
+    float heartGainTimer{0.0f};
+    float heartBreakTimer{0.0f};
+
+    std::uint32_t prevStreak{0};
+    std::uint32_t brokenStreakCount{0};
+    float streakHitTimer{0.0f};
+    float streakBreakTimer{0.0f};
+    float overdriveBlend{0.0f};
+
+    HudCallout activeCallout{};
+    HudCallout pendingCallout{};
+
+    float prevCooldowns[4]{0.0f, 0.0f, 0.0f, 0.0f};
+    float slotReadyFlash[4]{0.0f, 0.0f, 0.0f, 0.0f};
+    float prevDistanceKm{0.0f};
+    float moveActivitySmoothed{0.0f};
+    float gameOverRevealTimer{0.0f};
+    bool wasAliveLastFrame{true};
 };
+
+void resetHudRunAnimations(HudState& state);
+void pushHudNotice(HudState& state, const game::HudNotice& notice);
 
 HudActions drawGameHudAndProfiler(
     game::ArenaWorld& world,

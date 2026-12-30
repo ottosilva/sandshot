@@ -185,6 +185,7 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_rocks.clear();
     m_events.clear();
     m_audioCues.clear();
+    m_hudNotices.clear();
     m_waterFill.fill(1.0f);
     m_waterHeat.fill(0.0f);
 
@@ -193,7 +194,11 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_alive = true;
     m_extraLives = 0;
     m_pendingHeartSpawns = 0;
-    m_nextHeartScore = m_config.heartScoreInterval;
+    m_kills = 0;
+    m_nextHeartKills = m_config.heartKillsInterval;
+    m_skillshotStreak = 0;
+    m_bestSkillshotStreak = 0;
+    m_distanceUnits = 0.0f;
     m_heart = HeartPickup{};
     m_score = 0;
     m_survivalTime = 0.0f;
@@ -292,11 +297,45 @@ void ArenaWorld::updateWater(float dt) {
     }
 }
 
+FinalScoreBreakdown ArenaWorld::computeFinalScore() const {
+    FinalScoreBreakdown out{};
+    out.kills = m_kills;
+    out.combatScore = m_score;
+    out.bestStreak = m_bestSkillshotStreak;
+    out.streakBonus = m_bestSkillshotStreak * 2u;
+    out.distanceKm = distanceKm();
+
+    const float maxPossibleDist = std::max(1.0f, m_survivalTime * m_config.playerSpeed);
+    out.activeMoveRatio = std::clamp(m_distanceUnits / maxPossibleDist, 0.0f, 1.0f);
+    // Proration multiplier: 0.65x if completely stationary, ~1.00x average kiting, up to 1.25x constant kiting
+    out.mobilityMultiplier = 0.65f + 0.60f * out.activeMoveRatio;
+
+    if (m_kills == 0u) {
+        out.finalScore = 0u;
+    } else {
+        const double raw = static_cast<double>(out.combatScore + out.streakBonus) * static_cast<double>(out.mobilityMultiplier);
+        out.finalScore = static_cast<std::uint32_t>(std::max(0L, std::lround(raw)));
+    }
+    return out;
+}
+
+void ArenaWorld::registerNpcKill(Vec2 npcPos, Vec2 awayDir, float audioGain, bool emitDeathSfx) {
+    ++m_kills;
+    const std::uint32_t pts = pointsPerKill();
+    m_score += pts;
+    m_bestScore = std::max(m_bestScore, m_score);
+    m_events.push_back({VisualEventKind::NpcDeath, npcPos, npcPos, awayDir, 28.0f, 1.90f});
+    if (emitDeathSfx) {
+        m_audioCues.push_back({AudioCueKind::NpcDeath, npcPos, audioGain});
+    }
+    m_hudNotices.push_back({HudNoticeKind::KillScore, npcPos, pts, pts >= 2u});
+}
+
 void ArenaWorld::checkHeartMilestone() {
-    const std::uint32_t interval = std::max<std::uint32_t>(1u, m_config.heartScoreInterval);
-    while (m_score >= m_nextHeartScore) {
+    const std::uint32_t interval = std::max<std::uint32_t>(1u, m_config.heartKillsInterval);
+    while (m_kills >= m_nextHeartKills) {
         ++m_pendingHeartSpawns;
-        m_nextHeartScore += interval;
+        m_nextHeartKills += interval;
     }
     if (!m_heart.active && m_pendingHeartSpawns > 0) {
         --m_pendingHeartSpawns;
@@ -342,6 +381,7 @@ void ArenaWorld::spawnHeartPickup() {
 
     m_events.push_back({VisualEventKind::HeartSpawn, bestPos, bestPos, {0.0f, -1.0f}, 44.0f, 2.0f});
     m_audioCues.push_back({AudioCueKind::HeartSpawn, bestPos, 0.85f});
+    m_hudNotices.push_back({HudNoticeKind::HeartSpawned, bestPos, m_kills, false});
 }
 
 void ArenaWorld::triggerReviveExplosion() {
@@ -360,6 +400,7 @@ void ArenaWorld::triggerReviveExplosion() {
     constexpr float kReviveBlastR = 460.0f;
     m_events.push_back({VisualEventKind::ReviveExplosion, center, center, m_player.facing, kReviveBlastR * 0.45f, 3.4f});
     m_audioCues.push_back({AudioCueKind::ReviveExplosion, center, 1.0f});
+    m_hudNotices.push_back({HudNoticeKind::ReviveTriggered, center, static_cast<std::uint32_t>(1 + m_extraLives), false});
     m_screenShake = std::max(m_screenShake, 1.25f);
 
     std::vector<Npc> surviving;
@@ -368,9 +409,7 @@ void ArenaWorld::triggerReviveExplosion() {
         const Vec2 d = npc.pos - center;
         const float r = kReviveBlastR + npc.radius;
         if (glm::dot(d, d) <= r * r) {
-            ++m_score;
-            m_bestScore = std::max(m_bestScore, m_score);
-            m_events.push_back({VisualEventKind::NpcDeath, npc.pos, npc.pos, safeNormalize(d), 30.0f, 2.0f});
+            registerNpcKill(npc.pos, safeNormalize(d), 0.70f, false);
         } else {
             surviving.push_back(npc);
         }
@@ -397,6 +436,7 @@ bool ArenaWorld::tryCastQ(Vec2 targetWorld) {
     proj.vel = dir * m_config.qSpeed;
     proj.radius = m_config.qRadius;
     proj.distanceLeft = m_config.qRange;
+    proj.fromPlayerQ = true;
     m_projectiles.push_back(proj);
 
     m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 15.0f, 1.5f});
@@ -496,10 +536,7 @@ bool ArenaWorld::tryCastR() {
         const Vec2 d = npc.pos - center;
         const float r = blastR + npc.radius;
         if (glm::dot(d, d) <= r * r) {
-            ++m_score;
-            m_bestScore = std::max(m_bestScore, m_score);
-            m_events.push_back({VisualEventKind::NpcDeath, npc.pos, npc.pos, safeNormalize(d), 30.0f, 2.0f});
-            m_audioCues.push_back({AudioCueKind::NpcDeath, npc.pos, 0.72f});
+            registerNpcKill(npc.pos, safeNormalize(d), 0.72f, true);
         } else {
             surviving.push_back(npc);
         }
@@ -677,6 +714,7 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     if (input.castF) tryCastF(input.cursorWorld);
     if (input.castQ) tryCastQ(input.cursorWorld);
 
+    const Vec2 walkStart = m_player.pos;
     if (hasWasd && !input.stopMove) {
         const Vec2 dir = safeNormalize(input.moveAxis, m_player.facing);
         const float stepDist = m_config.playerSpeed * dt;
@@ -713,6 +751,7 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     }
 
     m_player.pos = clampToArena(m_player.pos, m_player.radius);
+    m_distanceUnits += glm::length(m_player.pos - walkStart);
 
     // Heart pickup check + continuous shimmering beacon motes while on the ground!
     if (m_heart.active) {
@@ -732,6 +771,7 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
             m_screenShake = std::max(m_screenShake, 0.24f);
             m_events.push_back({VisualEventKind::HeartPickup, m_heart.pos, m_heart.pos, {0.0f, -1.0f}, 68.0f, 2.8f});
             m_audioCues.push_back({AudioCueKind::HeartPickup, m_heart.pos, 1.0f});
+            m_hudNotices.push_back({HudNoticeKind::HeartCollected, m_heart.pos, static_cast<std::uint32_t>(1 + m_extraLives), false});
             checkHeartMilestone();
         }
     }
@@ -751,6 +791,7 @@ void ArenaWorld::updateProjectiles(float dt) {
         proj.age += dt;
 
         const Vec2 dir = safeNormalize(proj.vel);
+        bool hitNpc = false;
         bool destroy = (proj.distanceLeft <= 0.0f) ||
                        proj.pos.x < 6.0f || proj.pos.x > m_config.width - 6.0f ||
                        proj.pos.y < 6.0f || proj.pos.y > m_config.height - 6.0f;
@@ -760,7 +801,18 @@ void ArenaWorld::updateProjectiles(float dt) {
                 if (npcKilled[i]) continue;
                 if (segmentCircleHit(proj.prevPos, proj.pos, m_npcs[i].pos, proj.radius + m_npcs[i].radius)) {
                     npcKilled[i] = true;
+                    hitNpc = true;
                     destroy = true;
+
+                    // Consecutive Q skillshot hit streak! Reaching 25 unlocks x2 points per kill!
+                    if (proj.fromPlayerQ) {
+                        const bool wasX2 = isDoubleScoreActive();
+                        ++m_skillshotStreak;
+                        m_bestSkillshotStreak = std::max(m_bestSkillshotStreak, m_skillshotStreak);
+                        if (!wasX2 && isDoubleScoreActive()) {
+                            m_hudNotices.push_back({HudNoticeKind::StreakX2Activated, m_player.pos, m_skillshotStreak, true});
+                        }
+                    }
 
                     m_events.push_back({VisualEventKind::FireballExplode, proj.prevPos, proj.pos, dir, 34.0f, 2.0f});
                     m_audioCues.push_back({AudioCueKind::FireballImpact, proj.pos, 1.0f});
@@ -778,6 +830,16 @@ void ArenaWorld::updateProjectiles(float dt) {
             }
         }
 
+        // Missed a player Q skillshot -> reset consecutive streak back to 0!
+        if (destroy && !hitNpc && proj.fromPlayerQ && m_skillshotStreak > 0u) {
+            const std::uint32_t lostStreak = m_skillshotStreak;
+            const bool lostX2 = isDoubleScoreActive();
+            m_skillshotStreak = 0u;
+            if (lostStreak >= 3u) {
+                m_hudNotices.push_back({HudNoticeKind::StreakBroken, proj.pos, lostStreak, lostX2});
+            }
+        }
+
         if (!destroy) {
             m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 11.5f, 1.35f});
             survivingProjectiles.push_back(proj);
@@ -790,11 +852,8 @@ void ArenaWorld::updateProjectiles(float dt) {
     survivingNpcs.reserve(m_npcs.size());
     for (std::size_t i = 0; i < m_npcs.size(); ++i) {
         if (npcKilled[i]) {
-            ++m_score;
-            m_bestScore = std::max(m_bestScore, m_score);
             const Vec2 awayDir = safeNormalize(m_npcs[i].pos - m_player.pos);
-            m_events.push_back({VisualEventKind::NpcDeath, m_npcs[i].pos, m_npcs[i].pos, awayDir, 28.0f, 1.85f});
-            m_audioCues.push_back({AudioCueKind::NpcDeath, m_npcs[i].pos, 0.88f});
+            registerNpcKill(m_npcs[i].pos, awayDir, 0.88f, true);
         } else {
             survivingNpcs.push_back(m_npcs[i]);
         }
@@ -895,6 +954,12 @@ std::vector<VisualEvent> ArenaWorld::consumeEvents() {
 std::vector<AudioCue> ArenaWorld::consumeAudioCues() {
     std::vector<AudioCue> out;
     out.swap(m_audioCues);
+    return out;
+}
+
+std::vector<HudNotice> ArenaWorld::consumeHudNotices() {
+    std::vector<HudNotice> out;
+    out.swap(m_hudNotices);
     return out;
 }
 

@@ -77,6 +77,7 @@ public:
     void setQualityPreset(int presetIndex, const std::vector<game::RockObstacle>& rocks);
     void resetTerrain(const std::vector<game::RockObstacle>& rocks);
     bool dumpOutputToPpm(const std::string& path);
+    bool dumpScreenToPpm(const std::string& path);
     bool dumpSpriteAtlasToPpm(const std::string& path);
 
     // Maps SDL window pixel coordinates into logical arena coordinates (960x540)
@@ -164,6 +165,8 @@ private:
     std::vector<VkImage> m_swapchainImages;
     std::vector<VkImageView> m_swapchainViews;
     std::vector<VkSemaphore> m_renderFinishedSemaphores; // per swapchain image!
+    std::uint32_t m_lastSwapIdx{0};
+    bool m_swapchainSupportsTransferSrc{false};
     ViewportRect m_viewport{};
 
     // Frame-in-flight resources

@@ -289,12 +289,20 @@ bool VulkanEngine::initSwapchain() {
     winW = std::max(winW, 64);
     winH = std::max(winH, 64);
 
+    VkSurfaceCapabilitiesKHR surfCaps{};
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_physicalDevice, m_surface, &surfCaps);
+    m_swapchainSupportsTransferSrc = (surfCaps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+    VkImageUsageFlags scUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (m_swapchainSupportsTransferSrc) {
+        scUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    }
+
     vkb::SwapchainBuilder scBuilder{m_physicalDevice, m_device, m_surface};
     scBuilder
         .set_desired_format(VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
         .add_fallback_format(VkSurfaceFormatKHR{VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
         .set_desired_extent(static_cast<std::uint32_t>(winW), static_cast<std::uint32_t>(winH))
-        .add_image_usage_flags(VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+        .add_image_usage_flags(scUsage)
         .set_desired_min_image_count(3);
 
     if (m_vsync) {
@@ -1601,6 +1609,7 @@ void VulkanEngine::renderFrame(
     presentInfo.pImageIndices = &swapIdx;
 
     const VkResult presRes = vkQueuePresentKHR(m_graphicsQueue, &presentInfo);
+    m_lastSwapIdx = swapIdx;
     if (presRes == VK_ERROR_OUT_OF_DATE_KHR || presRes == VK_SUBOPTIMAL_KHR) {
         m_resizePending = true;
     }
@@ -1655,6 +1664,62 @@ bool VulkanEngine::dumpOutputToPpm(const std::string& path) {
         rgb[i * 3 + 0] = px[i * 4 + 0];
         rgb[i * 3 + 1] = px[i * 4 + 1];
         rgb[i * 3 + 2] = px[i * 4 + 2];
+    }
+    ofs.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+    destroyBuffer(staging);
+    return true;
+}
+
+bool VulkanEngine::dumpScreenToPpm(const std::string& path) {
+    if (!m_initialized || !m_swapchainSupportsTransferSrc || m_lastSwapIdx >= m_swapchainImages.size()) {
+        return dumpOutputToPpm(path);
+    }
+    vkDeviceWaitIdle(m_device);
+    VkImage swapImg = m_swapchainImages[m_lastSwapIdx];
+    const std::uint32_t w = m_swapchainExtent.width;
+    const std::uint32_t h = m_swapchainExtent.height;
+    const VkDeviceSize byteSize = static_cast<VkDeviceSize>(w) * h * 4u;
+
+    AllocatedBuffer staging = createBuffer(
+        byteSize,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VMA_MEMORY_USAGE_AUTO,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT
+    );
+
+    immediateSubmit([&](VkCommandBuffer cmd) {
+        cmdImageBarrier(
+            cmd, swapImg,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT
+        );
+        VkBufferImageCopy reg{};
+        reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        reg.imageExtent = {w, h, 1};
+        vkCmdCopyImageToBuffer(cmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &reg);
+        cmdImageBarrier(
+            cmd, swapImg,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0
+        );
+    });
+
+    vmaInvalidateAllocation(m_allocator, staging.allocation, 0, byteSize);
+    std::ofstream ofs(path, std::ios::binary);
+    if (!ofs) {
+        destroyBuffer(staging);
+        return false;
+    }
+    ofs << "P6\n" << w << " " << h << "\n255\n";
+    const auto* px = static_cast<const std::uint8_t*>(staging.allocInfo.pMappedData);
+    const bool isBgra = (m_swapchainFormat == VK_FORMAT_B8G8R8A8_UNORM || m_swapchainFormat == VK_FORMAT_B8G8R8A8_SRGB);
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(w) * h * 3u);
+    for (std::size_t i = 0; i < static_cast<std::size_t>(w) * h; ++i) {
+        rgb[i * 3 + 0] = px[i * 4 + (isBgra ? 2 : 0)];
+        rgb[i * 3 + 1] = px[i * 4 + 1];
+        rgb[i * 3 + 2] = px[i * 4 + (isBgra ? 0 : 2)];
     }
     ofs.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
     destroyBuffer(staging);

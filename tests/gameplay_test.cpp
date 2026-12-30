@@ -90,24 +90,36 @@ void testFInstantFlashAndEUnchanged() {
     check(w.player().invulnTimer <= 0.20f, "E does not grant 4s invulnerability");
 }
 
-void testHeartEvery50AndReviveWithoutBuffs() {
+void testHeartEvery100AndReviveWithoutBuffs() {
     ArenaWorld w(Difficulty::Medium, 99u);
     w.setAutoSpawn(false);
     w.reset(99u);
 
-    check(w.nextHeartScore() == 50u, "First Heart milestone is 50 kills");
+    check(w.nextHeartKills() == 100u, "First Heart milestone is 100 kills");
+    check(w.totalHearts() == 1, "Player starts with 1 base Heart");
 
-    // Spawn 50 NPCs around player and obliterate with R
+    // 50 kills should NOT spawn a Heart yet
     for (int i = 0; i < 50; ++i) {
         const float a = static_cast<float>(i) * 0.12f;
         w.spawnNpcAt(w.player().pos + Vec2{std::cos(a), std::sin(a)} * 90.0f, 10.0f);
     }
-    check(w.tryCastR(), "R kills 50 NPCs");
-    check(w.score() == 50u, "Score reaches 50");
-    check(w.heartPickup().active, "Heart spawns immediately at 50 accumulated kills");
-    check(w.nextHeartScore() == 100u, "Next Heart milestone advances to 100 kills");
+    check(w.tryCastR(), "First R kills 50 NPCs");
+    check(w.kills() == 50u && w.score() == 50u, "50 kills without 25 streak = 50 points");
+    check(!w.heartPickup().active, "Heart does NOT spawn at 50 kills");
 
-    // Move player to pick up the Heart (via F/E blinks or stepping right onto it)
+    // Advance R cooldown and kill 50 more NPCs -> 100 total kills -> Heart spawns!
+    InputState idle{};
+    for (int i = 0; i < 60 * 31; ++i) w.step(1.0f / 60.0f, idle);
+    for (int i = 0; i < 50; ++i) {
+        const float a = static_cast<float>(i) * 0.12f;
+        w.spawnNpcAt(w.player().pos + Vec2{std::cos(a), std::sin(a)} * 90.0f, 10.0f);
+    }
+    check(w.tryCastR(), "Second R kills 50 more NPCs -> 100 kills");
+    check(w.kills() == 100u, "Kills reach 100");
+    check(w.heartPickup().active, "Heart spawns immediately at 100 accumulated kills");
+    check(w.nextHeartKills() == 200u, "Next Heart milestone advances to 200 kills");
+
+    // Move player to pick up the Heart
     const Vec2 hPos = w.heartPickup().pos;
     InputState in{};
     in.cursorWorld = hPos;
@@ -116,10 +128,9 @@ void testHeartEvery50AndReviveWithoutBuffs() {
         w.step(1.0f / 60.0f, in);
         in.rightClickPressed = false;
     }
-    check(!w.heartPickup().active && w.extraLives() == 1, "Picking up Heart grants +1 extra life");
+    check(!w.heartPickup().active && w.extraLives() == 1 && w.totalHearts() == 2, "Picking up Heart grants +1 life (2 Hearts total)");
 
     // Expire any invuln and spawn an enemy directly on player to trigger Heart revive explosion!
-    InputState idle{};
     for (int i = 0; i < 60; ++i) w.step(1.0f / 60.0f, idle);
     w.spawnNpcAt(w.player().pos, 100.0f);
     w.spawnNpcAt(w.player().pos + Vec2{180.0f, 0.0f}, 100.0f);
@@ -127,7 +138,7 @@ void testHeartEvery50AndReviveWithoutBuffs() {
     w.step(1.0f / 60.0f, idle);
 
     check(w.isAlive(), "Player survives fatal hit by consuming Heart extra life");
-    check(w.extraLives() == 0, "Heart extra life is consumed on revive");
+    check(w.extraLives() == 0 && w.totalHearts() == 1, "Heart extra life is consumed on revive (back to 1 Heart)");
     check(!w.isAwakened(), "Revive no longer activates Awakened Q/E buffs");
 
     const auto revEvs = w.consumeEvents();
@@ -149,6 +160,114 @@ void testHeartEvery50AndReviveWithoutBuffs() {
     check(w.tryCastQ(w.player().pos + Vec2{100.0f, 0.0f}), "Q cast succeeds");
     for (int i = 0; i < 30; ++i) w.step(1.0f / 60.0f, idle);
     check(w.npcs().size() == 1u, "Q destroys first NPC and does NOT ricochet to second NPC");
+}
+
+void testSkillshotStreakX2AndMissReset() {
+    ArenaWorld w(Difficulty::Medium, 2025u);
+    w.setAutoSpawn(false);
+    w.setGodMode(true);
+    w.reset(2025u);
+
+    InputState idle{};
+    // Land 24 consecutive Q skillshots -> each gives +1 point (total 24)
+    for (int k = 1; k <= 24; ++k) {
+        w.spawnNpcAt(w.player().pos + Vec2{85.0f, 0.0f}, 0.01f);
+        check(w.tryCastQ(w.player().pos + Vec2{120.0f, 0.0f}), "Q cast in streak succeeds");
+        for (int s = 0; s < 36; ++s) w.step(1.0f / 60.0f, idle);
+    }
+    check(w.skillshotStreak() == 24u, "24 consecutive Q hits give streak 24");
+    check(!w.isDoubleScoreActive(), "Streak 24 is NOT yet x2");
+    check(w.kills() == 24u && w.score() == 24u, "Below 25 streak, kills count by 1 (24 pts)");
+
+    // 25th consecutive Q hit -> unlocks x2! Kill #25 awards +2 points (score = 26)
+    w.consumeHudNotices();
+    w.spawnNpcAt(w.player().pos + Vec2{85.0f, 0.0f}, 0.01f);
+    check(w.tryCastQ(w.player().pos + Vec2{120.0f, 0.0f}), "25th Q cast succeeds");
+    for (int s = 0; s < 36; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.skillshotStreak() == 25u && w.isDoubleScoreActive(), "25 consecutive Q hits activate x2 mode");
+    check(w.kills() == 25u && w.score() == 26u, "25th kill counts for +2 points");
+    const auto notices25 = w.consumeHudNotices();
+    bool sawX2Notice = false;
+    for (const auto& n : notices25) {
+        if (n.kind == HudNoticeKind::StreakX2Activated) sawX2Notice = true;
+    }
+    check(sawX2Notice, "Reaching 25 streak emits StreakX2Activated notice");
+
+    // 26th hit also gives +2 points (score = 28)
+    w.spawnNpcAt(w.player().pos + Vec2{85.0f, 0.0f}, 0.01f);
+    check(w.tryCastQ(w.player().pos + Vec2{120.0f, 0.0f}), "26th Q cast succeeds");
+    for (int s = 0; s < 36; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.skillshotStreak() == 26u && w.score() == 28u, "26th kill counts for +2 points");
+
+    // Casting R (12 radial fireballs that fly off map) must NOT break the player's Q streak!
+    check(w.tryCastR(), "R cast during streak succeeds");
+    for (int s = 0; s < 90; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.skillshotStreak() == 26u && w.isDoubleScoreActive(), "R radial fireballs do NOT break Q streak");
+
+    // Missing a player Q resets streak to 0 and returns kills to +1 point (preserving bestStreak = 26)
+    w.consumeHudNotices();
+    check(w.tryCastQ(w.player().pos + Vec2{0.0f, -200.0f}), "Missed Q fires into empty space");
+    for (int s = 0; s < 90; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.skillshotStreak() == 0u && !w.isDoubleScoreActive(), "Missing a Q resets streak to 0");
+    check(w.bestSkillshotStreak() == 26u, "Best skillshot streak is preserved at 26");
+    const auto missNotices = w.consumeHudNotices();
+    bool sawBroken = false;
+    for (const auto& n : missNotices) {
+        if (n.kind == HudNoticeKind::StreakBroken && n.value == 26u) sawBroken = true;
+    }
+    check(sawBroken, "Missing Q after streak emits StreakBroken notice");
+
+    // Next kill after miss counts as +1 again (score = 29)
+    w.spawnNpcAt(w.player().pos + Vec2{85.0f, 0.0f}, 0.01f);
+    check(w.tryCastQ(w.player().pos + Vec2{120.0f, 0.0f}), "Post-miss Q hits");
+    for (int s = 0; s < 36; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.skillshotStreak() == 1u && w.score() == 29u, "Kill after streak reset counts for +1 point");
+}
+
+void testDistanceKmAndProratedFinalScore() {
+    // Run A: Stationary player (stands still and gets 20 kills)
+    ArenaWorld staticW(Difficulty::Medium, 777u);
+    staticW.setAutoSpawn(false);
+    staticW.setGodMode(true);
+    staticW.reset(777u);
+
+    // Run B: Active kiter (moves continuously while getting the exact same 20 kills!)
+    ArenaWorld kiterW(Difficulty::Medium, 777u);
+    kiterW.setAutoSpawn(false);
+    kiterW.setGodMode(true);
+    kiterW.reset(777u);
+
+    InputState idle{};
+    for (int k = 0; k < 20; ++k) {
+        staticW.spawnNpcAt(staticW.player().pos + Vec2{75.0f, 0.0f}, 0.01f);
+        staticW.tryCastQ(staticW.player().pos + Vec2{120.0f, 0.0f});
+
+        kiterW.spawnNpcAt(kiterW.player().pos + Vec2{75.0f, 0.0f}, 0.01f);
+        kiterW.tryCastQ(kiterW.player().pos + Vec2{120.0f, 0.0f});
+
+        InputState moveIn{};
+        moveIn.moveAxis = ((k % 2) == 0) ? Vec2{0.0f, 1.0f} : Vec2{0.0f, -1.0f};
+        for (int s = 0; s < 36; ++s) {
+            staticW.step(1.0f / 60.0f, idle);
+            kiterW.step(1.0f / 60.0f, moveIn);
+        }
+    }
+
+    // Verify F blink does NOT count as walking km
+    const float kmBeforeBlink = staticW.distanceKm();
+    staticW.tryCastF(staticW.player().pos + Vec2{180.0f, 0.0f});
+    check(std::abs(staticW.distanceKm() - kmBeforeBlink) < 0.0001f, "Instant F blink does not inflate walking km");
+
+    const auto staticFinal = staticW.computeFinalScore();
+    const auto kiterFinal  = kiterW.computeFinalScore();
+
+    check(staticFinal.distanceKm < 0.01f, "Stationary player has ~0 km traveled");
+    check(kiterFinal.distanceKm > 0.50f, "Active kiter accumulates meaningful km");
+    check(staticFinal.kills == 20u && kiterFinal.kills == 20u, "Both runs have identical 20 kills");
+    check(kiterFinal.mobilityMultiplier > staticFinal.mobilityMultiplier + 0.40f,
+          "Active kiter receives higher mobility proration multiplier than stationary player");
+    check(kiterFinal.finalScore > staticFinal.finalScore + 15u,
+          "Active kiter achieves higher prorated final score than stationary turret");
 }
 
 void testWaterSlowEvaporationAndWaterfallRefill() {
@@ -236,7 +355,9 @@ int main() {
     testNoRocks();
     testWasdAndMouseMovement();
     testFInstantFlashAndEUnchanged();
-    testHeartEvery50AndReviveWithoutBuffs();
+    testHeartEvery100AndReviveWithoutBuffs();
+    testSkillshotStreakX2AndMissReset();
+    testDistanceKmAndProratedFinalScore();
     testWaterSlowEvaporationAndWaterfallRefill();
     testGentlerLateGameCadence();
 
