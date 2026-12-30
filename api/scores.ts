@@ -1,7 +1,7 @@
-// Optional Vercel Serverless shared leaderboard endpoint (/api/scores).
-// Automatically uses Vercel KV / Upstash Redis if KV_REST_API_URL + KV_REST_API_TOKEN
-// (or UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN) are configured in Vercel.
-// Otherwise returns { mode: "local" } so the client seamlessly uses localStorage with zero errors.
+// Vercel Serverless shared leaderboard endpoint (/api/scores).
+// Priority 1: Neon Postgres (DATABASE_URL / POSTGRES_URL via Neon HTTP SQL API — ACID, zero deps!)
+// Priority 2: Vercel KV / Upstash Redis (KV_REST_API_URL / UPSTASH_REDIS_REST_URL)
+// Fallback:   Returns { mode: "local" } so the client seamlessly uses localStorage.
 
 interface ScoreRecord {
   id: string;
@@ -15,31 +15,8 @@ interface ScoreRecord {
   createdAt: string;
 }
 
-const MAX_STORED = 200;
+const MAX_REDIS_STORED = 200;
 const KEY_SCORES = "sandshot:scores:v1";
-
-function getRedisConfig(): { url: string; token: string } | null {
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || "";
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || "";
-  if (!url || !token) return null;
-  return { url: url.replace(/\/+$/, ""), token };
-}
-
-async function redisCmd(cfg: { url: string; token: string }, args: (string | number)[]): Promise<unknown> {
-  const res = await fetch(cfg.url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${cfg.token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(args),
-  });
-  if (!res.ok) {
-    throw new Error(`Redis HTTP ${res.status}`);
-  }
-  const data = (await res.json()) as { result?: unknown };
-  return data.result;
-}
 
 function sanitizeAlias(raw: unknown): string {
   if (typeof raw !== "string") return "";
@@ -58,7 +35,226 @@ function sortScores(rows: ScoreRecord[]): ScoreRecord[] {
   });
 }
 
-async function readAllScores(cfg: { url: string; token: string }): Promise<ScoreRecord[]> {
+// ============================================================================
+// Backend 1: Neon Serverless Postgres (built-in HTTPS /sql endpoint)
+// ============================================================================
+function getNeonUrl(): string {
+  return (process.env.DATABASE_URL || process.env.POSTGRES_URL || "").trim();
+}
+
+let neonSchemaReady = false;
+
+async function neonQuery<T extends Record<string, unknown>>(
+  connStr: string,
+  query: string,
+  params: (string | number)[] = []
+): Promise<T[]> {
+  const parsed = new URL(connStr);
+  const endpoint = `https://${parsed.hostname}/sql`;
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Neon-Connection-String": connStr,
+      "Neon-Array-Mode": "false",
+    },
+    body: JSON.stringify({ query, params }),
+  });
+  if (!res.ok) {
+    const errTxt = await res.text().catch(() => "");
+    throw new Error(`Neon HTTP ${res.status}: ${errTxt.slice(0, 200)}`);
+  }
+  const data = (await res.json()) as { rows?: T[] };
+  return Array.isArray(data.rows) ? data.rows : [];
+}
+
+async function ensureNeonSchema(connStr: string): Promise<void> {
+  if (neonSchemaReady) return;
+  await neonQuery(
+    connStr,
+    `CREATE TABLE IF NOT EXISTS sandshot_scores (
+      id TEXT PRIMARY KEY,
+      alias TEXT NOT NULL,
+      score INTEGER NOT NULL,
+      survival_time DOUBLE PRECISION NOT NULL,
+      difficulty INTEGER NOT NULL,
+      kills INTEGER NOT NULL DEFAULT 0,
+      best_streak INTEGER NOT NULL DEFAULT 0,
+      distance_km DOUBLE PRECISION NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`
+  );
+  await neonQuery(
+    connStr,
+    `CREATE INDEX IF NOT EXISTS idx_sandshot_scores_rank
+     ON sandshot_scores (score DESC, survival_time DESC, id ASC)`
+  );
+  await neonQuery(
+    connStr,
+    `CREATE INDEX IF NOT EXISTS idx_sandshot_scores_diff
+     ON sandshot_scores (difficulty, score DESC, survival_time DESC, id ASC)`
+  );
+  neonSchemaReady = true;
+}
+
+function mapPgRow(r: Record<string, unknown>): ScoreRecord {
+  return {
+    id: String(r.id ?? ""),
+    alias: String(r.alias ?? "Jugador"),
+    score: Number(r.score) || 0,
+    survivalTime: Number(r.survival_time) || 0,
+    difficulty: Number(r.difficulty) || 1,
+    kills: Number(r.kills) || 0,
+    bestStreak: Number(r.best_streak) || 0,
+    distanceKm: Number(r.distance_km) || 0,
+    createdAt: r.created_at ? String(r.created_at) : new Date().toISOString(),
+  };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function handleNeon(connStr: string, req: any, res: any): Promise<void> {
+  await ensureNeonSchema(connStr);
+
+  if (req.method === "GET") {
+    const diffParam = req.query?.difficulty;
+    const diff = diffParam !== undefined ? Number(diffParam) : -1;
+    const limit = Math.max(1, Math.min(50, Number(req.query?.limit ?? 10) || 10));
+
+    const rows =
+      diff >= 0 && diff <= 2
+        ? await neonQuery(
+            connStr,
+            `SELECT id, alias, score, survival_time, difficulty, kills, best_streak, distance_km, created_at
+             FROM sandshot_scores
+             WHERE difficulty = $1
+             ORDER BY score DESC, survival_time DESC, id ASC
+             LIMIT $2`,
+            [diff, limit]
+          )
+        : await neonQuery(
+            connStr,
+            `SELECT id, alias, score, survival_time, difficulty, kills, best_streak, distance_km, created_at
+             FROM sandshot_scores
+             ORDER BY score DESC, survival_time DESC, id ASC
+             LIMIT $1`,
+            [limit]
+          );
+
+    const scores = rows.map(mapPgRow);
+    res.status(200).json({
+      mode: "shared",
+      backend: "neon",
+      scores,
+      bestScore: scores[0]?.score ?? 0,
+    });
+    return;
+  }
+
+  if (req.method === "POST") {
+    const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
+    const alias = sanitizeAlias(body.alias) || "Jugador";
+    const score = Math.max(0, Math.min(1000000, Math.round(Number(body.score) || 0)));
+    const survivalTime = Math.max(0, Math.min(86400, Number(body.survivalTime) || 0));
+    const difficulty = Math.max(0, Math.min(2, Math.round(Number(body.difficulty) || 1)));
+    const kills = Math.max(0, Math.min(100000, Math.round(Number(body.kills) || 0)));
+    const bestStreak = Math.max(0, Math.min(10000, Math.round(Number(body.bestStreak) || 0)));
+    const distanceKm = Math.max(0, Math.min(10000, Number(body.distanceKm) || 0));
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const createdAt = new Date().toISOString();
+
+    await neonQuery(
+      connStr,
+      `INSERT INTO sandshot_scores
+         (id, alias, score, survival_time, difficulty, kills, best_streak, distance_km, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [id, alias, score, survivalTime, difficulty, kills, bestStreak, distanceKm, createdAt]
+    );
+
+    const rankRows = await neonQuery<{ ahead: number }>(
+      connStr,
+      `SELECT COUNT(*)::int AS ahead
+       FROM sandshot_scores
+       WHERE score > $1
+          OR (score = $1 AND survival_time > $2)
+          OR (score = $1 AND survival_time = $2 AND id < $3)`,
+      [score, survivalTime, id]
+    );
+    const rank = (Number(rankRows[0]?.ahead) || 0) + 1;
+
+    const topRows = await neonQuery(
+      connStr,
+      `SELECT id, alias, score, survival_time, difficulty, kills, best_streak, distance_km, created_at
+       FROM sandshot_scores
+       ORDER BY score DESC, survival_time DESC, id ASC
+       LIMIT 10`
+    );
+
+    const entry: ScoreRecord = {
+      id,
+      alias,
+      score,
+      survivalTime,
+      difficulty,
+      kills,
+      bestStreak,
+      distanceKm,
+      createdAt,
+    };
+    res.status(200).json({
+      mode: "shared",
+      backend: "neon",
+      entry,
+      rank,
+      scores: topRows.map(mapPgRow),
+    });
+    return;
+  }
+
+  if (req.method === "PATCH") {
+    const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
+    const id = typeof body.id === "string" ? body.id.trim() : "";
+    const alias = sanitizeAlias(body.alias);
+    if (!id || !alias) {
+      res.status(400).json({ error: "Missing id or alias" });
+      return;
+    }
+    const updated = await neonQuery(
+      connStr,
+      `UPDATE sandshot_scores SET alias = $1 WHERE id = $2 RETURNING id`,
+      [alias, id]
+    );
+    res.status(200).json({ mode: "shared", backend: "neon", updated: updated.length > 0 });
+    return;
+  }
+
+  res.status(405).json({ error: "Method not allowed" });
+}
+
+// ============================================================================
+// Backend 2: Upstash / Vercel KV Redis (optional alternative)
+// ============================================================================
+function getRedisConfig(): { url: string; token: string } | null {
+  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || "";
+  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || "";
+  if (!url || !token) return null;
+  return { url: url.replace(/\/+$/, ""), token };
+}
+
+async function redisCmd(cfg: { url: string; token: string }, args: (string | number)[]): Promise<unknown> {
+  const res = await fetch(cfg.url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(args),
+  });
+  if (!res.ok) throw new Error(`Redis HTTP ${res.status}`);
+  const data = (await res.json()) as { result?: unknown };
+  return data.result;
+}
+
+async function readAllRedisScores(cfg: { url: string; token: string }): Promise<ScoreRecord[]> {
   const raw = await redisCmd(cfg, ["GET", KEY_SCORES]);
   if (typeof raw !== "string" || !raw) return [];
   try {
@@ -69,84 +265,99 @@ async function readAllScores(cfg: { url: string; token: string }): Promise<Score
   }
 }
 
-async function writeAllScores(cfg: { url: string; token: string }, rows: ScoreRecord[]): Promise<void> {
-  const trimmed = sortScores(rows).slice(0, MAX_STORED);
-  await redisCmd(cfg, ["SET", KEY_SCORES, JSON.stringify(trimmed)]);
+async function writeAllRedisScores(cfg: { url: string; token: string }, rows: ScoreRecord[]): Promise<void> {
+  await redisCmd(cfg, ["SET", KEY_SCORES, JSON.stringify(sortScores(rows).slice(0, MAX_REDIS_STORED))]);
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export default async function handler(req: any, res: any): Promise<void> {
-  res.setHeader("Cache-Control", "no-store");
-  const cfg = getRedisConfig();
-  if (!cfg) {
-    res.status(200).json({ mode: "local", scores: [] });
+async function handleRedis(cfg: { url: string; token: string }, req: any, res: any): Promise<void> {
+  if (req.method === "GET") {
+    const diffParam = req.query?.difficulty;
+    const diff = diffParam !== undefined ? Number(diffParam) : -1;
+    const limit = Math.max(1, Math.min(50, Number(req.query?.limit ?? 10) || 10));
+    const all = sortScores(await readAllRedisScores(cfg));
+    const filtered = diff >= 0 && diff <= 2 ? all.filter((r) => r.difficulty === diff) : all;
+    res.status(200).json({
+      mode: "shared",
+      backend: "redis",
+      scores: filtered.slice(0, limit),
+      bestScore: filtered[0]?.score ?? 0,
+    });
     return;
   }
 
+  if (req.method === "POST") {
+    const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
+    const alias = sanitizeAlias(body.alias) || "Jugador";
+    const score = Math.max(0, Math.min(1000000, Math.round(Number(body.score) || 0)));
+    const survivalTime = Math.max(0, Math.min(86400, Number(body.survivalTime) || 0));
+    const difficulty = Math.max(0, Math.min(2, Math.round(Number(body.difficulty) || 1)));
+    const kills = Math.max(0, Math.min(100000, Math.round(Number(body.kills) || 0)));
+    const bestStreak = Math.max(0, Math.min(10000, Math.round(Number(body.bestStreak) || 0)));
+    const distanceKm = Math.max(0, Math.min(10000, Number(body.distanceKm) || 0));
+
+    const all = await readAllRedisScores(cfg);
+    const entry: ScoreRecord = {
+      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      alias,
+      score,
+      survivalTime,
+      difficulty,
+      kills,
+      bestStreak,
+      distanceKm,
+      createdAt: new Date().toISOString(),
+    };
+    all.push(entry);
+    const sorted = sortScores(all);
+    await writeAllRedisScores(cfg, sorted);
+    const rank = sorted.findIndex((r) => r.id === entry.id) + 1;
+    res.status(200).json({ mode: "shared", backend: "redis", entry, rank, scores: sorted.slice(0, 10) });
+    return;
+  }
+
+  if (req.method === "PATCH") {
+    const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
+    const id = typeof body.id === "string" ? body.id : "";
+    const alias = sanitizeAlias(body.alias);
+    if (!id || !alias) {
+      res.status(400).json({ error: "Missing id or alias" });
+      return;
+    }
+    const all = await readAllRedisScores(cfg);
+    const target = all.find((r) => r.id === id);
+    if (target) {
+      target.alias = alias;
+      await writeAllRedisScores(cfg, all);
+    }
+    res.status(200).json({ mode: "shared", backend: "redis", updated: Boolean(target) });
+    return;
+  }
+
+  res.status(405).json({ error: "Method not allowed" });
+}
+
+// ============================================================================
+// Main Serverless Handler
+// ============================================================================
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export default async function handler(req: any, res: any): Promise<void> {
+  res.setHeader("Cache-Control", "no-store");
+
   try {
-    if (req.method === "GET") {
-      const diffParam = req.query?.difficulty;
-      const diff = diffParam !== undefined ? Number(diffParam) : -1;
-      const limit = Math.max(1, Math.min(50, Number(req.query?.limit ?? 10) || 10));
-      const all = sortScores(await readAllScores(cfg));
-      const filtered = diff >= 0 && diff <= 2 ? all.filter((r) => r.difficulty === diff) : all;
-      res.status(200).json({
-        mode: "shared",
-        scores: filtered.slice(0, limit),
-        bestScore: filtered[0]?.score ?? 0,
-      });
+    const neonUrl = getNeonUrl();
+    if (neonUrl) {
+      await handleNeon(neonUrl, req, res);
       return;
     }
 
-    if (req.method === "POST") {
-      const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
-      const alias = sanitizeAlias(body.alias) || "Jugador";
-      const score = Math.max(0, Math.min(1000000, Math.round(Number(body.score) || 0)));
-      const survivalTime = Math.max(0, Math.min(86400, Number(body.survivalTime) || 0));
-      const difficulty = Math.max(0, Math.min(2, Math.round(Number(body.difficulty) || 1)));
-      const kills = Math.max(0, Math.min(100000, Math.round(Number(body.kills) || 0)));
-      const bestStreak = Math.max(0, Math.min(100000, Math.round(Number(body.bestStreak) || 0)));
-      const distanceKm = Math.max(0, Math.min(10000, Number(body.distanceKm) || 0));
-
-      const all = await readAllScores(cfg);
-      const entry: ScoreRecord = {
-        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-        alias,
-        score,
-        survivalTime,
-        difficulty,
-        kills,
-        bestStreak,
-        distanceKm,
-        createdAt: new Date().toISOString(),
-      };
-      all.push(entry);
-      const sorted = sortScores(all);
-      await writeAllScores(cfg, sorted);
-      const rank = sorted.findIndex((r) => r.id === entry.id) + 1;
-      res.status(200).json({ mode: "shared", entry, rank, scores: sorted.slice(0, 10) });
+    const redisCfg = getRedisConfig();
+    if (redisCfg) {
+      await handleRedis(redisCfg, req, res);
       return;
     }
 
-    if (req.method === "PATCH") {
-      const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
-      const id = typeof body.id === "string" ? body.id : "";
-      const alias = sanitizeAlias(body.alias);
-      if (!id || !alias) {
-        res.status(400).json({ error: "Missing id or alias" });
-        return;
-      }
-      const all = await readAllScores(cfg);
-      const target = all.find((r) => r.id === id);
-      if (target) {
-        target.alias = alias;
-        await writeAllScores(cfg, all);
-      }
-      res.status(200).json({ mode: "shared", updated: Boolean(target) });
-      return;
-    }
-
-    res.status(405).json({ error: "Method not allowed" });
+    res.status(200).json({ mode: "local", scores: [] });
   } catch (err) {
     res.status(200).json({
       mode: "local",
