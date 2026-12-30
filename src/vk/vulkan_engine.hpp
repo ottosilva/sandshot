@@ -74,8 +74,8 @@ public:
 
     void onWindowResized();
     void setVsync(bool enabled);
-    void setQualityPreset(int presetIndex, const std::vector<game::RockObstacle>& rocks);
-    void resetTerrain(const std::vector<game::RockObstacle>& rocks);
+    void setQualityPreset(int presetIndex, const std::vector<game::RockObstacle>& rocks, game::GameMode mode = game::GameMode::Classic);
+    void resetTerrain(const std::vector<game::RockObstacle>& rocks, game::GameMode mode = game::GameMode::Classic);
     bool dumpOutputToPpm(const std::string& path);
     bool dumpScreenToPpm(const std::string& path);
     bool dumpSpriteAtlasToPpm(const std::string& path);

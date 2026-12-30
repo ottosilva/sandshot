@@ -157,6 +157,7 @@ bool ScoreDb::initSchema() {
             kills INTEGER NOT NULL DEFAULT 0,
             best_streak INTEGER NOT NULL DEFAULT 0,
             distance_km REAL NOT NULL DEFAULT 0.0,
+            game_mode INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
         );
         CREATE INDEX IF NOT EXISTS idx_high_scores_rank
@@ -196,6 +197,7 @@ bool ScoreDb::initSchema() {
     ensureColumn("kills", "ALTER TABLE high_scores ADD COLUMN kills INTEGER NOT NULL DEFAULT 0;");
     ensureColumn("best_streak", "ALTER TABLE high_scores ADD COLUMN best_streak INTEGER NOT NULL DEFAULT 0;");
     ensureColumn("distance_km", "ALTER TABLE high_scores ADD COLUMN distance_km REAL NOT NULL DEFAULT 0.0;");
+    ensureColumn("game_mode", "ALTER TABLE high_scores ADD COLUMN game_mode INTEGER NOT NULL DEFAULT 0;");
     return true;
 }
 
@@ -257,7 +259,8 @@ std::int64_t ScoreDb::recordRun(
     std::uint32_t rocksBroken,
     std::uint32_t kills,
     std::uint32_t bestStreak,
-    float distanceKm
+    float distanceKm,
+    game::GameMode gameMode
 ) {
     if (!m_db) return 0;
 
@@ -268,10 +271,11 @@ std::int64_t ScoreDb::recordRun(
     const double clampedTime = std::max(0.0, static_cast<double>(survivalTime));
     const double clampedKm = std::max(0.0, static_cast<double>(distanceKm));
     const int diffInt = std::clamp(static_cast<int>(difficulty), 0, 2);
+    const int modeInt = std::clamp(static_cast<int>(gameMode), 0, 1);
 
     constexpr const char* kSql =
-        "INSERT INTO high_scores (alias, score, survival_time, difficulty, rocks_broken, kills, best_streak, distance_km) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);";
+        "INSERT INTO high_scores (alias, score, survival_time, difficulty, rocks_broken, kills, best_streak, distance_km, game_mode) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);";
 
     StmtGuard guard;
     if (sqlite3_prepare_v2(m_db, kSql, -1, &guard.stmt, nullptr) != SQLITE_OK) {
@@ -287,6 +291,7 @@ std::int64_t ScoreDb::recordRun(
     sqlite3_bind_int64(guard.stmt, 6, static_cast<sqlite3_int64>(kills));
     sqlite3_bind_int64(guard.stmt, 7, static_cast<sqlite3_int64>(bestStreak));
     sqlite3_bind_double(guard.stmt, 8, clampedKm);
+    sqlite3_bind_int(guard.stmt, 9, modeInt);
 
     if (sqlite3_step(guard.stmt) != SQLITE_DONE) {
         std::cerr << "[ScoreDb] Failed to insert score: " << sqlite3_errmsg(m_db) << "\n";
@@ -325,34 +330,29 @@ bool ScoreDb::updateRunAlias(std::int64_t runId, std::string_view newAlias) {
     return updated;
 }
 
-std::vector<ScoreEntry> ScoreDb::topScores(int limit, int difficultyFilter) const {
+std::vector<ScoreEntry> ScoreDb::topScores(int limit, int difficultyFilter, int gameModeFilter) const {
     std::vector<ScoreEntry> rows;
     if (!m_db || limit <= 0) return rows;
 
-    const bool filterDiff = (difficultyFilter >= 0 && difficultyFilter <= 2);
-    const char* sql = filterDiff
-        ? "SELECT id, alias, score, survival_time, difficulty, rocks_broken, kills, best_streak, distance_km, created_at "
-          "FROM high_scores "
-          "WHERE difficulty = ?1 "
-          "ORDER BY score DESC, survival_time DESC, id ASC "
-          "LIMIT ?2;"
-        : "SELECT id, alias, score, survival_time, difficulty, rocks_broken, kills, best_streak, distance_km, created_at "
-          "FROM high_scores "
-          "ORDER BY score DESC, survival_time DESC, id ASC "
-          "LIMIT ?1;";
+    const int normDiff = (difficultyFilter >= 0 && difficultyFilter <= 2) ? difficultyFilter : -1;
+    const int normMode = (gameModeFilter >= 0 && gameModeFilter <= 1) ? gameModeFilter : -1;
+    constexpr const char* kSql =
+        "SELECT id, alias, score, survival_time, difficulty, rocks_broken, kills, best_streak, distance_km, game_mode, created_at "
+        "FROM high_scores "
+        "WHERE (?1 < 0 OR difficulty = ?1) "
+        "  AND (?2 < 0 OR game_mode = ?2) "
+        "ORDER BY score DESC, survival_time DESC, id ASC "
+        "LIMIT ?3;";
 
     StmtGuard guard;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &guard.stmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(m_db, kSql, -1, &guard.stmt, nullptr) != SQLITE_OK) {
         std::cerr << "[ScoreDb] Failed to prepare topScores: " << sqlite3_errmsg(m_db) << "\n";
         return rows;
     }
 
-    if (filterDiff) {
-        sqlite3_bind_int(guard.stmt, 1, difficultyFilter);
-        sqlite3_bind_int(guard.stmt, 2, limit);
-    } else {
-        sqlite3_bind_int(guard.stmt, 1, limit);
-    }
+    sqlite3_bind_int(guard.stmt, 1, normDiff);
+    sqlite3_bind_int(guard.stmt, 2, normMode);
+    sqlite3_bind_int(guard.stmt, 3, limit);
 
     rows.reserve(static_cast<std::size_t>(limit));
     while (sqlite3_step(guard.stmt) == SQLITE_ROW) {
@@ -366,42 +366,35 @@ std::vector<ScoreEntry> ScoreDb::topScores(int limit, int difficultyFilter) cons
         entry.kills = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(guard.stmt, 6)));
         entry.bestStreak = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(guard.stmt, 7)));
         entry.distanceKm = static_cast<float>(std::max(0.0, sqlite3_column_double(guard.stmt, 8)));
-        entry.createdAt = columnText(guard.stmt, 9);
+        entry.gameMode = static_cast<game::GameMode>(std::clamp(sqlite3_column_int(guard.stmt, 9), 0, 1));
+        entry.createdAt = columnText(guard.stmt, 10);
         rows.push_back(std::move(entry));
     }
 
     return rows;
 }
 
-std::uint32_t ScoreDb::bestScore(int difficultyFilter, std::string_view alias) const {
+std::uint32_t ScoreDb::bestScore(int difficultyFilter, std::string_view alias, int gameModeFilter) const {
     if (!m_db) return 0;
 
-    const bool filterDiff = (difficultyFilter >= 0 && difficultyFilter <= 2);
+    const int normDiff = (difficultyFilter >= 0 && difficultyFilter <= 2) ? difficultyFilter : -1;
+    const int normMode = (gameModeFilter >= 0 && gameModeFilter <= 1) ? gameModeFilter : -1;
     const std::string cleanAlias = sanitizeAlias(alias);
     const bool filterAlias = !cleanAlias.empty();
 
-    std::string sql = "SELECT COALESCE(MAX(score), 0) FROM high_scores";
-    if (filterDiff && filterAlias) {
-        sql += " WHERE difficulty = ?1 AND alias = ?2;";
-    } else if (filterDiff) {
-        sql += " WHERE difficulty = ?1;";
-    } else if (filterAlias) {
-        sql += " WHERE alias = ?1;";
-    } else {
-        sql += ";";
-    }
+    const char* sql = filterAlias
+        ? "SELECT COALESCE(MAX(score), 0) FROM high_scores WHERE (?1 < 0 OR difficulty = ?1) AND (?2 < 0 OR game_mode = ?2) AND alias = ?3;"
+        : "SELECT COALESCE(MAX(score), 0) FROM high_scores WHERE (?1 < 0 OR difficulty = ?1) AND (?2 < 0 OR game_mode = ?2);";
 
     StmtGuard guard;
-    if (sqlite3_prepare_v2(m_db, sql.c_str(), -1, &guard.stmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(m_db, sql, -1, &guard.stmt, nullptr) != SQLITE_OK) {
         return 0;
     }
 
-    int bindIdx = 1;
-    if (filterDiff) {
-        sqlite3_bind_int(guard.stmt, bindIdx++, difficultyFilter);
-    }
+    sqlite3_bind_int(guard.stmt, 1, normDiff);
+    sqlite3_bind_int(guard.stmt, 2, normMode);
     if (filterAlias) {
-        sqlite3_bind_text(guard.stmt, bindIdx++, cleanAlias.data(), static_cast<int>(cleanAlias.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(guard.stmt, 3, cleanAlias.data(), static_cast<int>(cleanAlias.size()), SQLITE_TRANSIENT);
     }
 
     if (sqlite3_step(guard.stmt) == SQLITE_ROW) {
@@ -410,15 +403,17 @@ std::uint32_t ScoreDb::bestScore(int difficultyFilter, std::string_view alias) c
     return 0;
 }
 
-int ScoreDb::rankOfRun(std::int64_t runId, int difficultyFilter) const {
+int ScoreDb::rankOfRun(std::int64_t runId, int difficultyFilter, int gameModeFilter) const {
     if (!m_db || runId <= 0) return 0;
 
     const int normalizedFilter = (difficultyFilter >= 0 && difficultyFilter <= 2) ? difficultyFilter : -1;
+    const int normalizedMode = (gameModeFilter >= 0 && gameModeFilter <= 1) ? gameModeFilter : -1;
     constexpr const char* kSql =
         "SELECT ("
         "    SELECT 1 + COUNT(*) "
         "    FROM high_scores h "
         "    WHERE (?2 < 0 OR h.difficulty = ?2) "
+        "      AND (?3 < 0 OR h.game_mode = ?3) "
         "      AND ( "
         "          h.score > target.score "
         "          OR (h.score = target.score AND h.survival_time > target.survival_time) "
@@ -426,7 +421,7 @@ int ScoreDb::rankOfRun(std::int64_t runId, int difficultyFilter) const {
         "      )"
         ") "
         "FROM high_scores target "
-        "WHERE target.id = ?1 AND (?2 < 0 OR target.difficulty = ?2);";
+        "WHERE target.id = ?1 AND (?2 < 0 OR target.difficulty = ?2) AND (?3 < 0 OR target.game_mode = ?3);";
 
     StmtGuard guard;
     if (sqlite3_prepare_v2(m_db, kSql, -1, &guard.stmt, nullptr) != SQLITE_OK) {
@@ -434,6 +429,7 @@ int ScoreDb::rankOfRun(std::int64_t runId, int difficultyFilter) const {
     }
     sqlite3_bind_int64(guard.stmt, 1, static_cast<sqlite3_int64>(runId));
     sqlite3_bind_int(guard.stmt, 2, normalizedFilter);
+    sqlite3_bind_int(guard.stmt, 3, normalizedMode);
 
     if (sqlite3_step(guard.stmt) == SQLITE_ROW) {
         return sqlite3_column_int(guard.stmt, 0);

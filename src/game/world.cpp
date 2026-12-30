@@ -105,8 +105,8 @@ std::size_t nearestWaterStation(Vec2 pos) {
 
 } // namespace
 
-ArenaWorld::ArenaWorld(Difficulty diff, std::uint32_t seed)
-    : m_difficulty(diff) {
+ArenaWorld::ArenaWorld(Difficulty diff, std::uint32_t seed, GameMode mode)
+    : m_gameMode(mode), m_difficulty(diff) {
     if (seed != 0) {
         m_seed = seed;
     } else {
@@ -118,8 +118,17 @@ ArenaWorld::ArenaWorld(Difficulty diff, std::uint32_t seed)
     reset(m_seed);
 }
 
+void ArenaWorld::setGameMode(GameMode mode, bool resetNow) {
+    m_gameMode = mode;
+    applyDifficultyConfig(m_difficulty);
+    if (resetNow) {
+        reset();
+    }
+}
+
 void ArenaWorld::applyDifficultyConfig(Difficulty diff) {
     m_difficulty = diff;
+    // Mode A and Mode B share the exact same balanced skillshot kiting pacing!
     switch (diff) {
         case Difficulty::Easy:
             m_config.playerSpeed       = 240.0f;
@@ -183,11 +192,13 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_npcs.clear();
     m_dyingNpcs.clear();
     m_projectiles.clear();
+    m_rainZones.clear();
+    m_lightningArcs.clear();
     m_rocks.clear();
     m_events.clear();
     m_audioCues.clear();
     m_hudNotices.clear();
-    m_waterFill.fill(1.0f);
+    m_waterFill.fill(isElectroCoop() ? 0.0f : 1.0f);
     m_waterHeat.fill(0.0f);
 
     m_obstaclesDirty = false; // caller runs resetTerrain()
@@ -206,7 +217,7 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_spawnTimer = 1.75f;
     m_screenShake = 0.0f;
 
-    // Opening 3 lancers enter from shuffled distinct outer edges so every run feels fresh & unpredictable
+    // Opening 3 enemies enter from shuffled distinct outer edges (same balanced feel in Mode A & Mode B!)
     if (m_autoSpawn) {
         const float off = m_config.npcSpawnOffscreen;
         int sides[4]{0, 1, 2, 3};
@@ -254,6 +265,9 @@ Vec2 ArenaWorld::clampToArena(Vec2 pos, float radius) const {
 }
 
 bool ArenaWorld::isWaterWetAt(Vec2 pos) const {
+    if (isElectroCoop()) {
+        return false; // Mode B is the dry High-Voltage Substation yard (no woodland stream!)
+    }
     if (evalWaterSdfCpu(pos) > 0.0f) {
         return false;
     }
@@ -262,6 +276,9 @@ bool ArenaWorld::isWaterWetAt(Vec2 pos) const {
 }
 
 float ArenaWorld::waterFillFraction() const {
+    if (isElectroCoop()) {
+        return m_rainZones.empty() ? 0.0f : 1.0f;
+    }
     float sum = 0.0f;
     for (float f : m_waterFill) sum += f;
     return sum / static_cast<float>(kWaterStations);
@@ -320,6 +337,18 @@ FinalScoreBreakdown ArenaWorld::computeFinalScore() const {
     return out;
 }
 
+void ArenaWorld::spawnShortCircuitArcs(Vec2 center, Vec2 impactDir, int count, float reach, float duration) {
+    const float baseAng = std::atan2(impactDir.y, impactDir.x);
+    for (int k = 0; k < count && m_lightningArcs.size() < 48u; ++k) {
+        const float spread = (static_cast<float>(k) / static_cast<float>(std::max(1, count))) * 6.2831853f
+                           + (nextRandFloat() - 0.5f) * 0.65f;
+        const float ang = baseAng + spread;
+        const float len = reach * (0.58f + 0.58f * nextRandFloat());
+        Vec2 endPt = clampToArena(center + Vec2{std::cos(ang), std::sin(ang)} * len, 6.0f);
+        m_lightningArcs.push_back({center, endPt, 0.0f, duration * (0.80f + 0.35f * nextRandFloat()), m_nextEntityId++});
+    }
+}
+
 void ArenaWorld::registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain, bool emitDeathSfx) {
     ++m_kills;
     const std::uint32_t pts = pointsPerKill();
@@ -327,26 +356,34 @@ void ArenaWorld::registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain
     m_bestScore = std::max(m_bestScore, m_score);
 
     const Vec2 dir = safeNormalize(impactDir, safeNormalize(npc.pos - m_player.pos));
-    if (m_dyingNpcs.size() < 24) {
+    const bool electro = isElectroCoop();
+    if (m_dyingNpcs.size() < 28u) {
         DyingNpc dn{};
         dn.id = npc.id;
         dn.pos = npc.pos;
-        dn.vel = dir * 295.0f; // Crisp kinetic knockback along impact vector!
+        // Mode B keeps crisp in-place electric stagger (low knockback) & 0.36s duration so the X-ray internal circuits read clearly!
+        dn.vel = dir * (electro ? 52.0f : 295.0f);
         dn.facing = npc.facing;
         dn.impactDir = dir;
         dn.radius = npc.radius;
         dn.animPhase = npc.animPhase;
         dn.age = 0.0f;
-        dn.duration = 0.25f;
+        dn.duration = electro ? 0.36f : 0.25f;
         dn.skidAccum = 0.0f;
         dn.detonated = false;
         m_dyingNpcs.push_back(dn);
     } else {
-        m_events.push_back({VisualEventKind::NpcDeath, npc.pos, npc.pos, dir, 26.0f, 1.85f});
+        m_events.push_back({
+            electro ? VisualEventKind::ShortCircuitBlast : VisualEventKind::NpcDeath,
+            npc.pos, npc.pos, dir, electro ? 15.0f : 26.0f, electro ? 1.25f : 1.85f
+        });
     }
 
     if (emitDeathSfx) {
-        m_audioCues.push_back({AudioCueKind::NpcDeath, npc.pos, audioGain});
+        m_audioCues.push_back({
+            electro ? AudioCueKind::ShortCircuitBlast : AudioCueKind::NpcDeath,
+            npc.pos, audioGain
+        });
     }
     m_hudNotices.push_back({HudNoticeKind::KillScore, npc.pos, pts, pts >= 2u});
 }
@@ -355,6 +392,7 @@ void ArenaWorld::updateDyingNpcs(float dt) {
     if (m_dyingNpcs.empty()) return;
     const float friction = std::exp(-8.5f * dt);
     const float pad = m_config.borderMargin * 0.65f;
+    const bool electro = isElectroCoop();
     std::vector<DyingNpc> alive;
     alive.reserve(m_dyingNpcs.size());
 
@@ -373,10 +411,18 @@ void ArenaWorld::updateDyingNpcs(float dt) {
             m_events.push_back({VisualEventKind::Footstep, prev, d.pos, d.impactDir, 7.0f, 0.70f});
         }
 
-        if (!d.detonated && d.age >= 0.165f) {
+        // Mode A climax at 0.165s; Mode B climax at 0.255s right after the X-ray internal circuits flash!
+        const float climaxAt = electro ? 0.255f : 0.165f;
+        if (!d.detonated && d.age >= climaxAt) {
             d.detonated = true;
-            m_events.push_back({VisualEventKind::NpcDeath, prev, d.pos, d.impactDir, 27.0f, 1.85f});
-            m_screenShake = std::max(m_screenShake, 0.22f);
+            if (electro) {
+                // Compact short-circuit pop: tight pitch-black smoke puff & crisp micro-sparks right at chicken scale!
+                m_events.push_back({VisualEventKind::ShortCircuitBlast, prev, d.pos, d.impactDir, 15.0f, 1.25f});
+                m_screenShake = std::max(m_screenShake, 0.20f);
+            } else {
+                m_events.push_back({VisualEventKind::NpcDeath, prev, d.pos, d.impactDir, 27.0f, 1.85f});
+                m_screenShake = std::max(m_screenShake, 0.22f);
+            }
         }
 
         if (d.age < d.duration) {
@@ -384,6 +430,143 @@ void ArenaWorld::updateDyingNpcs(float dt) {
         }
     }
     m_dyingNpcs = std::move(alive);
+}
+
+void ArenaWorld::processRainZoneHits(RainZone& zone) {
+    if (m_npcs.empty()) return;
+
+    std::vector<bool> hit(m_npcs.size(), false);
+    std::vector<std::size_t> frontier;
+    frontier.reserve(m_npcs.size());
+
+    // 1. Direct drench hits inside the Q Rain Downpour AoE circle
+    for (std::size_t i = 0; i < m_npcs.size(); ++i) {
+        const float r = zone.radius + m_npcs[i].radius;
+        const Vec2 d = m_npcs[i].pos - zone.pos;
+        if (glm::dot(d, d) <= r * r) {
+            hit[i] = true;
+            frontier.push_back(i);
+        }
+    }
+    if (frontier.empty()) return;
+
+    // 2. High-voltage wet-floor conductivity chain for R Storm zones
+    const float chainR = 42.0f;
+    std::vector<std::size_t> nextFrontier;
+    for (int hop = 0; hop < 2 && !frontier.empty(); ++hop) {
+        nextFrontier.clear();
+        for (std::size_t srcIdx : frontier) {
+            const Vec2 srcPos = m_npcs[srcIdx].pos;
+            for (std::size_t j = 0; j < m_npcs.size(); ++j) {
+                if (hit[j]) continue;
+                const float r = chainR + m_npcs[j].radius;
+                const Vec2 diff = m_npcs[j].pos - srcPos;
+                if (glm::dot(diff, diff) <= r * r) {
+                    hit[j] = true;
+                    nextFrontier.push_back(j);
+                    if (m_lightningArcs.size() < 40u) {
+                        m_lightningArcs.push_back({srcPos, m_npcs[j].pos, 0.0f, 0.24f, m_nextEntityId++});
+                    }
+                }
+            }
+        }
+        frontier.swap(nextFrontier);
+    }
+
+    // 3. Connect nearby electrocuted chickens inside the puddle with crackling cross-arcs!
+    std::vector<std::size_t> killedIndices;
+    killedIndices.reserve(m_npcs.size());
+    for (std::size_t i = 0; i < m_npcs.size(); ++i) {
+        if (hit[i]) killedIndices.push_back(i);
+    }
+    for (std::size_t a = 0; a < killedIndices.size() && m_lightningArcs.size() < 40u; ++a) {
+        const Vec2 pa = m_npcs[killedIndices[a]].pos;
+        if (a == 0u || (a % 3u) == 0u) {
+            // Vertical-ish strike arc from cloud center into the flock
+            m_lightningArcs.push_back({zone.pos + Vec2{0.0f, -12.0f}, pa, 0.0f, 0.20f, m_nextEntityId++});
+        }
+        if (a + 1u < killedIndices.size()) {
+            const Vec2 pb = m_npcs[killedIndices[a + 1u]].pos;
+            if (glm::length(pb - pa) <= 135.0f) {
+                m_lightningArcs.push_back({pa, pb, 0.0f, 0.24f, m_nextEntityId++});
+            }
+        }
+    }
+
+    // 4. Award Q consecutive hit streak immediately on the first kill of a player Q Rain cast!
+    const bool firstHitOfZone = (zone.kills == 0u);
+    zone.kills += static_cast<std::uint32_t>(killedIndices.size());
+    if (zone.fromPlayerQ && firstHitOfZone) {
+        const bool wasX2 = isDoubleScoreActive();
+        ++m_skillshotStreak;
+        m_bestSkillshotStreak = std::max(m_bestSkillshotStreak, m_skillshotStreak);
+        if (!wasX2 && isDoubleScoreActive()) {
+            m_hudNotices.push_back({HudNoticeKind::StreakX2Activated, m_player.pos, m_skillshotStreak, true});
+        }
+    }
+
+    // 5. Register all short-circuit kills (cap SFX voices per tick so mega-group detonations sound punchy!)
+    int sfxEmitted = 0;
+    std::vector<Npc> surviving;
+    surviving.reserve(m_npcs.size());
+    for (std::size_t i = 0; i < m_npcs.size(); ++i) {
+        if (hit[i]) {
+            const Vec2 outDir = safeNormalize(m_npcs[i].pos - zone.pos, {1.0f, 0.0f});
+            const bool emitSfx = (sfxEmitted < 2);
+            if (emitSfx) ++sfxEmitted;
+            const float gain = (sfxEmitted == 1) ? 1.0f : 0.72f;
+            registerNpcKill(m_npcs[i], outDir, gain, emitSfx);
+        } else {
+            surviving.push_back(m_npcs[i]);
+        }
+    }
+    m_npcs = std::move(surviving);
+    m_screenShake = std::max(m_screenShake, std::min(0.75f, 0.24f + 0.07f * static_cast<float>(killedIndices.size())));
+    checkHeartMilestone();
+}
+
+void ArenaWorld::updateRainZones(float dt) {
+    if (m_rainZones.empty()) return;
+    std::vector<RainZone> active;
+    active.reserve(m_rainZones.size());
+
+    for (auto& z : m_rainZones) {
+        z.age += dt;
+        z.emitAccum += dt;
+        if (z.emitAccum >= 0.032f) {
+            z.emitAccum = 0.0f;
+            const float env = std::clamp(1.0f - (z.age / std::max(0.05f, z.duration)) * 0.35f, 0.35f, 1.0f);
+            m_events.push_back({VisualEventKind::RainFall, z.pos, z.pos, {0.0f, 1.0f}, z.radius, env});
+        }
+
+        processRainZoneHits(z);
+
+        if (z.age < z.duration) {
+            active.push_back(z);
+        } else if (z.fromPlayerQ && z.kills == 0u && m_skillshotStreak > 0u) {
+            // Missed Q Rain (hit zero robot chickens) -> reset streak back to 0!
+            const std::uint32_t lostStreak = m_skillshotStreak;
+            const bool lostX2 = isDoubleScoreActive();
+            m_skillshotStreak = 0u;
+            if (lostStreak >= 3u) {
+                m_hudNotices.push_back({HudNoticeKind::StreakBroken, z.pos, lostStreak, lostX2});
+            }
+        }
+    }
+    m_rainZones = std::move(active);
+}
+
+void ArenaWorld::updateLightningArcs(float dt) {
+    if (m_lightningArcs.empty()) return;
+    std::vector<LightningArc> alive;
+    alive.reserve(m_lightningArcs.size());
+    for (auto& arc : m_lightningArcs) {
+        arc.age += dt;
+        if (arc.age < arc.duration) {
+            alive.push_back(arc);
+        }
+    }
+    m_lightningArcs = std::move(alive);
 }
 
 void ArenaWorld::checkHeartMilestone() {
@@ -483,6 +666,7 @@ bool ArenaWorld::tryCastQ(Vec2 targetWorld) {
     m_player.qCooldownLeft = m_config.qCooldown;
     m_player.castAnimTimer = 0.16f;
 
+    const bool electro = isElectroCoop();
     Projectile proj{};
     proj.id = m_nextEntityId++;
     proj.kind = SkillKind::FireballQ;
@@ -492,10 +676,16 @@ bool ArenaWorld::tryCastQ(Vec2 targetWorld) {
     proj.radius = m_config.qRadius;
     proj.distanceLeft = m_config.qRange;
     proj.fromPlayerQ = true;
+    proj.isWaterBolt = electro;
     m_projectiles.push_back(proj);
 
-    m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 15.0f, 1.5f});
-    m_audioCues.push_back({AudioCueKind::CastQ, m_player.pos, 0.90f});
+    if (electro) {
+        m_events.push_back({VisualEventKind::WaterWaveTrail, proj.prevPos, proj.pos, dir, 15.0f, 1.55f});
+        m_audioCues.push_back({AudioCueKind::CastRainQ, m_player.pos, 0.90f});
+    } else {
+        m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 15.0f, 1.5f});
+        m_audioCues.push_back({AudioCueKind::CastQ, m_player.pos, 0.90f});
+    }
     m_screenShake = std::max(m_screenShake, 0.14f);
     return true;
 }
@@ -571,6 +761,54 @@ bool ArenaWorld::tryCastR() {
     m_player.rCooldownLeft = m_config.rCooldown;
     m_player.invulnTimer = std::max(m_player.invulnTimer, m_config.rInvulnDuration);
     m_player.castAnimTimer = 0.36f;
+
+    if (isElectroCoop()) {
+        // Mode B Ultimate: Sudden Torrential Downpour / Thunderstorm (NO bomb crater, NO radial shockwave ring!)
+        m_events.push_back({VisualEventKind::RainFall, center, center, {0.0f, 1.0f}, blastR, 1.5f});
+        m_audioCues.push_back({AudioCueKind::CastStormR, center, 1.0f});
+        m_screenShake = std::max(m_screenShake, 0.42f);
+
+        // Spawn a full torrential rainstorm zone covering rBlastRadius for 1.85s (drenches & short-circuits enemies!)
+        RainZone storm{};
+        storm.id = m_nextEntityId++;
+        storm.pos = center;
+        storm.radius = blastR;
+        storm.age = 0.0f;
+        storm.duration = 1.85f;
+        storm.fromPlayerQ = false;
+        m_rainZones.push_back(storm);
+
+        std::vector<Npc> caught;
+        std::vector<Npc> surviving;
+        surviving.reserve(m_npcs.size());
+        for (const auto& npc : m_npcs) {
+            const Vec2 d = npc.pos - center;
+            const float r = blastR + npc.radius;
+            if (glm::dot(d, d) <= r * r) {
+                caught.push_back(npc);
+            } else {
+                surviving.push_back(npc);
+            }
+        }
+        m_npcs = std::move(surviving);
+
+        // Short-circuit every caught robot chicken cleanly (compact X-ray + black smoke; only chain-arc nearby pairs!)
+        int sfxCount = 0;
+        for (std::size_t i = 0; i < caught.size(); ++i) {
+            if (i + 1u < caught.size() && m_lightningArcs.size() < 24u) {
+                const float pairDist = glm::length(caught[i + 1u].pos - caught[i].pos);
+                if (pairDist <= 115.0f) {
+                    m_lightningArcs.push_back({caught[i].pos, caught[i + 1u].pos, 0.0f, 0.22f, m_nextEntityId++});
+                }
+            }
+            const bool emitSfx = (sfxCount < 2);
+            if (emitSfx) ++sfxCount;
+            registerNpcKill(caught[i], safeNormalize(caught[i].pos - center), 0.85f, emitSfx);
+        }
+        checkHeartMilestone();
+        return true;
+    }
+
     m_player.chaosRingPos = center;
     m_player.chaosRingTimer = 0.72f;
 
@@ -871,10 +1109,17 @@ void ArenaWorld::updateProjectiles(float dt) {
                         }
                     }
 
-                    // Tight kinetic hit-impact flash at contact point (climax blast fires after knockback/burn!)
-                    m_events.push_back({VisualEventKind::FireballExplode, proj.prevPos, proj.pos, dir, 22.0f, 1.50f});
-                    m_audioCues.push_back({AudioCueKind::FireballImpact, proj.pos, 1.0f});
-                    m_screenShake = std::max(m_screenShake, 0.34f);
+                    // Tight kinetic hit-impact flash at contact point (climax blast fires after X-ray/burn!)
+                    if (proj.isWaterBolt) {
+                        // Water hits electric robot chicken -> tight wet splash only on contact so X-ray circuits stay 100% crisp!
+                        m_events.push_back({VisualEventKind::WaterWaveTrail, proj.prevPos, proj.pos, dir, 13.0f, 1.15f});
+                        m_audioCues.push_back({AudioCueKind::ShortCircuitBlast, proj.pos, 1.0f});
+                    } else {
+                        m_events.push_back({VisualEventKind::FireballExplode, proj.prevPos, proj.pos, dir, 22.0f, 1.50f});
+                        m_audioCues.push_back({AudioCueKind::FireballImpact, proj.pos, 1.0f});
+                    }
+                    m_screenShake = std::max(m_screenShake, 0.36f);
+                    // Exact same 1-to-2 target splash radius (qSplashRadius = 26u) as Classic Mode!
                     for (std::size_t j = 0; j < m_npcs.size(); ++j) {
                         if (npcKilled[j]) continue;
                         const float sr = m_config.qSplashRadius + m_npcs[j].radius;
@@ -882,6 +1127,10 @@ void ArenaWorld::updateProjectiles(float dt) {
                         if (glm::dot(sd, sd) <= sr * sr) {
                             npcKilled[j] = true;
                             npcKillDir[j] = safeNormalize(sd + dir * 18.0f, dir);
+                            if (proj.isWaterBolt && m_lightningArcs.size() < 48u) {
+                                // Blazing high-voltage jump arc connecting the primary chicken to the splash chicken!
+                                m_lightningArcs.push_back({m_npcs[i].pos, m_npcs[j].pos, 0.0f, 0.24f, m_nextEntityId++});
+                            }
                         }
                     }
                     break;
@@ -900,7 +1149,10 @@ void ArenaWorld::updateProjectiles(float dt) {
         }
 
         if (!destroy) {
-            m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 11.5f, 1.35f});
+            m_events.push_back({
+                proj.isWaterBolt ? VisualEventKind::WaterWaveTrail : VisualEventKind::FireballTrail,
+                proj.prevPos, proj.pos, dir, proj.isWaterBolt ? 12.0f : 11.5f, 1.35f
+            });
             survivingProjectiles.push_back(proj);
         }
     }
@@ -911,7 +1163,8 @@ void ArenaWorld::updateProjectiles(float dt) {
     survivingNpcs.reserve(m_npcs.size());
     for (std::size_t i = 0; i < m_npcs.size(); ++i) {
         if (npcKilled[i]) {
-            registerNpcKill(m_npcs[i], npcKillDir[i], 0.88f, true);
+            // In Mode B, impact already emitted the primary ShortCircuitBlast SFX so avoid double-stacking on single kills
+            registerNpcKill(m_npcs[i], npcKillDir[i], 0.88f, !isElectroCoop());
         } else {
             survivingNpcs.push_back(m_npcs[i]);
         }
@@ -989,10 +1242,14 @@ void ArenaWorld::step(float dt, const InputState& input) {
     }
 
     m_survivalTime += dt;
-    updateWater(dt);
+    if (!isElectroCoop()) {
+        updateWater(dt);
+    }
     updatePlayer(dt, input);
+    updateRainZones(dt);
     updateProjectiles(dt);
     updateDyingNpcs(dt);
+    updateLightningArcs(dt);
     updateNpcs(dt);
 
     if (m_alive && m_autoSpawn) {
@@ -1037,6 +1294,9 @@ std::vector<HitboxDebug> ArenaWorld::collectHitboxes() const {
     }
     for (const auto& proj : m_projectiles) {
         out.push_back({proj.pos, proj.radius, 2u});
+    }
+    for (const auto& rz : m_rainZones) {
+        out.push_back({rz.pos, rz.radius, 6u});
     }
     if (m_heart.active) {
         out.push_back({m_heart.pos, m_heart.radius, 5u});

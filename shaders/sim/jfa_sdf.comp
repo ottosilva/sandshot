@@ -12,10 +12,17 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 bool isSolidAtFluid(ivec2 fcoord) {
     vec2 arenaPos = fluidToArena(vec2(fcoord) + 0.5);
 
-    // Localized upper-left waterfall rock bank (NO closed perimeter walls — open 360°!)
-    float isFalls = 0.0;
-    if (evalWaterfallOutcropH(arenaPos, isFalls) > 6.0 && isFalls < 0.5) {
-        return true;
+    if (uParams.gameMode == 1u) {
+        float partType = 0.0;
+        if (evalSubstationBankH(arenaPos, partType) > 6.0) {
+            return true;
+        }
+    } else {
+        // Localized upper-left waterfall rock bank (NO closed perimeter walls — open 360°!)
+        float isFalls = 0.0;
+        if (evalWaterfallOutcropH(arenaPos, isFalls) > 6.0 && isFalls < 0.5) {
+            return true;
+        }
     }
 
     uint count = pc.aux1;
@@ -74,14 +81,23 @@ void main() {
             t += max(d * 0.90, 1.4);
         }
 
-        // Dappled woodland canopy shade ONLY around the 10 corner/outer trees (center stays open!)
+        // Dappled woodland canopy shade in Mode A; crisp steel-pylon footprint shadows in Mode B!
         float canopy = 1.0;
-        for (int i = 0; i < 10; ++i) {
-            vec2 c = kGladeTreePos[i] - kToKeyLight * 28.0;
-            float r = length((a - c) / vec2(68.0, 56.0)) + (valueNoise(a * 0.08) - 0.5) * 0.45;
-            float leaf = smoothstep(0.38, 0.64, valueNoise(a * 0.15 + float(i) * 3.1));
-            float shadeVal = mix(0.24 + 0.55 * leaf * smoothstep(0.30, 0.95, r), 1.0, smoothstep(0.75, 1.15, r));
-            canopy = min(canopy, shadeVal);
+        if (uParams.gameMode == 1u) {
+            for (int i = 0; i < 10; ++i) {
+                vec2 c = kGladeTreePos[i] - kToKeyLight * 20.0;
+                float r = length((a - c) / vec2(40.0, 32.0));
+                float shadeVal = mix(0.45, 1.0, smoothstep(0.35, 1.05, r));
+                canopy = min(canopy, shadeVal);
+            }
+        } else {
+            for (int i = 0; i < 10; ++i) {
+                vec2 c = kGladeTreePos[i] - kToKeyLight * 28.0;
+                float r = length((a - c) / vec2(68.0, 56.0)) + (valueNoise(a * 0.08) - 0.5) * 0.45;
+                float leaf = smoothstep(0.38, 0.64, valueNoise(a * 0.15 + float(i) * 3.1));
+                float shadeVal = mix(0.24 + 0.55 * leaf * smoothstep(0.30, 0.95, r), 1.0, smoothstep(0.75, 1.15, r));
+                canopy = min(canopy, shadeVal);
+            }
         }
         float sunTotal = keyVis * canopy;
 

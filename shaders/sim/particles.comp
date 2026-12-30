@@ -71,6 +71,36 @@ void main() {
         // Never steals spawn budget from combat emitters!
         if (idx < 2048u) {
             if (r0 < 0.015) {
+                if (uParams.gameMode == 1u) {
+                    // Mode B Dry Substation Ambient: ONLY localized Tesla coil sparks & transformer cooling steam (ZERO map drizzle!)
+                    if (r3 < 0.58) {
+                        uint bi = (h2 >> 4u) % 6u;
+                        float a = r1 * 6.2831853;
+                        pt.pos = kBrazierPos[bi] + vec2(cos(a), sin(a)) * (4.0 * r2);
+                        pt.vel = vec2(cos(a), sin(a)) * (18.0 + 36.0 * r1);
+                        pt.z = 16.0 + 10.0 * r1;
+                        pt.vz = 14.0 + 28.0 * r2;
+                        pt.maxLife = 0.26 + 0.30 * r1;
+                        pt.life = pt.maxLife;
+                        vec3 tCol = ((bi & 1u) == 0u)
+                            ? mix(vec3(0.24, 0.88, 1.0), vec3(0.88, 0.96, 1.0), r2)
+                            : mix(vec3(1.0, 0.72, 0.16), vec3(1.0, 0.92, 0.48), r2);
+                        pt.color = vec4(tCol, 33.0);
+                    } else if (r3 < 0.82) {
+                        // Subtle dry transformer cooling-vent steam strictly over upper-left transformer bank
+                        pt.pos = vec2(185.0 + r1 * 72.0, 26.0 + r2 * 26.0);
+                        pt.vel = vec2((r1 - 0.5) * 14.0, (r2 - 0.4) * 10.0);
+                        pt.z = 20.0 + 10.0 * r3;
+                        pt.vz = 18.0 + 22.0 * r1;
+                        pt.maxLife = 0.70 + 0.60 * r2;
+                        pt.life = pt.maxLife;
+                        pt.color = vec4(0.62, 0.74, 0.84, 32.0);
+                    }
+                    if (pt.life > 0.0) {
+                        particles[idx] = pt;
+                    }
+                    return;
+                }
                 if (r3 < 0.36) {
                     // Soft local waterfall plunge spray sparkling right at the base (no diagonal wind jet!)
                     pt.pos = vec2(228.0 + r1 * 36.0, 64.0 + r2 * 13.0);
@@ -299,6 +329,88 @@ void main() {
                     pt.maxLife = 0.32 + 0.36 * r3;
                     pt.life = pt.maxLife;
                     pt.color = vec4(mix(vec3(0.96, 0.58, 0.16), vec3(0.68, 0.70, 0.74), r3 * 0.55), 0.0);
+                } else if (e.kind == EV_RAIN_FALL) {
+                    // Mode B R Rainstorm: lush slanted 2.5D falling rain streaks + delicate concrete ground splash droplets!
+                    if (r0 < 0.62) {
+                        // Organic radial scatter with soft outer feathering (no hard circular ring!)
+                        float radFrac = pow(r2, 0.58) * (0.88 + 0.24 * r1);
+                        vec2 dropPos = e.pos + randDir * (e.radius * radFrac);
+                        if (r3 < 0.78) {
+                            pt.pos = dropPos + vec2(26.0 * r1, -6.0 * r1);
+                            pt.vel = vec2(-58.0 - 24.0 * r0, 12.0 * (r1 - 0.35));
+                            pt.z = 82.0 + 108.0 * r1;
+                            pt.vz = -520.0 - 150.0 * r2;
+                            pt.maxLife = 0.24 + 0.18 * r1;
+                            pt.life = pt.maxLife;
+                            pt.color = vec4(mix(vec3(0.48, 0.78, 0.94), vec3(0.84, 0.94, 0.99), r1), 35.0);
+                        } else {
+                            // Subtle bouncing micro-splash droplet popping off wet concrete!
+                            pt.pos = dropPos;
+                            pt.vel = randDir * (14.0 + 32.0 * r1) + vec2(-10.0, 4.0);
+                            pt.z = 1.0 + 2.5 * r2;
+                            pt.vz = 34.0 + 54.0 * r1;
+                            pt.maxLife = 0.10 + 0.11 * r2;
+                            pt.life = pt.maxLife;
+                            pt.color = vec4(mix(vec3(0.32, 0.64, 0.82), vec3(0.62, 0.84, 0.95), r2), 0.0);
+                        }
+                    }
+                } else if (e.kind == EV_SHORT_CIRCUIT) {
+                    // Mode B Ultra-Compact High-Voltage Short-Circuit Pop: tight black soot wisps & crisp micro-sparks!
+                    if (r0 < 0.34) {
+                        float jetSeed = fract(sin(dot(floor(e.pos * 0.5), vec2(53.17, 81.43))) * 43758.5453) * 6.2831853;
+                        float jetAng = jetSeed + floor(r0 * 18.0) * 1.0471975 + (r1 - 0.5) * 0.48;
+                        vec2 burstDir = (r2 < 0.65) ? vec2(cos(jetAng), sin(jetAng)) : randDir;
+                        if (r3 < 0.52) {
+                            // Tight rising pitch-BLACK soot smoke wisps right over the chicken's pop!
+                            pt.pos = spawnArena + randDir * (e.radius * (0.06 + 0.45 * sqrt(r2)));
+                            pt.vel = randDir * (8.0 + 24.0 * r2) + e.dir * 8.0;
+                            pt.z = 5.0 + 13.0 * r1;
+                            pt.vz = 18.0 + 38.0 * r2;
+                            pt.maxLife = 0.34 + 0.36 * r1;
+                            pt.life = pt.maxLife;
+                            float soot = 0.010 + 0.018 * r1;
+                            pt.color = vec4(vec3(soot, soot * 1.02, soot * 1.12), 34.0);
+                        } else if (r3 < 0.84) {
+                            // Crisp compact electric micro-sparks snapping right off the chicken's pop!
+                            float spd = 32.0 + pow(r2, 0.72) * 58.0;
+                            pt.pos = spawnArena + burstDir * (e.radius * (0.05 + 0.28 * r1));
+                            pt.vel = burstDir * spd + e.dir * 16.0;
+                            pt.z = 8.0 + 14.0 * r1;
+                            pt.vz = 32.0 + 62.0 * r2;
+                            pt.maxLife = 0.11 + 0.14 * r1;
+                            pt.life = pt.maxLife;
+                            vec3 arcCol = (r1 < 0.48)
+                                ? vec3(0.95, 0.99, 1.0)
+                                : ((r1 < 0.84) ? vec3(0.18, 0.90, 1.0) : vec3(1.0, 0.84, 0.22));
+                            pt.color = vec4(arcCol, float(MAT_EMBER));
+                        } else {
+                            // Compact charred copper & grey robot scrap settling right on the chicken's spot
+                            float spd = 22.0 + pow(r2, 0.75) * 48.0;
+                            pt.pos = spawnArena + burstDir * (e.radius * 0.24 * r1);
+                            pt.vel = burstDir * spd + e.dir * 14.0;
+                            pt.z = 6.0 + 11.0 * r1;
+                            pt.vz = 30.0 + 55.0 * r2;
+                            pt.maxLife = 0.24 + 0.28 * r1;
+                            pt.life = pt.maxLife;
+                            if (r1 < 0.45) {
+                                pt.color = vec4(mix(vec3(1.0, 0.55, 0.08), vec3(1.0, 0.88, 0.32), r2), float(MAT_ARMOR_SHARD));
+                            } else {
+                                pt.color = vec4(mix(vec3(0.28, 0.32, 0.38), vec3(0.56, 0.62, 0.68), r2), float(MAT_ARMOR_SHARD));
+                            }
+                        }
+                    }
+                } else if (e.kind == EV_WATER_TRAIL) {
+                    // Sparse crisp water spray droplets trailing the Q water bolt (same clean density as Classic Q!)
+                    float trailChance = 0.012 * clamp(dt * 60.0, 0.12, 1.5);
+                    if (r3 < trailChance) {
+                        pt.pos = pArena + randDir * (e.radius * 0.32);
+                        pt.vel = -e.dir * (20.0 + 48.0 * r2) + randDir * 48.0;
+                        pt.z = 11.0 + 5.0 * r1;
+                        pt.vz = 18.0 + 38.0 * r2;
+                        pt.maxLife = 0.18 + 0.22 * r1;
+                        pt.life = pt.maxLife;
+                        pt.color = vec4(mix(vec3(0.28, 0.85, 1.0), vec3(0.92, 0.98, 1.0), r1), 0.0);
+                    }
                 } else if (e.kind == EV_FOOTSTEP && r3 < 0.30) {
                     pt.pos = pArena;
                     pt.vel = e.dir * 20.0 + randDir * 14.0;
@@ -322,8 +434,26 @@ void main() {
     vec2 fuv = clamp(pt.pos / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
     vec2 fluidVel = texture(sVel0, fuv).xy;
 
-    bool isAmbient = (pt.color.a > 30.0);
-    if (isAmbient) {
+    bool isBlackSmoke = (pt.color.a > 33.5 && pt.color.a < 34.5);
+    bool isRainStreak = (pt.color.a > 34.5 && pt.color.a < 35.5);
+    bool isAmbient = (pt.color.a > 30.0 && !isBlackSmoke && !isRainStreak);
+    if (isBlackSmoke) {
+        // Thick buoyant black short-circuit smoke puffs curl strongly with Navier-Stokes vortices!
+        pt.vel += fluidVel * 26.0 * dt;
+        pt.vel *= pow(0.28, dt);
+        pt.pos += pt.vel * dt;
+        pt.z += pt.vz * dt;
+        pt.vz *= pow(0.45, dt);
+    } else if (isRainStreak) {
+        // Fast falling 2.5D rain streak plunging straight down to concrete!
+        pt.pos += pt.vel * dt;
+        pt.z += pt.vz * dt;
+        if (pt.z <= 0.0) {
+            pt.life = 0.0;
+            particles[idx] = pt;
+            return;
+        }
+    } else if (isAmbient) {
         pt.vel += fluidVel * 14.0 * dt;
         pt.vel *= pow(0.35, dt);
         pt.pos += pt.vel * dt;
@@ -380,6 +510,42 @@ void main() {
         ivec2 dim = ivec2(uParams.simWidth, uParams.simHeight);
         ivec2 drawCoord = ivec2(suv * vec2(dim));
         if (drawCoord.x >= 0 && drawCoord.y >= 0 && drawCoord.x < dim.x && drawCoord.y < dim.y) {
+            if (isBlackSmoke) {
+                // Soft billowing charcoal-black soot wisps nested inside the Navier-Stokes smoke plume (no floating confetti!)
+                float fade = smoothstep(0.0, 0.25, 1.0 - lifeFrac) * smoothstep(0.0, 0.65, lifeFrac);
+                vec3 c = clamp(pt.color.rgb, vec3(0.010), vec3(0.048));
+                uint packed = packOverlayDepthPixel(c, pt.pos.y, clamp(fade * 0.72, 0.08, 0.76), 0.0);
+                int sRad = (uParams.simWidth >= 1920u) ? 2 : 1;
+                for (int dy = -sRad; dy <= sRad; ++dy) {
+                    for (int dx = -sRad; dx <= sRad; ++dx) {
+                        if (dx * dx + dy * dy > sRad * sRad) continue;
+                        ivec2 sc = drawCoord + ivec2(dx, dy);
+                        if (sc.x >= 0 && sc.y >= 0 && sc.x < dim.x && sc.y < dim.y) {
+                            if (imageLoad(uParticleOverlay, sc).r < packed) {
+                                imageAtomicMax(uParticleOverlay, sc, packed);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            if (isRainStreak) {
+                // Sleek wind-slanted silver-aqua falling raindrop streak!
+                vec3 c = clamp(pt.color.rgb, vec3(0.0), vec3(1.0));
+                int len = (uParams.simWidth >= 1920u) ? 9 : ((uParams.simWidth >= 960u) ? 7 : 4);
+                for (int k = 0; k < len; ++k) {
+                    float kf = 1.0 - float(k) / float(len);
+                    ivec2 sc = drawCoord + ivec2((k * 2) / 5, -k);
+                    if (sc.x >= 0 && sc.y >= 0 && sc.x < dim.x && sc.y < dim.y) {
+                        uint pk = packOverlayDepthPixel(c * (0.55 + 0.45 * kf), pt.pos.y, 0.82 * kf, 0.36 * kf);
+                        if (imageLoad(uParticleOverlay, sc).r < pk) {
+                            imageAtomicMax(uParticleOverlay, sc, pk);
+                        }
+                    }
+                }
+                return;
+            }
+
             float fade = isAmbient ? (sin(lifeFrac * 3.14159265) * 0.85) : (0.55 + 0.45 * lifeFrac);
             float emGain = 0.25;
             if (isAmbient) {

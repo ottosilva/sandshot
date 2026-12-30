@@ -20,6 +20,8 @@ const uint kMaxTileShadows  = 40u;
 const uint kMaxTileLights   = 48u;
 const uint kMaxTileSprites  = 48u;
 const uint kMaxTileProjs    = 48u;
+const uint kMaxTileRains    = 8u;
+const uint kMaxTileArcs     = 24u;
 
 shared vec2 sTileSuvMin;
 shared vec2 sTileSuvMax;
@@ -50,6 +52,12 @@ shared uint sTileSpriteCount;
 
 shared uint sTileProjs[kMaxTileProjs];
 shared uint sTileProjCount;
+
+shared uint sTileRains[kMaxTileRains];
+shared uint sTileRainCount;
+
+shared uint sTileArcs[kMaxTileArcs];
+shared uint sTileArcCount;
 
 shared uint sHeartIdx;
 
@@ -102,16 +110,26 @@ float evalVoxelScenery(
     vInfo = vec4(0.0);
     float bestH = 0.0;
 
-    // 1. Localized Mossy Waterfall Rocky Outcrop & Elevated Northern Gorge (upper-left ONLY!)
+    // 1. Localized Upper-Left Landmark: Waterfall Outcrop (Mode A) OR HV Main Transformer Bank (Mode B)
     if (checkFalls) {
         vec2 vpF = floor(p / 2.2) * 2.2 + 1.1;
-        float isFalls = 0.0;
-        float fh = evalWaterfallOutcropH(vpF, isFalls);
-        if (fh > bestH) {
-            float streamCX = evalWaterfallStreamX(vpF.y);
-            bestH = fh;
-            vKind = 1u;
-            vInfo = vec4(isFalls, (vpF.x - streamCX) / 18.5, (vpF.y - kWaterfallOrigin.y) / 40.0, 0.0);
+        if (uParams.gameMode == 1u) {
+            float partType = 0.0;
+            float sh = evalSubstationBankH(vpF, partType);
+            if (sh > bestH) {
+                bestH = sh;
+                vKind = 1u;
+                vInfo = vec4(partType, (vpF.x - 220.0) / 84.0, (vpF.y - 12.0) / 48.0, 0.0);
+            }
+        } else {
+            float isFalls = 0.0;
+            float fh = evalWaterfallOutcropH(vpF, isFalls);
+            if (fh > bestH) {
+                float streamCX = evalWaterfallStreamX(vpF.y);
+                bestH = fh;
+                vKind = 1u;
+                vInfo = vec4(isFalls, (vpF.x - streamCX) / 18.5, (vpF.y - kWaterfallOrigin.y) / 40.0, 0.0);
+            }
         }
     }
 
@@ -143,28 +161,49 @@ float evalVoxelScenery(
         }
     }
 
-    // 3. Layered Leafy Woodland Trees (strictly on the 8 outer corners -> wide 360° entryways!)
+    // 3. Corner Perimeter Landmarks: Woodland Trees (Mode A) OR HV Steel Lattice Towers (Mode B)
     if (tileTreeCount > 0u) {
         vec2 vpT = floor(p / 2.6) * 2.6 + 1.3;
         for (uint ti = 0u; ti < tileTreeCount; ++ti) {
             uint t = sTileTrees[ti];
             vec2 dp = vpT - kGladeTreePos[t];
-            float rSq = dot(dp, dp);
-            if (rSq < 42.0 * 42.0) {
-                float r = sqrt(rSq);
-                float ang = atan(dp.y, dp.x);
-                float lobes = 1.0 + 0.14 * sin(ang * 5.0 + float(t) * 1.7) + 0.08 * cos(ang * 8.0 - float(t));
-                float tr = r / lobes;
-                float treeH = 0.0;
-                if (tr < 35.0) {
-                    float lump = hashFloat(uvec3(ivec2(floor(vpT / 7.5)) + 400, t));
-                    float dome = sqrt(max(0.0, 1.0 - (tr * tr) / (35.0 * 35.0)));
-                    treeH = 14.0 + floor((dome * 30.0 + lump * 6.0) / 2.5) * 2.5;
+            if (uParams.gameMode == 1u) {
+                vec2 ad = abs(dp);
+                if (ad.x < 24.0 && ad.y < 24.0) {
+                    float boxR = max(ad.x, ad.y);
+                    float towerH = 0.0;
+                    if (boxR < 22.0) {
+                        // Stepped square concrete base -> tapered dark steel lattice mast -> narrow insulator tips!
+                        float norm = boxR / 22.0;
+                        towerH = (boxR < 9.5) ? 44.0 : ((boxR < 15.5) ? 26.0 : 10.0);
+                        // High-voltage crossarm bar extending horizontally near the top
+                        if (ad.y < 3.6 && ad.x < 21.0) towerH = max(towerH, 36.0);
+                        if (towerH > bestH) {
+                            bestH = towerH;
+                            vKind = 2u;
+                            bool isInsTip = (ad.y < 3.2 && ad.x > 16.5 && ad.x < 20.5) || (boxR < 3.2);
+                            vInfo = vec4(norm, float(t), atan(dp.y, dp.x), isInsTip ? 1.0 : 0.0);
+                        }
+                    }
                 }
-                if (treeH > bestH) {
-                    bestH = treeH;
-                    vKind = 2u;
-                    vInfo = vec4(tr / 35.0, float(t), ang, 0.0);
+            } else {
+                float rSq = dot(dp, dp);
+                if (rSq < 42.0 * 42.0) {
+                    float r = sqrt(rSq);
+                    float ang = atan(dp.y, dp.x);
+                    float lobes = 1.0 + 0.14 * sin(ang * 5.0 + float(t) * 1.7) + 0.08 * cos(ang * 8.0 - float(t));
+                    float tr = r / lobes;
+                    float treeH = 0.0;
+                    if (tr < 35.0) {
+                        float lump = hashFloat(uvec3(ivec2(floor(vpT / 7.5)) + 400, t));
+                        float dome = sqrt(max(0.0, 1.0 - (tr * tr) / (35.0 * 35.0)));
+                        treeH = 14.0 + floor((dome * 30.0 + lump * 6.0) / 2.5) * 2.5;
+                    }
+                    if (treeH > bestH) {
+                        bestH = treeH;
+                        vKind = 2u;
+                        vInfo = vec4(tr / 35.0, float(t), ang, 0.0);
+                    }
                 }
             }
         }
@@ -249,6 +288,137 @@ vec3 shadeTerrainCell(ivec2 sandCoord, ivec2 dim, uint cell, vec2 arenaPos, out 
     uint flg   = cellFlags(cell);
     emissive = 0.0;
     pureEmissiveCol = vec3(0.0);
+
+    // ========================================================================
+    // MODE B (ElectroCoop): High-Voltage Industrial Substation Surface Shading
+    // ========================================================================
+    if (uParams.gameMode == 1u) {
+        if (mat == MAT_DIRT) {
+            // Weathered dark poured-concrete substation slabs
+            vec3 cDk = vec3(0.030, 0.036, 0.046);
+            vec3 cHi = vec3(0.115, 0.128, 0.145);
+            return mix(cDk, cHi, sh * 0.82 + aux * 0.18);
+        }
+        if (mat == MAT_GRASS) {
+            // Outer industrial gravel aggregate
+            vec3 gDk = vec3(0.024, 0.030, 0.040);
+            vec3 gHi = vec3(0.085, 0.098, 0.114);
+            return mix(gDk, gHi, sh);
+        }
+        if (mat == MAT_STONE_TILE) {
+            if (aux > 0.82) {
+                // Crisp industrial safety-yellow hazard stripes & central lightning emblem!
+                return vec3(0.62, 0.44, 0.04) * (0.76 + 0.24 * sh);
+            }
+            if (aux < 0.10) {
+                // Matte hazard black curb stripe
+                return vec3(0.022, 0.026, 0.034);
+            }
+            vec3 sDk = vec3(0.048, 0.058, 0.072);
+            vec3 sHi = vec3(0.155, 0.175, 0.200);
+            vec3 col = mix(sDk, sHi, sh);
+            if (heat > 0.05) {
+                pureEmissiveCol = vec3(0.18, 0.82, 1.35) * heat * 0.65;
+                emissive = heat * 0.50;
+            }
+            return col;
+        }
+        if (mat == MAT_RUNE) {
+            // Glowing High-Voltage Copper/Cyan Busbar Channels embedded in concrete!
+            float pulse = 0.28 + 0.12 * sin(uParams.time * 4.5 + aux * 12.56);
+            float surge = clamp((heat - 0.25) / 0.75, 0.0, 1.0);
+            float ev = max(uParams.chaosRingAlpha, max(uParams.reviveAlpha, uParams.heartGrabAlpha));
+            float glow = clamp(pulse + surge * 1.45 + ev * 1.10, 0.22, 2.0);
+            vec3 busCol = (flg == 2u || surge > 0.25)
+                ? vec3(0.22, 1.15, 2.05)
+                : mix(vec3(0.10, 0.68, 0.95), vec3(1.10, 0.76, 0.16), 0.22 + 0.22 * sin(uParams.time * 3.0 + aux * 6.28));
+            pureEmissiveCol = busCol * glow;
+            emissive = glow * 0.85;
+            return vec3(0.08, 0.16, 0.22);
+        }
+        if (mat == MAT_SHORE) {
+            // Slotted steel industrial drainage & cable grate
+            return mix(vec3(0.018, 0.022, 0.030), vec3(0.14, 0.16, 0.19), sh);
+        }
+        if (mat == MAT_BUSH) {
+            // Industrial cable junction box pad
+            return (aux > 0.80) ? vec3(0.55, 0.38, 0.04) : mix(vec3(0.035, 0.042, 0.055), vec3(0.14, 0.16, 0.19), sh);
+        }
+        if (mat == MAT_CLIFF) {
+            return mix(vec3(0.055, 0.065, 0.080), vec3(0.16, 0.18, 0.21), sh);
+        }
+        if (mat == MAT_WATER) {
+            // Natural translucent reflective rain puddles ("charquitos") that fade seamlessly back to dry concrete as they evaporate!
+            uint baseCell = imageLoad(uGroundBase, sandCoord).r;
+            uint bMat = cellMat(baseCell);
+            float bSh = float(cellShade(baseCell)) / 255.0;
+            float bAux = float(cellAux(baseCell)) / 255.0;
+            vec3 dryCol = mix(vec3(0.030, 0.036, 0.046), vec3(0.115, 0.128, 0.145), bSh * 0.82 + bAux * 0.18);
+            if (bMat == MAT_GRASS) {
+                dryCol = mix(vec3(0.024, 0.030, 0.040), vec3(0.085, 0.098, 0.114), bSh);
+            } else if (bMat == MAT_STONE_TILE) {
+                dryCol = (bAux > 0.82) ? (vec3(0.62, 0.44, 0.04) * (0.76 + 0.24 * bSh))
+                       : ((bAux < 0.10) ? vec3(0.022, 0.026, 0.034)
+                       : mix(vec3(0.048, 0.058, 0.072), vec3(0.155, 0.175, 0.200), bSh));
+            } else if (bMat == MAT_SHORE) {
+                dryCol = mix(vec3(0.018, 0.022, 0.030), vec3(0.14, 0.16, 0.19), bSh);
+            } else if (bMat == MAT_BUSH) {
+                dryCol = (bAux > 0.80) ? vec3(0.55, 0.38, 0.04) : mix(vec3(0.035, 0.042, 0.055), vec3(0.14, 0.16, 0.19), bSh);
+            }
+
+            float wetness = (flg == 2u) ? clamp(0.35 + heat * 0.65, 0.0, 1.0) : smoothstep(0.0, 0.58, heat);
+            float puddleBlend = clamp(wetness * (0.42 + 0.48 * aux), 0.0, 0.84);
+
+            ivec2 f = clamp(ivec2(arenaToFluid(arenaPos)), ivec2(1), ivec2(uParams.fluidWidth, uParams.fluidHeight) - 2);
+            vec2 g = vec2(
+                imageLoad(uPress0, f + ivec2(1, 0)).x - imageLoad(uPress0, f - ivec2(1, 0)).x,
+                imageLoad(uPress0, f + ivec2(0, 1)).x - imageLoad(uPress0, f - ivec2(0, 1)).x
+            );
+            g = clamp(g * 0.45, vec2(-2.2), vec2(2.2));
+
+            float ca = smoothstep(0.78, 0.98, evalCaustic(arenaPos * 0.24 + g * 1.6, uParams.time * 2.2));
+            // Wet concrete darkens slightly; glassy puddle reflects stormy steel-blue sky & subtle ripples!
+            vec3 dampFloor = dryCol * mix(1.0, 0.48, wetness);
+            vec3 puddleCol = mix(vec3(0.024, 0.052, 0.082), vec3(0.078, 0.165, 0.235), 0.30 + 0.60 * aux);
+            puddleCol += vec3(0.14, 0.38, 0.54) * ca * 0.62;
+            float glint = smoothstep(0.35, 1.35, dot(g, kToKeyLight));
+            puddleCol += vec3(0.45, 0.72, 0.90) * glint * 0.58;
+            vec3 col = mix(dampFloor, puddleCol, puddleBlend);
+
+            if (flg == 2u && heat > 0.08) {
+                // Sharp jagged cyan-white Lichtenberg arcs across electrified puddle (not solid blue fog!)
+                float tick = floor(uParams.time * 20.0);
+                float nArc1 = abs(valueNoise(arenaPos * 0.16 + vec2(tick * 3.7, -tick * 2.3)) - 0.5);
+                float nArc2 = abs(valueNoise(arenaPos * 0.34 + vec2(-tick * 5.1, tick * 4.3)) - 0.5);
+                float bolt = smoothstep(0.055, 0.006, nArc1) * 0.90 + smoothstep(0.042, 0.004, nArc2) * 0.55;
+                vec3 elec = mix(vec3(0.14, 0.95, 1.80), vec3(1.50, 2.40, 3.00), clamp(bolt, 0.0, 1.0));
+                pureEmissiveCol = elec * (0.06 + bolt * 1.45) * heat;
+                emissive = (0.10 + bolt * 1.10) * heat;
+                col = mix(col, vec3(0.06, 0.24, 0.42), heat * 0.35);
+            }
+            return col;
+        }
+        if (mat == MAT_SCORCH) {
+            // Pitch-black charred electrical short-circuit scorch mark!
+            vec3 base = mix(vec3(0.008, 0.009, 0.012), vec3(0.028, 0.028, 0.032), sh);
+            if (heat > 0.12) {
+                // Brief cooling molten-copper/blue spark glow in the crater
+                pureEmissiveCol = mix(vec3(0.95, 0.38, 0.06), vec3(0.24, 0.95, 1.55), step(0.55, sh)) * heat * 0.45;
+                emissive = heat * 0.32;
+            }
+            return base;
+        }
+        if (mat == MAT_ASH) {
+            // Dark charcoal burnt-insulation soot residue
+            return mix(vec3(0.014, 0.016, 0.020), vec3(0.065, 0.068, 0.074), sh);
+        }
+        if (mat == MAT_ARMOR_SHARD) {
+            // Robot-chicken scrap: hazard-yellow / copper / brushed chrome!
+            return (aux > 0.5)
+                ? vec3(0.75, 0.52, 0.06) * (0.65 + 0.35 * sh)
+                : vec3(0.45, 0.52, 0.62) * (0.65 + 0.35 * sh);
+        }
+    }
 
     if (mat == MAT_GRASS) {
         if (aux > 0.97) return vec3(0.46, 0.44, 0.34); // tiny ivory wildflower
@@ -555,10 +725,25 @@ vec3 evalDynamicLights(vec2 arenaPos, bool skipRockShadow, uint tileLightCount, 
                     }
                 }
                 vec3 lcol = (e.kind == 2u)
-                    ? (((e.flags & 1u) != 0u) ? vec3(0.32, 1.45, 2.25) : vec3(1.85, 0.68, 0.14))
+                    ? (((e.flags & 4u) != 0u) ? vec3(0.22, 1.25, 2.35)
+                                             : (((e.flags & 1u) != 0u) ? vec3(0.32, 1.45, 2.25) : vec3(1.85, 0.68, 0.14)))
                     : vec3(1.45, 0.76, 0.18);
                 float strength = (e.kind == 2u ? 1.40 : 0.85) * att * shd;
                 light += lcol * strength;
+                dirAccum += normalize(-dV + vec2(1e-4)) * strength;
+            }
+        } else if (e.kind == 1u && uParams.gameMode == 1u && (e.flags & 512u) != 0u) {
+            // Mode B Compact High-Voltage Strobe Light right under the short-circuiting chicken!
+            float deathT = float((e.flags >> 10u) & 255u) / 255.0;
+            if (distSq < 125.0 * 125.0 && deathT < 0.80) {
+                float dist = sqrt(distSq);
+                float edgeFade = smoothstep(125.0, 28.0, dist);
+                float att = (1.0 / (1.0 + distSq / (34.0 * 34.0))) * edgeFade;
+                float strobe = 0.55 + 0.45 * sin(uParams.time * 95.0 + float(e.flags & 63u));
+                float pulse = smoothstep(0.80, 0.15, deathT);
+                vec3 hvCol = vec3(0.24, 1.45, 2.85);
+                float strength = 1.25 * att * pulse * strobe;
+                light += hvCol * strength;
                 dirAccum += normalize(-dV + vec2(1e-4)) * strength;
             }
         } else if (e.kind == 5u) {
@@ -584,7 +769,7 @@ vec2 atlasUvAA(ivec2 cell, vec2 localTexel, float invD) {
     vec2 fr = fract(localTexel + 0.5);
     fr = smoothstep(vec2(0.5 - 0.5 * w), vec2(0.5 + 0.5 * w), fr);
     vec2 pix = clamp(fl + fr - 0.5, vec2(0.5), vec2(63.5));
-    return (vec2(cell * 64) + pix) / vec2(1024.0, 512.0);
+    return (vec2(cell * 64) + pix) / vec2(1024.0, 768.0);
 }
 
 // ============================================================================
@@ -657,13 +842,21 @@ vec4 evalAtlasEntity(
     bool isDying = (!isHero && (e.flags & 512u) != 0u);
     float deathT = isDying ? (float((e.flags >> 10u) & 255u) / 255.0) : 0.0;
     if (isDying) {
-        // Stage 1-2 kinetic stagger: violent recoil lean + high-frequency impact shiver!
-        float recoil = sin(min(deathT / 0.38, 1.0) * 1.5708);
-        float shiver = sin(deathT * 92.0) * (1.8 * (1.0 - deathT));
-        ftx -= recoil * max(tz, 0.0) * 0.22 - shiver;
-        // Slight vertical hit-jolt squash during initial impact, then slight lift before detonation
-        float joltY = (deathT < 0.28) ? (-sin(deathT / 0.28 * 3.14159) * 2.4) : ((deathT - 0.28) * 3.2);
-        tz -= joltY;
+        if (uParams.gameMode == 1u) {
+            // Compact crisp high-voltage electric vibration on the chicken's body (keeps X-ray circuits ultra-readable!)
+            float recoil = sin(min(deathT / 0.30, 1.0) * 1.5708) * 0.65;
+            float shiver = sin(deathT * 210.0 + e.animPhase) * (1.35 * (1.0 - deathT * 0.35));
+            ftx -= recoil * max(tz, 0.0) * 0.14 - shiver;
+            float joltY = (deathT < 0.20) ? (-sin(deathT / 0.20 * 3.14159) * 1.6) : 0.0;
+            tz -= joltY;
+        } else {
+            // Classic Mode Stage 1-2 kinetic stagger: violent recoil lean + impact shiver
+            float recoil = sin(min(deathT / 0.38, 1.0) * 1.5708);
+            float shiver = sin(deathT * 92.0) * (1.8 * (1.0 - deathT));
+            ftx -= recoil * max(tz, 0.0) * 0.22 - shiver;
+            float joltY = (deathT < 0.28) ? (-sin(deathT / 0.28 * 3.14159) * 2.4) : ((deathT - 0.28) * 3.2);
+            tz -= joltY;
+        }
     }
 
     if (isHero) {
@@ -706,10 +899,17 @@ vec4 evalAtlasEntity(
             else                 cell = ivec2(runFr, 0);
         }
     } else {
-        // Lancer 3 visual variants (0=Hoplite, 1=Penitent, 2=Executioner), identical hitbox!
-        int variant = int(e.flags & 3u);
-        if (variant > 2) variant = 0;
-        cell = ivec2(runFr + (isBackFacing ? 8 : 0), 3 + variant);
+        // Mode A: 3 Lancer variants (rows 3..5);
+        // Mode B: 3 grey Robot Chickens (rows 8..10), switching to Row 11 X-RAY INTERNAL CIRCUITS while short-circuiting!
+        if (uParams.gameMode == 1u && isDying) {
+            int xrayFr = int(floor(deathT * 16.0)) & 7;
+            cell = ivec2(xrayFr + (isBackFacing ? 8 : 0), 11);
+        } else {
+            int variant = int(e.flags & 3u);
+            if (variant > 2) variant = 0;
+            int baseRow = (uParams.gameMode == 1u) ? 8 : 3;
+            cell = ivec2(runFr + (isBackFacing ? 8 : 0), baseRow + variant);
+        }
     }
 
     vec4 alb = vec4(0.0);
@@ -738,8 +938,8 @@ vec4 evalAtlasEntity(
         }
     }
 
-    // 2. If Lancer points north (upward), draw continuous spear BEHIND the body first!
-    bool spearBehind = (!isHero && e.facing.y < -0.35);
+    // 2. If Mode A Lancer points north (upward), draw continuous spear BEHIND the body first!
+    bool spearBehind = (uParams.gameMode == 0u && !isHero && e.facing.y < -0.35);
     if (spearBehind) {
         vec2 spDir = normalize(vec2(abs(e.facing.x) + 0.40, -e.facing.y * 0.48));
         vec2 spP = vec2(ftx - 3.0, tz - 17.5);
@@ -773,11 +973,59 @@ vec4 evalAtlasEntity(
             nrm.z = sqrt(max(0.0, 1.0 - dot(nrm.xy, nrm.xy)));
             emMask = sN.z;
             matTag = sN.w;
+        } else if (uParams.gameMode == 1u && isDying && deathT < 0.72) {
+            // Silhouette-Hugging Short-Circuit Arcs tracing the EXACT shape of the chicken body (1..4px outside edge)!
+            float seedF = float((e.flags >> 2u) & 63u);
+            float tick = floor(uParams.time * 32.0 + seedF * 1.7);
+            float a1 = max(
+                max(textureLod(sSpriteAlbedo, atlasUvAA(cell, clamp(tLoc + vec2( 2.0,  0.0), vec2(0.5), vec2(63.5)), invD), 0.0).a,
+                    textureLod(sSpriteAlbedo, atlasUvAA(cell, clamp(tLoc + vec2(-2.0,  0.0), vec2(0.5), vec2(63.5)), invD), 0.0).a),
+                max(textureLod(sSpriteAlbedo, atlasUvAA(cell, clamp(tLoc + vec2( 0.0,  2.0), vec2(0.5), vec2(63.5)), invD), 0.0).a,
+                    textureLod(sSpriteAlbedo, atlasUvAA(cell, clamp(tLoc + vec2( 0.0, -2.0), vec2(0.5), vec2(63.5)), invD), 0.0).a)
+            );
+            float a2 = max(
+                max(textureLod(sSpriteAlbedo, atlasUvAA(cell, clamp(tLoc + vec2( 3.6,  2.4), vec2(0.5), vec2(63.5)), invD), 0.0).a,
+                    textureLod(sSpriteAlbedo, atlasUvAA(cell, clamp(tLoc + vec2(-3.6, -2.4), vec2(0.5), vec2(63.5)), invD), 0.0).a),
+                max(textureLod(sSpriteAlbedo, atlasUvAA(cell, clamp(tLoc + vec2(-2.4,  3.6), vec2(0.5), vec2(63.5)), invD), 0.0).a,
+                    textureLod(sSpriteAlbedo, atlasUvAA(cell, clamp(tLoc + vec2( 2.4, -3.6), vec2(0.5), vec2(63.5)), invD), 0.0).a)
+            );
+            if (a1 > 0.35 || a2 > 0.35) {
+                float crackle = valueNoise(tLoc * 0.58 + vec2(tick * 3.7, -tick * 2.9));
+                float fineArc = valueNoise(tLoc * 1.15 - vec2(tick * 5.1, seedF * 4.3));
+                bool innerRim = (a1 > 0.35 && crackle > 0.32);
+                bool outerZig = (a2 > 0.35 && crackle > 0.62 && fineArc > 0.50);
+                if (innerRim || outerZig) {
+                    bool goldZap = (fineArc > 0.80);
+                    vec3 rimZap = goldZap ? vec3(2.40, 1.95, 0.35)
+                                          : (innerRim ? vec3(0.45, 2.15, 3.45) : vec3(2.60, 3.10, 3.60));
+                    alb = vec4(rimZap, 0.96);
+                    nrm = vec3(0.0, 0.0, 1.0);
+                    emMask = 0.72;
+                    matTag = 1.0;
+                }
+            }
         }
     }
 
-    // 4. Continuous-Angle Spear (front views) or Hero Aiming Arcane Gauntlet Glow!
-    if (!isHero && !spearBehind) {
+    // 4. Mode A Spear OR Mode B Live Static Sparks on Robot Chickens OR Hero Casting Hand Glow!
+    if (!isHero && uParams.gameMode == 1u && !isDying) {
+        // Live crackling cyan high-voltage static sparks dancing around the Robot Chicken's antenna & wing!
+        float seedF = float((e.flags >> 2u) & 63u);
+        float tick = floor(uParams.time * 18.0 + seedF * 1.3);
+        float sparkChance = hashFloat(uvec3(uint(seedF) + 17u, uint(tick), 91u));
+        if (sparkChance > 0.42) {
+            float a1 = hashFloat(uvec3(uint(seedF), uint(tick), 11u)) * 6.2831853;
+            vec2 sp0 = vec2(1.0, 29.5);
+            vec2 sp1 = sp0 + vec2(cos(a1) * 9.5, sin(a1) * 6.5);
+            float dSp = sdSegment(vec2(ftx, tz), sp0, sp1);
+            float zig = (valueNoise(vec2(ftx, tz) * 0.45 + vec2(tick * 3.1, seedF)) - 0.5) * 1.6;
+            if (abs(dSp + zig) < 0.85) {
+                alb = vec4(vec3(0.45, 1.95, 3.05), 1.0);
+                emMask = 1.0;
+                matTag = 1.0;
+            }
+        }
+    } else if (!isHero && uParams.gameMode == 0u && !spearBehind) {
         vec2 spDir = normalize(vec2(abs(e.facing.x) + 0.42, -e.facing.y * 0.48));
         vec2 spP = vec2(ftx - 3.5, tz - 17.5);
         float along = dot(spP, spDir);
@@ -807,12 +1055,14 @@ vec4 evalAtlasEntity(
             }
         }
     } else if (isHero && (e.flags & 1u) != 0u && (((e.flags >> 2u) & 3u) <= 2u)) {
-        // Continuous aiming arcane fireball glow in Hero's casting hand!
+        // Continuous aiming hand glow (Mode A: Fireball orange; Mode B: Water Rain aqua-cyan!)
         vec2 aimDir = normalize(vec2(abs(e.facing.x) + 0.35, -e.facing.y * 0.52));
         vec2 handP = vec2(7.5, 22.0) + aimDir * 7.8;
         float dHand = length(vec2(ftx, tz) - handP);
         if (dHand < 4.5) {
-            vec3 glowC = (uParams.playerAwakened != 0u) ? vec3(0.28, 1.45, 2.25) : vec3(1.85, 0.82, 0.14);
+            vec3 glowC = (uParams.gameMode == 1u)
+                ? vec3(0.24, 1.35, 2.35)
+                : ((uParams.playerAwakened != 0u) ? vec3(0.28, 1.45, 2.25) : vec3(1.85, 0.82, 0.14));
             float g = smoothstep(4.5, 0.8, dHand);
             alb.rgb = mix(alb.rgb, glowC, g);
             alb.a = max(alb.a, g);
@@ -821,8 +1071,9 @@ vec4 evalAtlasEntity(
         }
     }
 
-    // 5. Pixel-Voxel Hit-Flash & Incandescent Burn-Through Dissolve for Dying Lancers!
-    // (Silky additive kinetic shock-ring & fiery detonation bloom run right after depth sort.)
+    // 5. Dying Enemy Animation:
+    //    Mode A: Fiery Burn-Through Dissolve
+    //    Mode B: Crisp X-Ray Internal Circuits Flash (0.00..0.68) -> Rapid Charred Zap Dissolve (0.68..1.00)!
     if (isDying && alb.a > 0.32) {
         float seedF = float((e.flags >> 2u) & 63u);
         vec2 torsoRel = vec2(tx, tz - 19.0);
@@ -830,21 +1081,54 @@ vec4 evalAtlasEntity(
         float coreBias = 1.0 - clamp(dTorso / 24.0, 0.0, 1.0);
         float burnN = valueNoise(vec2(ftx + 32.0, tz + 8.0) * 0.30 + vec2(seedF * 5.7, 2.3)) * 0.66
                     + coreBias * 0.34;
-        float dissolve = smoothstep(0.24, 0.90, deathT);
-        if (burnN < dissolve) {
-            alb = vec4(0.0);
-            emMask = 0.0;
+        if (uParams.gameMode == 1u) {
+            if (deathT < 0.72) {
+                // Keep the baked Row 11 X-Ray internal circuits 100% razor-sharp & readable on the chicken's body!
+                // Darken the dark X-ray shell pixels (emMask < 0.22) so the glowing PCB microchip & traces pop with maximum contrast!
+                if (matTag > 0.15) {
+                    if (emMask < 0.22) {
+                        alb.rgb *= 0.42;
+                        emMask = 0.0;
+                        matTag = 0.0;
+                    } else {
+                        alb.rgb *= (1.0 + 0.50 * emMask);
+                        emMask = min(emMask, 0.52);
+                        matTag = 1.0;
+                    }
+                }
+            } else {
+                // Final rapid short-circuit collapse (0.72..1.00): fries to black & snaps away cleanly!
+                float pEnd = clamp((deathT - 0.72) / 0.28, 0.0, 1.0);
+                float dissolve = smoothstep(0.0, 0.92, pEnd);
+                if (burnN < dissolve) {
+                    alb = vec4(0.0);
+                    emMask = 0.0;
+                } else {
+                    float edgeBand = 1.0 - smoothstep(0.0, 0.22, burnN - dissolve);
+                    vec3 charred = vec3(0.010, 0.012, 0.018);
+                    vec3 edgeZap = mix(vec3(0.25, 1.65, 3.00), vec3(2.80, 3.15, 3.55), edgeBand);
+                    alb.rgb = mix(charred, edgeZap, edgeBand);
+                    emMask = min(edgeBand * 0.65, 0.65);
+                    if (edgeBand > 0.25) matTag = 1.0;
+                }
+            }
         } else {
-            float hitFlash = smoothstep(0.30, 0.0, deathT);
-            float edgeBand = 1.0 - smoothstep(0.0, 0.28, burnN - dissolve);
-            float charAmt = smoothstep(0.18, 0.68, deathT);
-            vec3 charred = mix(alb.rgb, vec3(0.025, 0.018, 0.020), charAmt * 0.82);
-            vec3 edgeFire = fireColour(clamp(0.45 + 0.55 * edgeBand, 0.0, 1.0)) * (1.55 + 0.85 * edgeBand);
-            vec3 col = mix(charred, edgeFire, edgeBand * smoothstep(0.14, 0.36, deathT));
-            col = mix(col, vec3(2.85, 2.25, 1.25), hitFlash * 0.92);
-            alb.rgb = col;
-            emMask = max(emMask, max(hitFlash, edgeBand * smoothstep(0.14, 0.36, deathT)));
-            if (hitFlash > 0.25 || edgeBand > 0.35) matTag = 1.0;
+            float dissolve = smoothstep(0.24, 0.90, deathT);
+            if (burnN < dissolve) {
+                alb = vec4(0.0);
+                emMask = 0.0;
+            } else {
+                float hitFlash = smoothstep(0.30, 0.0, deathT);
+                float edgeBand = 1.0 - smoothstep(0.0, 0.28, burnN - dissolve);
+                float charAmt = smoothstep(0.18, 0.68, deathT);
+                vec3 charred = mix(alb.rgb, vec3(0.025, 0.018, 0.020), charAmt * 0.82);
+                vec3 edgeFire = fireColour(clamp(0.45 + 0.55 * edgeBand, 0.0, 1.0)) * (1.55 + 0.85 * edgeBand);
+                vec3 col = mix(charred, edgeFire, edgeBand * smoothstep(0.14, 0.36, deathT));
+                col = mix(col, vec3(2.85, 2.25, 1.25), hitFlash * 0.92);
+                alb.rgb = col;
+                emMask = max(emMask, max(hitFlash, edgeBand * smoothstep(0.14, 0.36, deathT)));
+                if (hitFlash > 0.25 || edgeBand > 0.35) matTag = 1.0;
+            }
         }
     }
 
@@ -863,10 +1147,12 @@ vec4 evalBrazier25D(vec2 suv, vec2 bPos, uint bIdx, out float bEmissive) {
 
     vec4 outC = vec4(0.0);
 
-    // 1. Baked Iron & Stone Brazier Bowl (0.85 u/texel)
+    // 1. Baked Perimeter Prop: Iron Fire Brazier (col 8) in Mode A OR HV Tesla Coil Pylon (col 9) in Mode B!
+    int propCol = (uParams.gameMode == 1u) ? 9 : 8;
+    float maxLocY = (uParams.gameMode == 1u) ? 46.0 : 34.0;
     vec2 tLoc = vec2(lx / 0.85 + 32.0, lz / 0.85 + 8.0);
-    if (tLoc.x >= 1.0 && tLoc.x <= 63.0 && tLoc.y >= 1.0 && tLoc.y <= 34.0) {
-        vec2 uv = atlasUvAA(ivec2(8, 6), tLoc, invD);
+    if (tLoc.x >= 1.0 && tLoc.x <= 63.0 && tLoc.y >= 1.0 && tLoc.y <= maxLocY) {
+        vec2 uv = atlasUvAA(ivec2(propCol, 6), tLoc, invD);
         vec4 sA = textureLod(sSpriteAlbedo, uv, 0.0);
         if (sA.a > 0.35) {
             vec4 sN = textureLod(sSpriteNormal, uv, 0.0);
@@ -874,9 +1160,32 @@ vec4 evalBrazier25D(vec2 suv, vec2 bPos, uint bIdx, out float bEmissive) {
             vec3 nrm = vec3(sN.xy * 2.0 - 1.0, 0.6);
             nrm = normalize(nrm);
             float key = 0.55 + 0.45 * clamp(dot(nrm, normalize(vec3(-0.6, 0.6, 0.5))), 0.0, 1.0);
-            outC = vec4(sA.rgb * (kSkyFillCol + kBrazierCol * 0.45 * key) + sA.rgb * sN.z * 1.4, sA.a);
+            vec3 propLight = (uParams.gameMode == 1u)
+                ? (((bIdx & 1u) == 0u) ? vec3(0.35, 1.15, 2.15) : vec3(1.85, 0.95, 0.18))
+                : kBrazierCol;
+            outC = vec4(sA.rgb * (kSkyFillCol + propLight * 0.45 * key) + sA.rgb * sN.z * 1.65, sA.a);
             bEmissive = sN.z;
         }
+    }
+
+    if (uParams.gameMode == 1u) {
+        // 2b. Mode B: Crackling 2.5D High-Voltage Corona Arcs snapping off the Tesla terminal (z: 20..36)!
+        if (lz >= 18.0 && lz <= 36.0 && abs(lx) < 16.0) {
+            vec2 relT = vec2(lx, lz - 24.5);
+            float rT = length(relT);
+            float tick = floor(uParams.time * 18.0 + float(bIdx) * 3.7);
+            float ang = atan(relT.y, relT.x);
+            float arcN = abs(valueNoise(vec2(ang * 3.2 + tick * 2.1, rT * 0.25)) - 0.5);
+            float glow = exp(-(rT * rT) / 38.0) * (0.75 + 0.25 * sin(uParams.time * 22.0 + float(bIdx)));
+            float bolt = smoothstep(0.065, 0.008, arcN) * smoothstep(14.5, 2.5, rT) * step(2.0, rT);
+            vec3 arcC = ((bIdx & 1u) == 0u) ? vec3(0.35, 1.75, 3.05) : vec3(2.35, 1.45, 0.28);
+            float m = clamp(glow * 0.65 + bolt * 1.35, 0.0, 1.4);
+            if (m > 0.12) {
+                outC = vec4(mix(outC.rgb, arcC * (1.1 + bolt * 0.8), clamp(m, 0.0, 1.0)), max(outC.a, clamp(m, 0.0, 1.0)));
+                bEmissive = max(bEmissive, clamp(m, 0.0, 1.0));
+            }
+        }
+        return outC;
     }
 
     // 2. Coherent 18 Hz Voxel-Art Flame Plume rising from the brazier coals (z: 11..30)!
@@ -968,7 +1277,9 @@ vec3 shadeAtlasEntity(
     vec3 dynDir3 = normalize(vec3(domLightDir.x, -domLightDir.y, 0.45));
     float dynDot = 0.35 + 0.65 * max(dot(nrm, dynDir3), 0.0);
 
-    vec3 brazierL = kBrazierCol * (staticLight.g * flickA + staticLight.b * flickB) * 0.65;
+    vec3 brazierL = (uParams.gameMode == 1u)
+        ? (vec3(0.32, 1.05, 2.05) * staticLight.g * flickA + vec3(1.80, 0.92, 0.18) * staticLight.b * flickB) * 0.65
+        : (kBrazierCol * (staticLight.g * flickA + staticLight.b * flickB) * 0.65);
     vec3 ambL = kSkyFillCol * 1.40 + kKeyLightCol * celKey * mix(0.38, 0.84, staticLight.r) + brazierL;
     vec3 totalL = clamp(ambL, vec3(0.32), vec3(1.06)) + min(dynLight * 0.38 * dynDot, vec3(0.75));
 
@@ -980,9 +1291,10 @@ vec3 shadeAtlasEntity(
         specCol = mix(vec3(0.75, 0.85, 0.98), vec3(1.0, 0.82, 0.38), step(0.65, matTag)) * sp * 0.42;
     }
 
-    // Crisp rim light separating hero (cool cyan-silver rim) & lancers (warm amber-crimson rim) from ground!
+    // Crisp rim light separating hero (cool cyan-silver rim) & enemies from ground!
     float rimMask = smoothstep(0.50, 0.96, 1.0 - nrm.z) * smoothstep(-0.15, 0.65, nrm.y - nrm.x * 0.45);
-    vec3 rimCol = isHero ? vec3(0.36, 0.72, 1.00) : vec3(0.95, 0.42, 0.16);
+    vec3 rimCol = isHero ? vec3(0.36, 0.72, 1.00)
+                         : ((uParams.gameMode == 1u) ? vec3(0.38, 0.96, 1.25) : vec3(0.95, 0.42, 0.16));
 
     vec3 lit = baseCol * totalL + specCol + rimCol * rimMask * 0.38 + baseCol * emBoost * 1.65;
 
@@ -1060,6 +1372,8 @@ void main() {
         sTileLightCount   = 0u;
         sTileSpriteCount  = 0u;
         sTileProjCount    = 0u;
+        sTileRainCount    = 0u;
+        sTileArcCount     = 0u;
         sHeartIdx         = 0xFFFFFFFFu;
     }
     barrier();
@@ -1112,6 +1426,14 @@ void main() {
                 uint slot = atomicAdd(sTileShadowCount, 1u);
                 if (slot < kMaxTileShadows) sTileShadows[slot] = i;
             }
+            if (e.kind == 1u && uParams.gameMode == 1u && (e.flags & 512u) != 0u) {
+                // Compact electric flash light right under dying Mode B chickens
+                if (e.pos.x + 130.0 >= tileRayMin.x && e.pos.x - 130.0 <= tileRayMax.x &&
+                    e.pos.y + 130.0 >= tileRayMin.y && e.pos.y - 130.0 <= tileRayMax.y) {
+                    uint slot = atomicAdd(sTileLightCount, 1u);
+                    if (slot < kMaxTileLights) sTileLights[slot] = i;
+                }
+            }
             if (e.kind == 1u || uParams.playerAlive != 0u) {
                 float invD;
                 vec2 footUv = projectArenaToScreenUv(e.pos, 0.0, invD);
@@ -1159,6 +1481,30 @@ void main() {
                 uint slot = atomicAdd(sTileSpriteCount, 1u);
                 if (slot < kMaxTileSprites) sTileSprites[slot] = i;
             }
+        } else if (e.kind == 6u) {
+            // Mode B R Rainstorm Zone (covers organic storm shadow + tall slanted 2.5D rain sheets across full storm canopy!)
+            float rInvD;
+            vec2 rUv = projectArenaToScreenUv(e.pos, 0.0, rInvD);
+            float hx   = ((e.radius * 1.75) * kCamScaleX * rInvD) / uParams.arenaWidth;
+            float hTop = ((e.radius * 1.25 + 320.0) * kCamLiftZ * rInvD) / uParams.arenaHeight;
+            float hBot = ((e.radius * 1.25) * kCamLiftZ * rInvD) / uParams.arenaHeight;
+            if (rUv.x + hx >= tileSuvMin.x && rUv.x - hx <= tileSuvMax.x &&
+                rUv.y + hBot >= tileSuvMin.y && rUv.y - hTop <= tileSuvMax.y) {
+                uint slot = atomicAdd(sTileRainCount, 1u);
+                if (slot < kMaxTileRains) sTileRains[slot] = i;
+            }
+        } else if (e.kind == 7u) {
+            // Mode B High-Voltage Chain Lightning Arc (start=e.pos, end=e.facing)
+            float inv0, inv1;
+            vec2 u0 = projectArenaToScreenUv(e.pos,    16.0, inv0);
+            vec2 u1 = projectArenaToScreenUv(e.facing, 16.0, inv1);
+            vec2 aMin = min(u0, u1) - vec2(0.045, 0.075);
+            vec2 aMax = max(u0, u1) + vec2(0.045, 0.075);
+            if (aMax.x >= tileSuvMin.x && aMin.x <= tileSuvMax.x &&
+                aMax.y >= tileSuvMin.y && aMin.y <= tileSuvMax.y) {
+                uint slot = atomicAdd(sTileArcCount, 1u);
+                if (slot < kMaxTileArcs) sTileArcs[slot] = i;
+            }
         }
     }
     barrier();
@@ -1174,6 +1520,8 @@ void main() {
     uint tileLightCount   = min(sTileLightCount,   kMaxTileLights);
     uint tileSpriteCount  = min(sTileSpriteCount,  kMaxTileSprites);
     uint tileProjCount    = min(sTileProjCount,    kMaxTileProjs);
+    uint tileRainCount    = min(sTileRainCount,    kMaxTileRains);
+    uint tileArcCount     = min(sTileArcCount,     kMaxTileArcs);
     uint heartIdx         = sHeartIdx;
 
     vec2 suv = (vec2(coord) + 0.5) / vec2(dim) + shakeUv;
@@ -1248,8 +1596,34 @@ void main() {
         float vEmMask = 0.0;
 
         if (hitKind == 1u) {
-            // Elevated mossy ridge, upper flowing gorge river (hitInfo.x > 1.5), & vertical cascade (> 0.5)!
-            if (hitInfo.x > 1.5) {
+            if (uParams.gameMode == 1u) {
+                // Mode B High-Voltage Main Transformer Bank & Ceramic Insulators!
+                if (hitInfo.x > 1.5) {
+                    // Glowing ceramic high-voltage bushing rings + corona tip!
+                    float rings = step(0.45, fract(hitZ * 0.28));
+                    vAlbedo = mix(vec3(0.08, 0.24, 0.34), vec3(0.28, 0.65, 0.82), rings);
+                    if (hitZ > 32.0) {
+                        float hum = 0.78 + 0.22 * sin(uParams.time * 18.0 + hitArena.x);
+                        vEmissiveCol = vec3(0.28, 1.35, 2.25) * hum;
+                        vEmMask = 0.90;
+                    }
+                } else if (hitInfo.x > 0.5) {
+                    // Ribbed steel transformer cooling radiator fins
+                    float fin = step(0.48, fract((hitArena.x + hitArena.y) * 0.32));
+                    vAlbedo = mix(vec3(0.045, 0.058, 0.078), vec3(0.16, 0.19, 0.24), fin);
+                } else {
+                    // Reinforced industrial concrete & painted gunmetal steel housing + hazard fascia!
+                    bool hazardBand = (!hitTopFace && hitZ > 5.0 && hitZ < 9.5);
+                    if (hazardBand) {
+                        float st = step(0.5, fract((hitArena.x + hitArena.y) * 0.10));
+                        vAlbedo = (st > 0.5) ? vec3(0.68, 0.48, 0.05) : vec3(0.03, 0.035, 0.045);
+                    } else {
+                        vAlbedo = hitTopFace
+                            ? mix(vec3(0.10, 0.12, 0.145), vec3(0.22, 0.25, 0.29), grain)
+                            : mix(vec3(0.06, 0.075, 0.095), vec3(0.16, 0.185, 0.22), clamp(hitZ / 26.0, 0.0, 1.0));
+                    }
+                }
+            } else if (hitInfo.x > 1.5) {
                 // Smoothly flowing elevated creek cresting toward the waterfall lip
                 float uFall = hitInfo.y;
                 vec2 flowP = hitArena + vec2(0.0, -uParams.time * 28.0);
@@ -1290,18 +1664,38 @@ void main() {
                 vAlbedo = mix(vAlbedo, vec3(0.038, 0.130, 0.048), ivyMask * 0.75);
             }
         } else if (hitKind == 2u) {
-            // Layered Corner Woodland Canopy (emerald twilight foliage + visible trunk base!)
-            float radial = hitInfo.x;
-            float ang = hitInfo.z;
-            if (hitZ < 16.0 && radial < 0.38) {
-                vAlbedo = mix(vec3(0.085, 0.056, 0.034), vec3(0.155, 0.102, 0.062), grain);
+            if (uParams.gameMode == 1u) {
+                // Mode B High-Voltage Steel Lattice Transmission Tower + Crisp Small Insulator Beacons!
+                float lattice = step(0.38, abs(sin((hitArena.x - hitArena.y) * 0.52))) *
+                                step(0.38, abs(sin((hitArena.x + hitArena.y) * 0.52)));
+                if (hitZ < 10.5) {
+                    bool haz = (hitZ > 7.0 && !hitTopFace);
+                    float st = step(0.5, fract((hitArena.x + hitArena.y) * 0.14));
+                    vAlbedo = haz ? ((st > 0.5) ? vec3(0.60, 0.44, 0.05) : vec3(0.03, 0.035, 0.045))
+                                  : mix(vec3(0.06, 0.07, 0.085), vec3(0.14, 0.16, 0.18), grain);
+                } else {
+                    vAlbedo = mix(vec3(0.042, 0.055, 0.075), vec3(0.18, 0.22, 0.28), lattice * 0.72 + (hitTopFace ? 0.24 : 0.0));
+                }
+                if (hitInfo.w > 0.5 && hitZ > 32.0) {
+                    float blink = 0.75 + 0.25 * sin(uParams.time * 12.0 + hitInfo.y * 1.7);
+                    vec3 beacon = (mod(hitInfo.y, 2.0) < 0.5) ? vec3(0.24, 1.15, 2.05) : vec3(1.85, 0.72, 0.12);
+                    vEmissiveCol = beacon * blink;
+                    vEmMask = 0.72;
+                }
             } else {
-                float keySide = clamp(0.55 - 0.50 * (radial * dot(vec2(cos(ang), sin(ang)), -kToKeyLight)), 0.0, 1.0);
-                float crownH = smoothstep(12.0, 44.0, hitZ);
-                vec3 leafDk = vec3(0.012, 0.048, 0.036);
-                vec3 leafMd = vec3(0.038, 0.128, 0.064);
-                vec3 leafHi = vec3(0.108, 0.225, 0.078);
-                vAlbedo = mix(leafDk, mix(leafMd, leafHi, keySide * crownH), (hitTopFace ? 0.92 : 0.38) * (0.65 + 0.35 * grain));
+                // Layered Corner Woodland Canopy (emerald twilight foliage + visible trunk base!)
+                float radial = hitInfo.x;
+                float ang = hitInfo.z;
+                if (hitZ < 16.0 && radial < 0.38) {
+                    vAlbedo = mix(vec3(0.085, 0.056, 0.034), vec3(0.155, 0.102, 0.062), grain);
+                } else {
+                    float keySide = clamp(0.55 - 0.50 * (radial * dot(vec2(cos(ang), sin(ang)), -kToKeyLight)), 0.0, 1.0);
+                    float crownH = smoothstep(12.0, 44.0, hitZ);
+                    vec3 leafDk = vec3(0.012, 0.048, 0.036);
+                    vec3 leafMd = vec3(0.038, 0.128, 0.064);
+                    vec3 leafHi = vec3(0.108, 0.225, 0.078);
+                    vAlbedo = mix(leafDk, mix(leafMd, leafHi, keySide * crownH), (hitTopFace ? 0.92 : 0.38) * (0.65 + 0.35 * grain));
+                }
             }
         } else if (hitKind == 3u) {
             // Dynamic Destructible Carved Rune Monolith (weathered sandstone-slate + emerald moss cap + amber rune!)
@@ -1350,11 +1744,19 @@ void main() {
             }
             vAlbedo *= (1.0 - nr * 0.18);
         } else if (hitKind == 4u) {
-            // Fallen Mossy Ruin Column
-            float flute = hitInfo.w;
-            vec3 colStone = mix(vec3(0.095, 0.110, 0.128), vec3(0.220, 0.232, 0.235), (hitTopFace ? 0.85 : 0.35) * (0.78 + 0.22 * grain) + flute * 0.12);
-            float mossM = step(0.54, valueNoise(hitArena * 0.11 + vec2(3.1, 7.2))) * (hitTopFace ? 0.85 : 0.30);
-            vAlbedo = mix(colStone, vec3(0.042, 0.135, 0.048), mossM);
+            if (uParams.gameMode == 1u) {
+                // Mode B: Industrial Insulated Conduit Pipe / Cable Drum with yellow warning bands!
+                bool warnBand = (abs(hitInfo.x) > 0.65 && abs(hitInfo.x) < 0.85);
+                vAlbedo = warnBand
+                    ? vec3(0.66, 0.48, 0.05)
+                    : mix(vec3(0.06, 0.075, 0.095), vec3(0.20, 0.24, 0.28), (hitTopFace ? 0.85 : 0.35) * (0.75 + 0.25 * grain));
+            } else {
+                // Fallen Mossy Ruin Column
+                float flute = hitInfo.w;
+                vec3 colStone = mix(vec3(0.095, 0.110, 0.128), vec3(0.220, 0.232, 0.235), (hitTopFace ? 0.85 : 0.35) * (0.78 + 0.22 * grain) + flute * 0.12);
+                float mossM = step(0.54, valueNoise(hitArena * 0.11 + vec2(3.1, 7.2))) * (hitTopFace ? 0.85 : 0.30);
+                vAlbedo = mix(colStone, vec3(0.042, 0.135, 0.048), mossM);
+            }
         }
 
         vec2 hitUv = clamp(hitArena / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
@@ -1366,8 +1768,12 @@ void main() {
             sL.r = mix(sL.r, 0.86, tOut);
             sL.a = mix(sL.a, 0.92, tOut);
         }
-        vec3 brazierL = kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.75;
-        vec3 amb = (kSkyFillCol * (hitTopFace ? 1.45 : 1.05) + kKeyLightCol * (hitTopFace ? 0.88 : 0.28) * sL.r) * ambScale + brazierL;
+        vec3 brazierL = (uParams.gameMode == 1u)
+            ? (vec3(0.32, 1.05, 2.05) * sL.g * flickA + vec3(1.80, 0.92, 0.18) * sL.b * flickB) * 0.75
+            : (kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.75);
+        vec3 modeSky = (uParams.gameMode == 1u) ? vec3(0.16, 0.23, 0.34) : kSkyFillCol;
+        vec3 modeKey = (uParams.gameMode == 1u) ? vec3(0.84, 0.90, 1.02) : kKeyLightCol;
+        vec3 amb = (modeSky * (hitTopFace ? 1.45 : 1.05) + modeKey * (hitTopFace ? 0.88 : 0.28) * sL.r) * ambScale + brazierL;
         cachedDynLight = evalDynamicLights(hitArena, true, tileLightCount, cachedDomDir);
         vec4 hitDye = (pc.aux0 == 0u) ? texture(sDye0, hitUv) : texture(sDye1, hitUv);
         hdr = vAlbedo * (amb + cachedDynLight * 0.85 + flameTone(hitDye.rgb) * 0.55) + vEmissiveCol;
@@ -1379,10 +1785,10 @@ void main() {
         uint rawCell = (pc.srcParity == 0u) ? imageLoad(uSand0, rawCoord).r : imageLoad(uSand1, rawCoord).r;
         uint rawMat = cellMat(rawCell);
 
-        // Wind bends grass & bushes organically under Navier-Stokes vortices without warping flagstones/water!
+        // Wind bends grass & bushes organically in Mode A ONLY (industrial concrete stays crisp!)
         ivec2 sandCoord = rawCoord;
         uint cell = rawCell;
-        if (rawMat == MAT_GRASS || rawMat == MAT_BUSH || rawMat == MAT_MOSS) {
+        if (uParams.gameMode == 0u && (rawMat == MAT_GRASS || rawMat == MAT_BUSH || rawMat == MAT_MOSS)) {
             vec2 bend = clamp(texture(sVel0, fluidUv).xy * 0.20, vec2(-3.5), vec2(3.5));
             ivec2 bCoord = clamp(ivec2(arenaToSim(groundArena - bend)), ivec2(0), dim - ivec2(1));
             uint bCell = (pc.srcParity == 0u) ? imageLoad(uSand0, bCoord).r : imageLoad(uSand1, bCoord).r;
@@ -1438,8 +1844,12 @@ void main() {
         vec2 guv = groundArena / vec2(uParams.arenaWidth, uParams.arenaHeight);
         float gladePool = exp(-dot((guv - vec2(0.5)) * vec2(1.15, 1.10), (guv - vec2(0.5)) * vec2(1.15, 1.10)));
 
-        vec3 brazierL = kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.92;
-        vec3 baseLight = (kSkyFillCol * (0.95 + 0.35 * gladePool) * ao + kKeyLightCol * sunVis * (0.65 + 0.35 * gladePool)) * ambScale;
+        vec3 brazierL = (uParams.gameMode == 1u)
+            ? (vec3(0.32, 1.05, 2.05) * sL.g * flickA + vec3(1.80, 0.92, 0.18) * sL.b * flickB) * 0.92
+            : (kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.92);
+        vec3 modeSky = (uParams.gameMode == 1u) ? vec3(0.16, 0.23, 0.34) : kSkyFillCol;
+        vec3 modeKey = (uParams.gameMode == 1u) ? vec3(0.84, 0.90, 1.02) : kKeyLightCol;
+        vec3 baseLight = (modeSky * (0.95 + 0.35 * gladePool) * ao + modeKey * sunVis * (0.65 + 0.35 * gladePool)) * ambScale;
         baseLight = (baseLight + brazierL) * entShadow;
 
         cachedDynLight = evalDynamicLights(groundArena, false, tileLightCount, cachedDomDir);
@@ -1454,6 +1864,50 @@ void main() {
         if (wadeRipple > 0.01) {
             hdr += vec3(0.45, 0.92, 1.05) * wadeRipple * 0.75;
             bloomMask = max(bloomMask, wadeRipple * 0.28);
+        }
+
+        // Mode B R Rainstorm Ground Atmosphere: organic overcast cloud shadow, wet concrete sheen & raindrop splash ripples!
+        // (NO artificial glowing bomb ring on the floor!)
+        for (uint ri = 0u; ri < tileRainCount; ++ri) {
+            GpuEntity rz = entities[sTileRains[ri]];
+            vec2 dr = groundArena - rz.pos;
+            float distR = length(dr);
+            float edgeJit = (fbm(groundArena * 0.018 + vec2(uParams.time * 0.4, -uParams.time * 0.25)) - 0.5) * 72.0;
+            float effDist = distR + edgeJit;
+            if (effDist < rz.radius * 1.18) {
+                float env = smoothstep(0.0, 0.09, rz.animPhase) * smoothstep(1.0, 0.72, rz.animPhase);
+                float areaMask = smoothstep(rz.radius * 1.15, rz.radius * 0.32, effDist) * env;
+                // Natural moody overcast storm shadow darkening the yard during the downpour
+                hdr *= (1.0 - areaMask * 0.30);
+
+                // Brief thunderstorm sheet-lightning sky illumination at cloudburst onset & mid-storm!
+                float skyFlash = (exp(-pow((rz.animPhase - 0.05) / 0.045, 2.0)) * 0.95
+                                + exp(-pow((rz.animPhase - 0.14) / 0.028, 2.0)) * 0.55
+                                + exp(-pow((rz.animPhase - 0.48) / 0.032, 2.0)) * 0.50);
+                hdr += vec3(0.18, 0.32, 0.48) * skyFlash * areaMask * 0.52;
+
+                // Layer 1: Dense jittered concentric raindrop splash rings popping across wet concrete!
+                vec2 cellId1 = floor(groundArena / 15.0);
+                vec2 cellF1  = fract(groundArena / 15.0) - 0.5;
+                float h1a = hashFloat(uvec3(ivec2(cellId1) + 300, rz.flags));
+                float h1b = hashFloat(uvec3(ivec2(cellId1) + 713, rz.flags + 11u));
+                vec2 cOff1 = (vec2(h1a, h1b) - 0.5) * 0.48;
+                float rCyc1 = fract(uParams.time * 3.8 + h1a * 4.7);
+                float rip1 = smoothstep(0.075, 0.0, abs(length(cellF1 - cOff1) - rCyc1 * 0.42)) * (1.0 - rCyc1);
+
+                // Layer 2: Larger splash ripples for organic natural variety (zero grid look!)
+                vec2 cellId2 = floor((groundArena + vec2(7.3, 11.9)) / 23.0);
+                vec2 cellF2  = fract((groundArena + vec2(7.3, 11.9)) / 23.0) - 0.5;
+                float h2a = hashFloat(uvec3(ivec2(cellId2) + 521, rz.flags + 29u));
+                float h2b = hashFloat(uvec3(ivec2(cellId2) + 919, rz.flags + 53u));
+                vec2 cOff2 = (vec2(h2a, h2b) - 0.5) * 0.52;
+                float rCyc2 = fract(uParams.time * 2.9 + h2b * 6.1);
+                float rip2 = smoothstep(0.062, 0.0, abs(length(cellF2 - cOff2) - rCyc2 * 0.44)) * (1.0 - rCyc2);
+
+                float ripples = clamp(rip1 * 0.65 + rip2 * 0.55, 0.0, 1.0) * areaMask;
+                hdr += vec3(0.42, 0.80, 1.12) * ripples * (0.62 + 0.45 * skyFlash);
+                bloomMask = max(bloomMask, ripples * 0.22);
+            }
         }
 
         // --- Tactical Ground Overlays (Move marker, Flash, Chaos R, Second Wind, Heart Sigil, Reticle, Hitboxes) ---
@@ -1508,13 +1962,14 @@ void main() {
             }
         }
 
-        if (uParams.chaosRingAlpha > 0.01) {
+        if (uParams.gameMode == 0u && uParams.chaosRingAlpha > 0.01) {
             float dc = length(groundArena - uParams.chaosRingPos);
             float curR = mix(uParams.chaosBlastRadius * 1.05, 16.0, uParams.chaosRingAlpha);
             float ring = smoothstep(15.0, 0.0, abs(dc - curR));
             float inner = smoothstep(curR, 0.0, dc) * 0.28;
             float m = (ring * 1.55 + inner) * uParams.chaosRingAlpha;
-            hdr += mix(vec3(2.2, 0.26, 0.08), vec3(2.6, 1.25, 0.20), ring) * m;
+            vec3 rRingCol = mix(vec3(2.2, 0.26, 0.08), vec3(2.6, 1.25, 0.20), ring);
+            hdr += rRingCol * m;
             bloomMask = max(bloomMask, clamp(ring * uParams.chaosRingAlpha, 0.0, 1.0));
         }
 
@@ -1607,6 +2062,7 @@ void main() {
                     else if (hb.category == 3u) hcol = vec3(1.5, 1.35, 0.20);
                     else if (hb.category == 4u) hcol = vec3(0.70, 0.80, 0.90);
                     else if (hb.category == 5u) hcol = vec3(1.9, 0.35, 0.75);
+                    else if (hb.category == 6u) hcol = vec3(0.25, 1.45, 2.35);
                     hdr = mix(hdr, hcol, smoothstep(1.5, 0.25, d));
                 }
             }
@@ -1638,28 +2094,44 @@ void main() {
         // Starts at EXACTLY 1.0 at distOut == 0 -> completely invisible seamless blend into the woods!
         float fadeWoods = exp(-distOut / 95.0);
 
-        // Exact same MAT_GRASS palette as interior!
-        float gust = 0.5 + 0.5 * sin(groundArena.x * 0.022 + groundArena.y * 0.032 - uParams.time * 1.35);
-        vec3 outAlb = mix(vec3(0.016, 0.068, 0.046), vec3(0.046, 0.145, 0.072), smoothstep(0.10, 0.85, shOut));
-        outAlb = mix(outAlb, vec3(0.095, 0.210, 0.092), smoothstep(0.62, 0.95, auxOut) * 0.45);
-        outAlb *= (0.90 + 0.18 * gust * shOut);
+        vec3 outAlb = vec3(0.0);
+        if (uParams.gameMode == 1u) {
+            // Mode B Seamless Outer Industrial Concrete Tarmac & Gravel Yard!
+            vec2 slabId = floor(groundArena / 36.0);
+            vec2 slabF  = fract(groundArena / 36.0);
+            float slabTone = hashFloat(uvec3(ivec2(slabId) + 700, 19u));
+            bool joint = (slabF.x < 0.038 || slabF.y < 0.038);
+            float wear = fbm(qOut * 0.025 + vec2(9.4, 2.7));
+            float shC = joint ? 0.10 : clamp(0.28 + 0.28 * slabTone + 0.22 * wear + 0.14 * grain, 0.0, 1.0);
+            outAlb = mix(vec3(0.024, 0.030, 0.040), vec3(0.095, 0.108, 0.125), shC);
+            vec2 relOut = groundArena - kSanctuaryCenter;
+            if (abs(relOut.y) < 26.0 || abs(relOut.x) < 28.0) {
+                outAlb = mix(vec3(0.045, 0.055, 0.068), vec3(0.14, 0.16, 0.185), shC);
+            }
+        } else {
+            // Exact same MAT_GRASS palette as interior!
+            float gust = 0.5 + 0.5 * sin(groundArena.x * 0.022 + groundArena.y * 0.032 - uParams.time * 1.35);
+            outAlb = mix(vec3(0.016, 0.068, 0.046), vec3(0.046, 0.145, 0.072), smoothstep(0.10, 0.85, shOut));
+            outAlb = mix(outAlb, vec3(0.095, 0.210, 0.092), smoothstep(0.62, 0.95, auxOut) * 0.45);
+            outAlb *= (0.90 + 0.18 * gust * shOut);
 
-        // Continue the 4 cardinal paths + 2 diagonals with EXACT same formula & MAT_DIRT palette!
-        float wN = abs((groundArena.x - 492.0) + (nBig - 0.5) * 52.0);
-        float wS = abs((groundArena.x - 476.0) + (nBig - 0.5) * 48.0);
-        float wW = abs((groundArena.y - 274.0) + (nBig - 0.5) * 44.0);
-        float wE = abs((groundArena.y - 266.0) + (nBig - 0.5) * 46.0);
-        float pN = (groundArena.y < kSanctuaryCenter.y) ? wN : 999.0;
-        float pS = (groundArena.y > kSanctuaryCenter.y) ? wS : 999.0;
-        float pW = (groundArena.x < kSanctuaryCenter.x) ? wW : 999.0;
-        float pE = (groundArena.x > kSanctuaryCenter.x) ? wE : 999.0;
-        float pAny = min(min(pN, pS), min(pW, pE));
-        float pathW = 28.0 + (nMid - 0.5) * 16.0;
-        if (pAny < pathW) {
-            float edge = clamp(pAny / pathW, 0.0, 1.0);
-            float dSh = clamp(0.34 + 0.40 * (1.0 - edge) + 0.22 * grain, 0.0, 1.0);
-            float dAux = clamp(0.26 + 0.65 * nFine, 0.0, 1.0);
-            outAlb = mix(vec3(0.052, 0.042, 0.034), vec3(0.165, 0.122, 0.082), dSh * 0.84 + dAux * 0.16);
+            // Continue the 4 cardinal paths + 2 diagonals with EXACT same formula & MAT_DIRT palette!
+            float wN = abs((groundArena.x - 492.0) + (nBig - 0.5) * 52.0);
+            float wS = abs((groundArena.x - 476.0) + (nBig - 0.5) * 48.0);
+            float wW = abs((groundArena.y - 274.0) + (nBig - 0.5) * 44.0);
+            float wE = abs((groundArena.y - 266.0) + (nBig - 0.5) * 46.0);
+            float pN = (groundArena.y < kSanctuaryCenter.y) ? wN : 999.0;
+            float pS = (groundArena.y > kSanctuaryCenter.y) ? wS : 999.0;
+            float pW = (groundArena.x < kSanctuaryCenter.x) ? wW : 999.0;
+            float pE = (groundArena.x > kSanctuaryCenter.x) ? wE : 999.0;
+            float pAny = min(min(pN, pS), min(pW, pE));
+            float pathW = 28.0 + (nMid - 0.5) * 16.0;
+            if (pAny < pathW) {
+                float edge = clamp(pAny / pathW, 0.0, 1.0);
+                float dSh = clamp(0.34 + 0.40 * (1.0 - edge) + 0.22 * grain, 0.0, 1.0);
+                float dAux = clamp(0.26 + 0.65 * nFine, 0.0, 1.0);
+                outAlb = mix(vec3(0.052, 0.042, 0.034), vec3(0.165, 0.122, 0.082), dSh * 0.84 + dAux * 0.16);
+            }
         }
 
         // EXACT matching light formula at distOut == 0, relaxing clamped edge shadow/AO smoothly
@@ -1669,9 +2141,13 @@ void main() {
         vec4 sL = textureLod(sLight, fluidUv, 0.0);
         float outSun = mix(sL.r, 0.86, smoothstep(0.0, 32.0, distOut));
         float outAo  = mix(sL.a, 0.92, smoothstep(0.0, 26.0, distOut));
-        vec3 brazierL = kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.92 * fadeWoods;
-        vec3 woodsLight = (kSkyFillCol * (0.95 + 0.35 * gladePool) * outAo * (0.35 + 0.65 * fadeWoods)
-                         + kKeyLightCol * outSun * (0.65 + 0.35 * gladePool) * fadeWoods) * ambScale + brazierL;
+        vec3 brazierL = (uParams.gameMode == 1u)
+            ? (vec3(0.32, 1.05, 2.05) * sL.g * flickA + vec3(1.80, 0.92, 0.18) * sL.b * flickB) * 0.92 * fadeWoods
+            : (kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.92 * fadeWoods);
+        vec3 modeSky = (uParams.gameMode == 1u) ? vec3(0.16, 0.23, 0.34) : kSkyFillCol;
+        vec3 modeKey = (uParams.gameMode == 1u) ? vec3(0.84, 0.90, 1.02) : kKeyLightCol;
+        vec3 woodsLight = (modeSky * (0.95 + 0.35 * gladePool) * outAo * (0.35 + 0.65 * fadeWoods)
+                         + modeKey * outSun * (0.65 + 0.35 * gladePool) * fadeWoods) * ambScale + brazierL;
         hdr = clampGroundLuminance(outAlb * woodsLight);
     }
 
@@ -1689,16 +2165,32 @@ void main() {
             float pEdge = smoothstep(0.0, 22.0, min(min(plumeArena.x, uParams.arenaWidth - plumeArena.x),
                                                     min(plumeArena.y, uParams.arenaHeight - plumeArena.y)));
             plumeDye = ((pc.aux0 == 0u) ? texture(sDye0, pFuv) : texture(sDye1, pFuv)) * pEdge;
-            float smokeDensity = clamp(plumeDye.a * 0.24, 0.0, 0.36);
-            vec3 softFlame = flameTone(plumeDye.rgb);
-            vec3 smokeTint = vec3(0.032, 0.038, 0.050) + softFlame * 0.28;
-            hdr = mix(hdr, smokeTint, smokeDensity);
-            hdr += softFlame * 0.30;
-            bloomMask = max(bloomMask, clamp(max(softFlame.r, max(softFlame.g, softFlame.b)) * 0.42, 0.0, 0.68));
+            if (uParams.gameMode == 1u) {
+                // Mode B: Dramatic thick billowing PITCH-BLACK SOOT SMOKE from short-circuits (strictly BEHIND sprites!)
+                // Suppresses ground bloom so the rolling jet-black smoke cloud contrasts starkly against cyan arcs!
+                float blackDensity = clamp(plumeDye.a * 0.62, 0.0, 0.92);
+                vec3 arcLight = flameTone(plumeDye.rgb);
+                float sootN = fbm(plumeArena * 0.058 - vec2(0.0, uParams.time * 1.8));
+                float billow = smoothstep(0.14, 0.86, sootN);
+                vec3 sootCore = mix(vec3(0.004, 0.005, 0.008), vec3(0.022, 0.026, 0.035), billow);
+                float effDens = clamp(blackDensity * (0.76 + 0.34 * billow), 0.0, 0.93);
+                hdr = mix(hdr, sootCore, effDens);
+                bloomMask *= (1.0 - effDens * 0.88);
+                // Only crisp localized spark glow inside the freshest core
+                hdr += arcLight * 0.24 * (1.0 - effDens * 0.55);
+                bloomMask = max(bloomMask, clamp(max(arcLight.r, max(arcLight.g, arcLight.b)) * 0.32, 0.0, 0.55));
+            } else {
+                float smokeDensity = clamp(plumeDye.a * 0.24, 0.0, 0.36);
+                vec3 softFlame = flameTone(plumeDye.rgb);
+                vec3 smokeTint = vec3(0.032, 0.038, 0.050) + softFlame * 0.28;
+                hdr = mix(hdr, smokeTint, smokeDensity);
+                hdr += softFlame * 0.30;
+                bloomMask = max(bloomMask, clamp(max(softFlame.r, max(softFlame.g, softFlame.b)) * 0.42, 0.0, 0.68));
+            }
         }
     }
 
-    // Soft diagonal twilight god rays from upper-left illuminating waterfall mist & sanctuary!
+    // Soft diagonal atmospheric rays (Mode A: twilight woodland; Mode B: stormy stadium floodlight shafts!)
     {
         float q = suv.x * 0.90 - suv.y * 0.64;
         float al = suv.x * 0.64 + suv.y * 0.90;
@@ -1707,7 +2199,8 @@ void main() {
                    + 0.30 * sin(q * 71.0 + uParams.time * 0.14);
         float ray = smoothstep(0.55, 1.75, band) * smoothstep(1.12, 0.08, al) * smoothstep(0.92, 0.18, suv.x);
         float mistBoost = 1.0 + clamp(plumeDye.a * 0.45, 0.0, 0.75);
-        hdr += vec3(0.75, 0.88, 0.86) * ray * 0.055 * mistBoost;
+        vec3 rayCol = (uParams.gameMode == 1u) ? vec3(0.45, 0.72, 0.98) : vec3(0.75, 0.88, 0.86);
+        hdr += rayCol * ray * (uParams.gameMode == 1u ? 0.042 : 0.055) * mistBoost;
     }
 
     // 3b. High-Contrast Vertical Crimson-Gold Beacon Pillar above Floating Heart
@@ -1820,8 +2313,44 @@ void main() {
         vec2 dT = vec2((suv.x - tUv.x) * uParams.arenaWidth  / (kCamScaleX * dInvD),
                        (suv.y - tUv.y) * uParams.arenaHeight / (kCamLiftZ  * dInvD));
         float rSq = dot(dT, dT);
-        if (rSq > 34.0 * 34.0) continue;
+        float maxRDet = (uParams.gameMode == 1u) ? 26.0 : 34.0;
+        if (rSq > maxRDet * maxRDet) continue;
         float rD = sqrt(rSq);
+
+        if (uParams.gameMode == 1u) {
+            // Mode B Ultra-Compact Short-Circuit Pop:
+            // During 0.00..0.70 the chicken's own silhouette-hugging arcs & X-ray PCB circuits carry the entire visual cleanly!
+            // Only add a tiny 1-frame contact zap glint (0.00..0.10) + a compact pitch-black smoke puff at vanish (0.68..1.00)!
+            if (deathT < 0.10 && rD < 12.0) {
+                float p0 = deathT / 0.10;
+                float glint = smoothstep(11.5, 2.0, rD) * (1.0 - p0);
+                hdr += vec3(0.42, 1.95, 3.20) * glint * 0.65;
+                bloomMask = max(bloomMask, glint * 0.45);
+            }
+            if (deathT > 0.68) {
+                float p3 = clamp((deathT - 0.68) / 0.32, 0.0, 1.0);
+                float organic = fbm(dT * 0.18 + vec2(seedF * 2.1, -p3 * 3.5));
+                float cloudR = mix(5.0, 17.5, pow(p3, 0.52)) * (0.76 + 0.44 * organic);
+                float normR = rD / max(cloudR, 1.0);
+                if (normR < 1.12) {
+                    float billow = 0.60 + 0.40 * valueNoise(dT * 0.28 + vec2(seedF, -p3 * 4.5));
+                    float blackSmoke = smoothstep(1.08, 0.14, normR) * smoothstep(0.04, 0.36, p3) * (1.0 - p3 * 0.38) * 0.94 * billow;
+                    vec3 sootC = mix(vec3(0.005, 0.006, 0.009), vec3(0.026, 0.030, 0.038), billow * smoothstep(0.30, 1.0, normR));
+                    hdr = mix(hdr, sootC, blackSmoke);
+                    bloomMask *= (1.0 - blackSmoke * 0.90);
+                    // Crisp tiny high-voltage spark crackle strictly on the initial snap (p3 < 0.45, zero big white blob!)
+                    if (p3 < 0.45 && normR > 0.42 && normR < 1.02) {
+                        float tick = floor(uParams.time * 36.0 + seedF);
+                        float spN = valueNoise(dT * 0.55 + vec2(tick * 3.1, -tick * 2.3));
+                        float spark = smoothstep(0.74, 0.92, spN) * (1.0 - p3 / 0.45);
+                        vec3 spCol = mix(vec3(0.30, 1.95, 3.45), vec3(2.85, 1.95, 0.35), step(0.84, spN));
+                        hdr += spCol * spark * 1.40;
+                        bloomMask = max(bloomMask, spark * 0.55);
+                    }
+                }
+            }
+            continue;
+        }
 
         // Stage 1 (0.00..0.38): crisp kinetic impact flash + expanding hit shock-ring!
         if (deathT < 0.38) {
@@ -1929,7 +2458,12 @@ void main() {
                 float outer = exp(-(d * d) / (e.radius * e.radius * 1.05));
                 float mid   = smoothstep(e.radius * 1.20, e.radius * 0.25, d);
                 float core  = smoothstep(e.radius * 0.65, 0.0, d);
-                if ((e.flags & 1u) != 0u) {
+                if ((e.flags & 4u) != 0u) {
+                    // Mode B R Water Surge Bolt: foamy aqua-cyan liquid orb!
+                    hdr += vec3(0.18, 1.15, 2.20) * outer * 1.30;
+                    hdr = mix(hdr, vec3(0.45, 1.95, 2.90), mid * 0.88);
+                    hdr = mix(hdr, vec3(2.35, 2.95, 3.25), core);
+                } else if ((e.flags & 1u) != 0u) {
                     hdr += vec3(0.22, 1.28, 2.35) * outer * 1.35;
                     hdr = mix(hdr, vec3(0.45, 2.05, 3.00), mid * 0.88);
                     hdr = mix(hdr, vec3(2.4, 3.0, 3.4), core);
@@ -1953,6 +2487,122 @@ void main() {
     }
 
     // ========================================================================
+    // 5b. Mode B Elevated 2.5D Torrential Rainstorm Sheets, Ground Mist & Distant Sky-Lightning!
+    // ========================================================================
+    for (uint ri = 0u; ri < tileRainCount; ++ri) {
+        GpuEntity rz = entities[sTileRains[ri]];
+        float rInvD;
+        vec2 rBaseUv = projectArenaToScreenUv(rz.pos, 0.0, rInvD);
+        float rx  = (suv.x - rBaseUv.x) * uParams.arenaWidth  / (kCamScaleX * rInvD);
+        float rzH = (rBaseUv.y - suv.y) * uParams.arenaHeight / (kCamLiftZ  * rInvD);
+
+        float env = smoothstep(0.0, 0.08, rz.animPhase) * smoothstep(1.0, 0.72, rz.animPhase);
+        float stormW = rz.radius * 1.24;
+        if (abs(rx) < stormW * 1.15 && rzH > -rz.radius * 0.78 && rzH < 340.0) {
+            // Soft wind-feathered storm sheet bounds (NO hard circular or boxy edge!)
+            float curtainWave = sin(rzH * 0.018 + uParams.time * 2.2) * 18.0;
+            float horizMask = smoothstep(stormW * 1.12, stormW * 0.25, abs(rx + curtainWave));
+            float vertMask  = smoothstep(-rz.radius * 0.74, -rz.radius * 0.15, rzH);
+            float mask = horizMask * vertMask * env;
+
+            // 3 Parallax Layers of Slanted Torrential Rain Streaks!
+            // Layer 1: Crisp bright foreground heavy rain streaks
+            vec2 sp1 = vec2(rx + rzH * 0.20, rzH + uParams.time * 580.0);
+            float c1Id  = floor(sp1.x / 9.5);
+            float c1F   = fract(sp1.x / 9.5);
+            float c1Rnd = hashFloat(uvec3(uint(int(c1Id) + 2000), rz.flags, 17u));
+            float c1Off = 0.25 + 0.50 * hashFloat(uvec3(uint(int(c1Id) + 2300), rz.flags, 31u));
+            float y1    = fract((sp1.y + c1Rnd * 120.0) / 52.0);
+            float s1    = smoothstep(0.11, 0.02, abs(c1F - c1Off))
+                        * smoothstep(0.0, 0.28, y1) * smoothstep(0.92, 0.45, y1)
+                        * step(0.28, c1Rnd);
+
+            // Layer 2: Dense mid-ground driving rain streaks
+            vec2 sp2 = vec2(rx + rzH * 0.22 + 13.7, rzH + uParams.time * 470.0);
+            float c2Id  = floor(sp2.x / 6.2);
+            float c2F   = fract(sp2.x / 6.2);
+            float c2Rnd = hashFloat(uvec3(uint(int(c2Id) + 4000), rz.flags, 53u));
+            float c2Off = 0.22 + 0.56 * hashFloat(uvec3(uint(int(c2Id) + 4400), rz.flags, 71u));
+            float y2    = fract((sp2.y + c2Rnd * 95.0) / 38.0);
+            float s2    = smoothstep(0.13, 0.025, abs(c2F - c2Off))
+                        * smoothstep(0.0, 0.30, y2) * smoothstep(0.95, 0.50, y2)
+                        * step(0.20, c2Rnd);
+
+            // Layer 3: Fine drifting rain mist sheets in the background
+            vec2 sp3 = vec2(rx + rzH * 0.18 - 7.1, rzH + uParams.time * 350.0);
+            float c3Id  = floor(sp3.x / 4.4);
+            float c3F   = fract(sp3.x / 4.4);
+            float c3Rnd = hashFloat(uvec3(uint(int(c3Id) + 6000), rz.flags, 89u));
+            float y3    = fract((sp3.y + c3Rnd * 80.0) / 30.0);
+            float s3    = smoothstep(0.18, 0.04, abs(c3F - 0.5))
+                        * smoothstep(0.0, 0.35, y3) * smoothstep(1.0, 0.55, y3);
+
+            // Brief thunderstorm sky-flash illuminating the rain sheets!
+            float skyFlash = (exp(-pow((rz.animPhase - 0.05) / 0.045, 2.0)) * 0.95
+                            + exp(-pow((rz.animPhase - 0.14) / 0.028, 2.0)) * 0.55
+                            + exp(-pow((rz.animPhase - 0.48) / 0.032, 2.0)) * 0.50);
+
+            // Subtle upper-screen storm cloud canopy darkening (feathered smoothly by horizMask so ZERO tile-edge seam!)
+            float topCanopy = smoothstep(0.32, 0.0, suv.y) * horizMask * env * 0.42;
+            if (topCanopy > 0.005) {
+                float cN = fbm(vec2(suv.x * 5.2 + uParams.time * 0.25, suv.y * 9.0) + float(rz.flags));
+                vec3 cloudTint = mix(vec3(0.014, 0.024, 0.042), vec3(0.055, 0.095, 0.155), cN);
+                cloudTint += vec3(0.28, 0.58, 0.92) * skyFlash * smoothstep(0.35, 0.85, cN) * 0.85;
+                hdr = mix(hdr, cloudTint, topCanopy * (0.65 + 0.35 * cN));
+            }
+
+            // Soft translucent rain-spray mist drifting right along the wet floor
+            float mistBand = exp(-pow((rzH + rz.radius * 0.08) / 52.0, 2.0)) * horizMask * env;
+            float mistN = fbm(vec2(rx * 0.018 + uParams.time * 1.4, rzH * 0.024));
+            hdr = mix(hdr, vec3(0.18, 0.34, 0.48) * (1.0 + 0.55 * skyFlash), mistBand * mistN * 0.16);
+
+            // Composite crisp multi-layer falling rain streaks!
+            float rainStrength = clamp((s1 * 0.62 + s2 * 0.42 + s3 * 0.20) * mask, 0.0, 0.85);
+            if (rainStrength > 0.01) {
+                vec3 dropCol = mix(vec3(0.46, 0.78, 1.05), vec3(1.15, 1.45, 1.75), clamp(s1 + skyFlash * 0.45, 0.0, 1.0));
+                hdr = mix(hdr, dropCol, rainStrength * 0.68);
+                bloomMask = max(bloomMask, rainStrength * (0.14 + 0.22 * skyFlash));
+            }
+        }
+    }
+
+    // ========================================================================
+    // 5c. Mode B Elevated 2.5D High-Voltage Chain-Lightning Arcs (Dual-Filament + UV Corona!)
+    // ========================================================================
+    for (uint ai = 0u; ai < tileArcCount; ++ai) {
+        GpuEntity arc = entities[sTileArcs[ai]];
+        float inv0, inv1;
+        vec2 u0 = projectArenaToScreenUv(arc.pos,    16.0, inv0);
+        vec2 u1 = projectArenaToScreenUv(arc.facing, 16.0, inv1);
+        vec2 seg = u1 - u0;
+        float segLen = max(length(seg), 1e-4);
+        vec2 dir = seg / segLen;
+        vec2 perp = vec2(-dir.y, dir.x);
+        vec2 rel = suv - u0;
+        float t = dot(rel, dir) / segLen;
+        if (t >= -0.04 && t <= 1.04) {
+            float tc = clamp(t, 0.0, 1.0);
+            float tick = floor(uParams.time * 32.0 + float(arc.flags));
+            float envEnd = sin(tc * 3.14159265);
+            // Razor-sharp compact jagged lightning bolt (crisp electric line, ZERO blurry fog blob!)
+            float jitter1 = ((valueNoise(vec2(tc * 10.0 + tick * 2.7, float(arc.flags) * 1.9)) - 0.5) * 0.014
+                           + (valueNoise(vec2(tc * 26.0 - tick * 4.3, float(arc.flags) * 3.1)) - 0.5) * 0.005) * envEnd;
+            float d1 = abs(dot(rel, perp) - jitter1);
+            float lifeFade = clamp(1.0 - arc.animPhase, 0.0, 1.0);
+            float strobe = 0.75 + 0.25 * sin(uParams.time * 110.0 + float(arc.flags));
+            float core1 = smoothstep(0.0018, 0.0004, d1) * lifeFade;
+            float halo1 = exp(-(d1 * d1) / (0.0032 * 0.0032)) * lifeFade;
+            if (halo1 > 0.02) {
+                vec3 elecCyan = vec3(0.22, 1.85, 3.65);
+                vec3 hotWhite = vec3(3.35, 3.80, 4.25);
+                vec3 col1 = mix(elecCyan, hotWhite, core1);
+                hdr += col1 * (core1 * 2.15 + halo1 * 0.65) * strobe;
+                bloomMask = max(bloomMask, clamp(core1 * 0.90 + halo1 * 0.38, 0.0, 1.0));
+            }
+        }
+    }
+
+    // ========================================================================
     // 6. Depth-Y Sorted 2.5D Voxel GPU Particle Overlay (never obscures Hero!)
     // ========================================================================
     ivec2 pCoord = clamp(ivec2(suv * vec2(dim)), ivec2(0), dim - ivec2(1));
@@ -1969,12 +2619,19 @@ void main() {
 
         // Hide particles strictly behind foreground characters; attenuate heavily over Hero!
         if (entCover < 0.35 || partY >= drawnSpriteY - 3.0) {
-            float boost = 0.70 + emGain * 1.55;
-            float visAlpha = clamp(alpha01 * (0.45 + 0.45 * emGain), 0.0, 0.92);
-            if (plCover > 0.35)       visAlpha *= 0.24;
-            else if (entCover > 0.35) visAlpha *= 0.48;
+            bool isBlackSoot = (emGain < 0.05 && max(pCol.r, max(pCol.g, pCol.b)) < 0.10);
+            float boost = isBlackSoot ? 0.28 : (0.70 + emGain * 1.55);
+            float visAlpha = isBlackSoot
+                ? clamp(alpha01 * 0.88, 0.0, 0.92)
+                : clamp(alpha01 * (0.45 + 0.45 * emGain), 0.0, 0.92);
+            if (plCover > 0.35)       visAlpha *= 0.20;
+            else if (entCover > 0.35) visAlpha *= (isBlackSoot ? 0.24 : 0.48);
             hdr = mix(hdr, pCol * boost, visAlpha);
-            bloomMask = max(bloomMask, emGain * visAlpha);
+            if (isBlackSoot) {
+                bloomMask *= (1.0 - visAlpha * 0.88);
+            } else {
+                bloomMask = max(bloomMask, emGain * visAlpha);
+            }
         }
     }
 

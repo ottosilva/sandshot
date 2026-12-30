@@ -22,6 +22,136 @@ void main() {
     float nFine = valueNoise(qPos * 0.16);
     float tuft  = valueNoise(floor(arenaPos / 3.0) * 0.32 + vec2(5.1, 9.7));
 
+    // ========================================================================
+    // MODE B (ElectroCoop): High-Voltage Industrial Substation & Cyber-Coop Yard
+    // ========================================================================
+    if (uParams.gameMode == 1u) {
+        uint matId = MAT_DIRT; // Weathered industrial poured concrete slabs
+        uint heat  = 0u;
+
+        // Crisp poured-concrete expansion joints (36x36u industrial slab grid)
+        vec2 slabId = floor(arenaPos / 36.0);
+        vec2 slabF  = fract(arenaPos / 36.0);
+        float slabTone = hashFloat(uvec3(ivec2(slabId) + 700, 19u));
+        bool joint = (slabF.x < 0.038 || slabF.y < 0.038);
+        float wear = fbm(qPos * 0.025 + vec2(9.4, 2.7));
+        float shBase = joint ? 0.10 : (0.28 + 0.28 * slabTone + 0.22 * wear + 0.14 * grain);
+        uint shade = uint(clamp(shBase * 255.0, 0.0, 255.0));
+        uint aux   = uint(clamp((joint ? 0.08 : (0.28 + 0.50 * nFine)) * 255.0, 0.0, 255.0));
+
+        // Outer substation gravel perimeter pockets (far from center & lanes)
+        vec2 relC = arenaPos - kSanctuaryCenter;
+        float rC = length(relC);
+        float angC = atan(relC.y, relC.x);
+        float edgeDist = min(min(arenaPos.x, uParams.arenaWidth - arenaPos.x),
+                             min(arenaPos.y, uParams.arenaHeight - arenaPos.y));
+        if (edgeDist < 62.0 + (nBig - 0.5) * 26.0 && abs(relC.x) > 48.0 && abs(relC.y) > 42.0) {
+            matId = MAT_GRASS; // Industrial gravel aggregate in Mode B
+            shade = uint(clamp((0.20 + 0.45 * nFine + 0.22 * grain) * 255.0, 0.0, 255.0));
+            aux   = uint(clamp(nMid * 200.0, 0.0, 200.0));
+        }
+
+        // 4 Cardinal Reinforced Steel-Plate Service Walkways (N, S, E, W)
+        bool inCardX = (abs(relC.y) < 26.0);
+        bool inCardY = (abs(relC.x) < 28.0);
+        if (inCardX || inCardY) {
+            matId = MAT_STONE_TILE; // Riveted steel diamond-plate walkway
+            vec2 plateF = fract(arenaPos / 14.0);
+            bool seam = (plateF.x < 0.07 || plateF.y < 0.07);
+            bool diamond = (abs(fract((arenaPos.x + arenaPos.y) * 0.22) - 0.5) < 0.16 &&
+                            abs(fract((arenaPos.x - arenaPos.y) * 0.22) - 0.5) < 0.16);
+            shade = uint(clamp((seam ? 0.16 : (0.36 + (diamond ? 0.20 : 0.0) + 0.16 * grain)) * 255.0, 0.0, 255.0));
+            aux   = 45u;
+
+            // Crisp safety yellow-and-black hazard stripe curb edges along walkways!
+            bool curbEdge = (inCardX && abs(relC.y) > 21.5 && abs(relC.x) > 120.0) ||
+                            (inCardY && abs(relC.x) > 23.5 && abs(relC.y) > 120.0);
+            if (curbEdge) {
+                float stripe = step(0.5, fract((arenaPos.x + arenaPos.y) * 0.075));
+                aux = (stripe > 0.5) ? 225u : 15u; // 225 = safety yellow, 15 = matte hazard black
+                shade = (stripe > 0.5) ? 210u : 28u;
+            }
+        }
+
+        // Central High-Voltage Octagonal/Circular Test Platform (r <= 122 u)
+        if (rC < 124.0) {
+            matId = MAT_STONE_TILE;
+            vec2 tileF = fract(arenaPos / 18.0);
+            bool seam = (tileF.x < 0.06 || tileF.y < 0.06);
+            shade = uint(clamp((seam ? 0.18 : (0.34 + 0.26 * nMid + 0.14 * grain)) * 255.0, 0.0, 255.0));
+            aux   = 50u;
+
+            // Bold Yellow-and-Black High-Voltage Hazard Warning Ring (r = 109..123 u)!
+            if (rC >= 109.0 && rC <= 123.0) {
+                float stripe = step(0.5, fract((arenaPos.x + arenaPos.y) * 0.068));
+                aux = (stripe > 0.5) ? 225u : 15u;
+                shade = (stripe > 0.5) ? 215u : 25u;
+            }
+
+            // Glowing High-Voltage Copper/Cyan Busbar Ring (r = 88..101 u) + 8 radial bus spokes!
+            float spokeMod = abs(fract((angC + 3.14159265) / (6.2831853 / 8.0)) - 0.5);
+            bool onBusRing = (abs(rC - 94.5) < 3.6);
+            bool onInnerRing = (abs(rC - 34.0) < 2.6);
+            bool onSpoke = (rC > 34.0 && rC < 94.5 && spokeMod < (0.042 / max(rC / 60.0, 0.45)));
+            if (onBusRing || onInnerRing || onSpoke) {
+                matId = MAT_RUNE; // High-voltage conductive busbar channel!
+                heat  = 74u;
+                shade = 210u;
+                aux   = uint(clamp(fract((angC + 3.14159265) / 6.2831853) * 255.0, 0.0, 255.0));
+            }
+
+            // Central High-Voltage Lightning Bolt Emblem inlaid in safety gold!
+            if (rC < 30.0) {
+                vec2 lp = relC;
+                bool boltTop = (lp.y <= 2.0 && lp.y >= -18.0 && abs(lp.x - (-lp.y * 0.32 - 2.0)) < 4.2);
+                bool boltMid = (abs(lp.y) < 3.2 && lp.x >= -9.0 && lp.x <= 9.0);
+                bool boltBot = (lp.y >= -2.0 && lp.y <= 18.0 && abs(lp.x - (-lp.y * 0.32 + 2.0)) < 4.2);
+                if (boltTop || boltMid || boltBot) {
+                    aux = 225u;
+                    shade = 230u;
+                }
+            }
+        }
+
+        // Recessed Steel Drainage & Cable Conduit Trenches
+        float dTrench = evalConduitTrenchSdf(arenaPos);
+        if (dTrench < 0.0 && rC > 124.0) {
+            matId = MAT_SHORE; // Slotted steel drainage grate in Mode B
+            float slot = step(0.42, fract((arenaPos.x + arenaPos.y) * 0.24));
+            shade = uint(clamp((slot > 0.5 ? 0.54 : 0.14) * 255.0, 0.0, 255.0));
+            aux   = uint(clamp((1.0 - clamp(-dTrench / 9.0, 0.0, 1.0)) * 255.0, 0.0, 255.0));
+        }
+
+        // Upper-left Main Transformer Bank Plinth
+        float partType = 0.0;
+        if (evalSubstationBankH(arenaPos, partType) > 0.0) {
+            matId = MAT_CLIFF;
+            shade = uint(clamp((0.28 + 0.35 * grain) * 255.0, 0.0, 255.0));
+            aux   = uint(partType * 80.0);
+        }
+
+        // Coiled industrial cable / junction pads in outer pockets (non-blocking, spark on short-circuit!)
+        const vec2 kJunctionPos[6] = vec2[6](
+            vec2(178.0, 188.0), vec2(342.0, 422.0), vec2(624.0, 86.0),
+            vec2(812.0, 212.0), vec2(820.0, 368.0), vec2(190.0, 392.0)
+        );
+        for (int j = 0; j < 6; ++j) {
+            vec2 dj = abs(arenaPos - kJunctionPos[j]);
+            if (dj.x < 10.0 && dj.y < 8.5 && matId != MAT_CLIFF) {
+                matId = MAT_BUSH; // Industrial cable junction box pad in Mode B
+                bool rim = (dj.x > 8.0 || dj.y > 6.8);
+                shade = rim ? 195u : uint(clamp((0.24 + 0.30 * grain) * 255.0, 0.0, 255.0));
+                aux   = rim ? 225u : 60u;
+            }
+        }
+
+        uint packed = packCell(matId, heat, shade, aux, 0u);
+        imageStore(uSand0,      coord, uvec4(packed, 0u, 0u, 0u));
+        imageStore(uSand1,      coord, uvec4(packed, 0u, 0u, 0u));
+        imageStore(uGroundBase, coord, uvec4(packed, 0u, 0u, 0u));
+        return;
+    }
+
     // 1. Default lush twilight-emerald meadow floor with clustered wildflower flecks (aux > 236)
     uint matId = MAT_GRASS;
     uint heat  = 0u;

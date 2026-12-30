@@ -30,7 +30,8 @@ struct CliOptions {
     std::string dumpFramePath;
     std::string dumpScreenPath;
     std::string dumpAtlasPath;
-    std::string demoScene; // "", "evap", "refill", "flash", "hud_x2", "gameover", "qburn"
+    std::string demoScene; // "", "evap", "refill", "flash", "hud_x2", "gameover", "qburn", "electro_flock", "electro_short"
+    int modeOverride{-1};  // -1 = use settings, 0 = Classic, 1 = ElectroCoop
 };
 
 CliOptions parseArgs(int argc, char** argv) {
@@ -65,6 +66,13 @@ CliOptions parseArgs(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--demo-scene") == 0 && i + 1 < argc) {
             opts.demoScene = argv[++i];
             opts.forceWindowed = true;
+        } else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+            const char* m = argv[++i];
+            if (std::strcmp(m, "electro") == 0 || std::strcmp(m, "b") == 0 || std::strcmp(m, "1") == 0) {
+                opts.modeOverride = 1;
+            } else {
+                opts.modeOverride = 0;
+            }
         }
     }
     return opts;
@@ -129,7 +137,13 @@ int main(int argc, char** argv) {
     sound.setMasterVolume(settings.masterVolume);
     sound.setMuted(settings.audioMuted);
 
-    sandshot::game::ArenaWorld world{settings.difficulty};
+    if (cli.modeOverride >= 0) {
+        settings.gameMode = static_cast<sandshot::game::GameMode>(cli.modeOverride);
+    } else if (cli.demoScene == "electro_flock" || cli.demoScene == "electro_short") {
+        settings.gameMode = sandshot::game::GameMode::ElectroCoop;
+    }
+
+    sandshot::game::ArenaWorld world{settings.difficulty, 0u, settings.gameMode};
     const int initialPreset = (cli.qualityPreset >= 0)
         ? cli.qualityPreset
         : std::clamp(settings.qualityPreset, 0, sandshot::sim::kQualityPresetCount - 1);
@@ -142,9 +156,9 @@ int main(int argc, char** argv) {
     tuning.sandPasses = presetCfg.sandPasses;
 
     if (initialPreset != sandshot::sim::kDefaultQualityPreset) {
-        engine.setQualityPreset(initialPreset, world.rocks());
+        engine.setQualityPreset(initialPreset, world.rocks(), world.gameMode());
     } else {
-        engine.resetTerrain(world.rocks());
+        engine.resetTerrain(world.rocks(), world.gameMode());
     }
 
     sandshot::core::ScoreDb scoreDb{};
@@ -161,9 +175,9 @@ int main(int argc, char** argv) {
 
     auto refreshLeaderboard = [&]() {
         if (!scoreDb.isOpen()) return;
-        hudState.topScores = scoreDb.topScores(10, hudState.leaderboardFilter);
+        hudState.topScores = scoreDb.topScores(10, hudState.leaderboardFilter, hudState.leaderboardModeFilter);
         hudState.recentAliases = scoreDb.recentAliases(8);
-        world.setBestScore(std::max(world.bestScore(), scoreDb.bestScore()));
+        world.setBestScore(std::max(world.bestScore(), scoreDb.bestScore(-1, {}, static_cast<int>(world.gameMode()))));
     };
 
     if (scoreDb.isOpen()) {
@@ -191,6 +205,18 @@ int main(int argc, char** argv) {
             world.spawnNpcAt({268.0f, 170.0f}, 0.01f);
             world.spawnNpcAt({775.0f, 216.0f}, 0.01f);
             world.tryCastQ({268.0f, 170.0f});
+        } else if (cli.demoScene == "electro_flock" || cli.demoScene == "electro_short" || cli.demoScene == "electro_storm") {
+            world.setAutoSpawn(false);
+            world.setGodMode(true);
+            world.setGameMode(sandshot::game::GameMode::ElectroCoop, true);
+            world.reset(1337u);
+            // Spawn unobstructed target grey robot chicken on the right + nearby intact chickens for visual comparison!
+            world.spawnNpcAt({595.0f, 265.0f}, 0.01f);
+            world.spawnNpcAt({655.0f, 295.0f}, 0.01f);
+            world.spawnNpcAt({325.0f, 225.0f}, 0.01f);
+            world.spawnNpcAt({355.0f, 320.0f}, 0.01f);
+            world.spawnNpcAt({685.0f, 185.0f}, 0.01f);
+            engine.resetTerrain(world.rocks(), world.gameMode());
         } else if (cli.demoScene == "flash") {
             world.setGodMode(true);
             world.tryCastF({650.0f, 210.0f});
@@ -384,7 +410,7 @@ int main(int argc, char** argv) {
         const std::uint64_t nowTicks = SDL_GetPerformanceCounter();
         double rawDt = static_cast<double>(nowTicks - prevTicks) / perfFreq;
         prevTicks = nowTicks;
-        if (cli.demoScene == "qburn") {
+        if (cli.demoScene == "qburn" || cli.demoScene == "electro_short") {
             rawDt = 1.0 / 120.0;
         }
         rawDt = std::clamp(rawDt, 0.0005, 0.05);
@@ -402,6 +428,13 @@ int main(int argc, char** argv) {
         if (cli.demoScene == "qburn" && renderedFrames == 68) {
             frameInput.cursorWorld = {812.0f, 212.0f};
             frameInput.castQ = true;
+        }
+        if (cli.demoScene == "electro_short" && renderedFrames == 12) {
+            frameInput.cursorWorld = {595.0f, 265.0f};
+            frameInput.castQ = true;
+        }
+        if (cli.demoScene == "electro_storm" && renderedFrames == 12) {
+            frameInput.castR = true;
         }
         frameInput.rightClickHeld = !hudState.showMainMenu && !io.WantCaptureMouse && ((mouseBtns & SDL_BUTTON_RMASK) != 0);
 
@@ -431,7 +464,7 @@ int main(int argc, char** argv) {
 
             if (frameInput.restart) {
                 world.reset();
-                engine.resetTerrain(world.rocks());
+                engine.resetTerrain(world.rocks(), world.gameMode());
                 clearRunRecordState();
                 frameInput.restart = false;
             }
@@ -466,7 +499,7 @@ int main(int argc, char** argv) {
                 world.setBestScore(std::max(world.bestScore(), hudState.lastRunBreakdown.finalScore));
 
                 if (!runUsedPractice && cli.smokeFrames == 0 && scoreDb.isOpen()) {
-                    const std::uint32_t prevBest = scoreDb.bestScore();
+                    const std::uint32_t prevBest = scoreDb.bestScore(-1, {}, static_cast<int>(world.gameMode()));
                     const auto& br = hudState.lastRunBreakdown;
                     const std::int64_t runId = scoreDb.recordRun(
                         hudState.activeAlias,
@@ -476,11 +509,12 @@ int main(int argc, char** argv) {
                         0u,
                         br.kills,
                         br.bestStreak,
-                        br.distanceKm
+                        br.distanceKm,
+                        world.gameMode()
                     );
                     hudState.lastSavedRunId = runId;
                     hudState.lastSavedRunAlias = hudState.activeAlias;
-                    hudState.lastSavedRunRank = (runId > 0) ? scoreDb.rankOfRun(runId) : 0;
+                    hudState.lastSavedRunRank = (runId > 0) ? scoreDb.rankOfRun(runId, -1, static_cast<int>(world.gameMode())) : 0;
                     hudState.lastRunWasNewBest = (runId > 0 && br.finalScore > prevBest && br.finalScore > 0);
                     refreshLeaderboard();
                 }
@@ -506,9 +540,11 @@ int main(int argc, char** argv) {
         for (const auto& cue : audioCues) {
             const float pan = (cue.pos.x / std::max(1.0f, world.config().width)) * 2.0f - 1.0f;
             sound.play(cue.kind, pan, cue.gain);
-            if (cue.kind == sandshot::game::AudioCueKind::CastQ) {
+            if (cue.kind == sandshot::game::AudioCueKind::CastQ ||
+                cue.kind == sandshot::game::AudioCueKind::CastRainQ) {
                 sCastSkill = 1u; sCastDur = 0.18f; sCastTimer = 0.18f;
-            } else if (cue.kind == sandshot::game::AudioCueKind::CastR) {
+            } else if (cue.kind == sandshot::game::AudioCueKind::CastR ||
+                       cue.kind == sandshot::game::AudioCueKind::CastStormR) {
                 sCastSkill = 3u; sCastDur = 0.38f; sCastTimer = 0.38f;
             } else if (cue.kind == sandshot::game::AudioCueKind::CastE ||
                        cue.kind == sandshot::game::AudioCueKind::CastF) {
@@ -535,7 +571,8 @@ int main(int argc, char** argv) {
             const std::uint32_t kindU32 = static_cast<std::uint32_t>(e.kind);
             const bool isTrail = (e.kind == sandshot::game::VisualEventKind::FireballTrail ||
                                   e.kind == sandshot::game::VisualEventKind::VolleyTrail ||
-                                  e.kind == sandshot::game::VisualEventKind::RicochetTrail);
+                                  e.kind == sandshot::game::VisualEventKind::RicochetTrail ||
+                                  e.kind == sandshot::game::VisualEventKind::WaterWaveTrail);
             if (isTrail) {
                 bool merged = false;
                 for (auto& existing : gpuEmitters) {
@@ -629,7 +666,29 @@ int main(int argc, char** argv) {
             ge.radius = proj.radius;
             ge.animPhase = proj.age;
             ge.kind = 2u;
-            ge.flags = (proj.castShadow ? 0u : 2u);
+            ge.flags = (proj.castShadow ? 0u : 2u) | (proj.isWaterBolt ? 4u : 0u);
+            gpuEntities.push_back(ge);
+        }
+        for (const auto& rz : world.rainZones()) {
+            if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;
+            sandshot::sim::GpuEntity ge{};
+            ge.pos = rz.pos;
+            ge.facing = {1.0f, static_cast<float>(rz.id & 255u)};
+            ge.radius = rz.radius;
+            ge.animPhase = std::clamp(rz.age / std::max(0.01f, rz.duration), 0.0f, 1.0f);
+            ge.kind = 6u; // Mode B Q Rain Storm Zone
+            ge.flags = rz.id;
+            gpuEntities.push_back(ge);
+        }
+        for (const auto& arc : world.lightningArcs()) {
+            if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;
+            sandshot::sim::GpuEntity ge{};
+            ge.pos = arc.startPos;
+            ge.facing = arc.endPos;
+            ge.radius = 1.0f;
+            ge.animPhase = std::clamp(arc.age / std::max(0.01f, arc.duration), 0.0f, 1.0f);
+            ge.kind = 7u; // Mode B High-Voltage Chain Lightning Arc
+            ge.flags = arc.seed;
             gpuEntities.push_back(ge);
         }
         if (world.heartPickup().active && gpuEntities.size() < sandshot::vk::VulkanEngine::kMaxEntities) {
@@ -688,6 +747,7 @@ int main(int argc, char** argv) {
         params.lolFlashDestPos = world.player().lolFlashDestPos;
         params.lolFlashAlpha = std::clamp(world.player().lolFlashTimer / 0.46f, 0.0f, 1.0f);
         params.fRange = world.config().fMaxRange;
+        params.gameMode = static_cast<std::uint32_t>(world.gameMode());
 
         const float shake = world.screenShake();
         if (shake > 0.001f) {
@@ -731,25 +791,32 @@ int main(int argc, char** argv) {
         if (hudActions.leaderboardFilterChanged) {
             refreshLeaderboard();
         }
+        if (hudActions.gameModeChanged) {
+            world.setGameMode(settings.gameMode, true);
+            engine.resetTerrain(world.rocks(), world.gameMode());
+            hudState.leaderboardModeFilter = static_cast<int>(settings.gameMode);
+            clearRunRecordState();
+            refreshLeaderboard();
+        }
         if (hudActions.difficultyChanged) {
             world.setDifficulty(settings.difficulty, true);
-            engine.resetTerrain(world.rocks());
+            engine.resetTerrain(world.rocks(), world.gameMode());
             clearRunRecordState();
         }
         if (hudActions.requestRestart) {
             world.reset();
-            engine.resetTerrain(world.rocks());
+            engine.resetTerrain(world.rocks(), world.gameMode());
             clearRunRecordState();
         }
         if (hudActions.requestResetTerrain) {
-            engine.resetTerrain(world.rocks());
+            engine.resetTerrain(world.rocks(), world.gameMode());
         }
         if (hudActions.requestChaosBurst) {
             runUsedPractice = true;
             world.triggerChaosBurst();
         }
         if (hudActions.presetChanged) {
-            engine.setQualityPreset(tuning.qualityPreset, world.rocks());
+            engine.setQualityPreset(tuning.qualityPreset, world.rocks(), world.gameMode());
         }
         if (hudActions.vsyncChanged) {
             engine.setVsync(tuning.vsync);

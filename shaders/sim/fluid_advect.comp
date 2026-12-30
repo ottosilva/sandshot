@@ -28,9 +28,13 @@ void main() {
     vec2 advVel = texture(sVel0, prevUv).xy * pow(uParams.fluidDissipation, dtScale);
     vec4 advDye = (pc.srcParity == 0u) ? texture(sDye0, prevUv) : texture(sDye1, prevUv);
 
-    // Fire radiance cools faster than dark smoke density (realistic trailing smoke behind flames!)
-    float fireDecay  = pow(max(0.82, uParams.dyeDissipation - 0.045), dtScale);
-    float smokeDecay = pow(uParams.dyeDissipation, dtScale);
+    // Fire/arc radiance cools faster than dark smoke density (Mode B arc-flash snaps rapidly into lingering thick BLACK smoke!)
+    float fireDecay  = (uParams.gameMode == 1u)
+        ? pow(max(0.70, uParams.dyeDissipation - 0.17), dtScale)
+        : pow(max(0.82, uParams.dyeDissipation - 0.045), dtScale);
+    float smokeDecay = (uParams.gameMode == 1u)
+        ? pow(min(0.974, uParams.dyeDissipation + 0.032), dtScale)
+        : pow(uParams.dyeDissipation, dtScale);
     advDye.rgb *= fireDecay;
     advDye.a   *= smokeDecay;
 

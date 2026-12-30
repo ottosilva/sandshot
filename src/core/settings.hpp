@@ -35,6 +35,7 @@ struct KeyBindings {
 };
 
 struct UserSettings {
+    game::GameMode gameMode{game::GameMode::Classic};
     game::Difficulty difficulty{game::Difficulty::Medium};
     KeyBindings keys{};
     float masterVolume{0.72f};
@@ -45,7 +46,8 @@ struct UserSettings {
     void save(const std::string& path = "sandshot_settings.cfg") const {
         std::ofstream f(path);
         if (!f) return;
-        f << "difficulty=" << static_cast<int>(difficulty) << "\n"
+        f << "game_mode=" << static_cast<int>(gameMode) << "\n"
+          << "difficulty=" << static_cast<int>(difficulty) << "\n"
           << "key_q=" << static_cast<int>(keys.castQ) << "\n"
           << "key_e=" << static_cast<int>(keys.castE) << "\n"
           << "key_f=" << static_cast<int>(keys.castF) << "\n"
@@ -70,7 +72,8 @@ struct UserSettings {
             const std::string k = line.substr(0, eq);
             const std::string v = line.substr(eq + 1);
             try {
-                if (k == "difficulty") difficulty = static_cast<game::Difficulty>(std::clamp(std::stoi(v), 0, 2));
+                if (k == "game_mode") gameMode = static_cast<game::GameMode>(std::clamp(std::stoi(v), 0, 1));
+                else if (k == "difficulty") difficulty = static_cast<game::Difficulty>(std::clamp(std::stoi(v), 0, 2));
                 else if (k == "key_q") keys.castQ = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "key_e") keys.castE = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "key_f") keys.castF = static_cast<SDL_Scancode>(std::stoi(v));

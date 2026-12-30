@@ -588,6 +588,121 @@ std::vector<float> synthWaterSteam(float sr) {
     return buf;
 }
 
+// 18. Mode B Q Water Skillshot Cast: snappy zero-lag pressurized hydro-jet pop + bright liquid splash whoosh!
+std::vector<float> synthCastRainQ(float sr) {
+    auto buf = makeClip(0.21f);
+    NoiseGen rng{0xBB11u};
+    SvfFilter filtJet{}, filtSpray{};
+    float phBubble = 0.0f;
+
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        const float n = rng.next();
+
+        // Crisp liquid pressure pop right at t = 0..8ms (rising bubble-gulp sweep 320 -> 960 Hz!)
+        const float fBub = 320.0f + 680.0f * (1.0f - std::exp(-t * 54.0f));
+        phBubble += kTwoPi * fBub / sr;
+        const float pop = std::sin(phBubble) * std::min(1.0f, t / 0.0018f) * std::exp(-t * 26.0f) * 0.78f;
+
+        // Fast pressurized water jet whoosh sweeping downward (3800 -> 780 Hz)
+        float lp1, bp1, hp1, lp2, bp2, hp2;
+        filtJet.step(n, 780.0f + 3000.0f * std::exp(-t * 17.0f), 1.8f, sr, lp1, bp1, hp1);
+        filtSpray.step(n, 3600.0f + 1600.0f * std::exp(-t * 22.0f), 1.4f, sr, lp2, bp2, hp2);
+
+        const float jetEnv = std::min(1.0f, t / 0.002f) * std::exp(-t * 15.5f);
+        const float splash = (bp1 * 0.95f + hp2 * 0.42f) * jetEnv;
+
+        buf[i] = softSat(pop + splash, 1.32f);
+    }
+    normalizePeak(buf, 0.86f);
+    return buf;
+}
+
+// 19. Mode B High-Voltage Short-Circuit Explosion: AC 120Hz arc-flash + violent crackle + transformer boom + glitchy robo-chicken bzzzt!
+std::vector<float> synthShortCircuitBlast(float sr) {
+    auto buf = makeClip(0.56f);
+    NoiseGen rng{0xCC12u};
+    SvfFilter filtBoom{}, filtArc{}, filtSpark{};
+    float phSub = 0.0f, phAc = 0.0f, phSquawk = 0.0f, phMod = 0.0f;
+
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        const float n = rng.next();
+
+        // 1. Instant blinding arc-flash SNAP + deep concussive transformer blowout boom
+        const float fSub = 32.0f + 135.0f * std::exp(-t * 24.0f);
+        phSub += kTwoPi * fSub / sr;
+        const float boom = std::sin(phSub) * std::exp(-t * 7.8f) * 1.25f;
+
+        // 2. Authentic high-voltage 120Hz/240Hz/360Hz AC mains electrical short-circuit buzz!
+        phAc += kTwoPi * 120.0f / sr;
+        const float acRaw = (std::sin(phAc) > 0.0f ? 0.55f : -0.55f)
+                          + 0.35f * std::sin(phAc * 2.0f)
+                          + 0.25f * std::sin(phAc * 3.0f);
+        const float arcGate = (std::abs(std::sin(t * 74.0f + n * 3.2f)) > 0.38f) ? 1.45f : 0.22f;
+        const float acEnv = std::min(1.0f, t / 0.002f) * std::exp(-t * 8.5f);
+
+        // 3. Brief glitchy metallic robot-chicken distress chirp cut short by detonation (0..75ms)!
+        float squawk = 0.0f;
+        if (t < 0.085f) {
+            phMod += kTwoPi * 52.0f / sr;
+            const float fSq = (940.0f - 420.0f * (t / 0.085f)) + 160.0f * std::sin(phMod);
+            phSquawk += kTwoPi * fSq / sr;
+            const float sqWave = (std::sin(phSquawk) > 0.0f ? 1.0f : -1.0f) * 0.55f + 0.45f * std::sin(phSquawk * 1.5f);
+            squawk = sqWave * std::min(1.0f, t / 0.003f) * std::exp(-t * 28.0f) * 0.48f;
+        }
+
+        // 4. Broadband electrical plasma crackle + sizzling burnt-wire sparks
+        float lp1, bp1, hp1, lp2, bp2, hp2, lp3, bp3, hp3;
+        filtBoom.step(n, 240.0f + 780.0f * std::exp(-t * 15.0f), 1.0f, sr, lp1, bp1, hp1);
+        filtArc.step(n * 0.7f + acRaw * 0.65f, 1950.0f + 2800.0f * std::exp(-t * 10.0f), 2.3f, sr, lp2, bp2, hp2);
+        filtSpark.step(n, 4400.0f, 1.8f, sr, lp3, bp3, hp3);
+
+        const float blastNoise = lp1 * std::exp(-t * 7.2f) * 1.15f;
+        const float hvArc = (bp2 * 0.95f + hp2 * 0.55f) * arcGate * acEnv * 0.95f;
+        const float snap = hp3 * std::exp(-t * 95.0f) * 0.95f;
+        const float sizzle = (std::abs(n) > 0.76f ? hp3 : 0.0f) * std::exp(-t * 5.8f) * 0.55f;
+
+        buf[i] = softSat(boom + blastNoise + hvArc + snap + squawk + sizzle, 1.65f);
+    }
+    normalizePeak(buf, 0.96f);
+    return buf;
+}
+
+// 20. Mode B R Monsoon Overload: colossal thunderclap + high-voltage substation blowout + heavy rain surge
+std::vector<float> synthCastStormR(float sr) {
+    auto buf = makeClip(1.05f);
+    NoiseGen rng{0xDD13u};
+    SvfFilter filtSub{}, filtArc{}, filtRain{};
+    float phSub = 0.0f, phAc = 0.0f;
+
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        const float n = rng.next();
+
+        const float fSub = 26.0f + 145.0f * std::exp(-t * 11.0f);
+        phSub += kTwoPi * fSub / sr;
+        const float sub = std::sin(phSub) * std::exp(-t * 3.1f) * 1.38f;
+
+        phAc += kTwoPi * 120.0f / sr;
+        const float acBuzz = (std::sin(phAc) > 0.0f ? 0.6f : -0.6f) + 0.35f * std::sin(phAc * 3.0f);
+
+        float lp1, bp1, hp1, lp2, bp2, hp2, lp3, bp3, hp3;
+        filtSub.step(n, 180.0f + 720.0f * std::exp(-t * 4.5f), 1.0f, sr, lp1, bp1, hp1);
+        filtArc.step(n * 0.65f + acBuzz * 0.55f, 2400.0f + 2200.0f * std::sin(t * 58.0f), 2.4f, sr, lp2, bp2, hp2);
+        filtRain.step(n, 2600.0f + 1800.0f * std::exp(-t * 2.8f), 0.9f, sr, lp3, bp3, hp3);
+
+        const float crackle = (std::abs(std::sin(t * 68.0f + n * 2.8f)) > 0.45f) ? 1.4f : 0.3f;
+        const float thunder = lp1 * std::exp(-t * 2.8f) * 1.25f;
+        const float arc = (bp2 * 0.85f + hp2 * 0.55f) * crackle * std::exp(-t * 4.2f);
+        const float monsoon = (bp3 * 0.62f + hp3 * 0.38f) * std::min(1.0f, t / 0.02f) * std::exp(-t * 2.4f);
+
+        buf[i] = softSat(sub + thunder + arc + monsoon, 1.65f);
+    }
+    normalizePeak(buf, 0.98f);
+    return buf;
+}
+
 } // namespace
 
 SoundEngine::~SoundEngine() {
@@ -640,8 +755,11 @@ void SoundEngine::synthesizeAllClips() {
     m_clips[static_cast<std::size_t>(game::AudioCueKind::ReviveExplosion)] = synthReviveExplosion(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::RicochetQ)]       = synthRicochetQ(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::HeartSpawn)]      = synthHeartSpawn(sr);
-    m_clips[static_cast<std::size_t>(game::AudioCueKind::CastF)]           = synthCastF(sr);
-    m_clips[static_cast<std::size_t>(game::AudioCueKind::WaterSteam)]      = synthWaterSteam(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::CastF)]             = synthCastF(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::WaterSteam)]        = synthWaterSteam(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::CastRainQ)]         = synthCastRainQ(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::ShortCircuitBlast)] = synthShortCircuitBlast(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::CastStormR)]        = synthCastStormR(sr);
 }
 
 void SoundEngine::setMasterVolume(float vol) {
@@ -663,7 +781,7 @@ void SoundEngine::play(game::AudioCueKind kind, float pan, float gain, float pit
     if (idx >= kCueCount || m_clips[idx].empty()) return;
 
     float pitch = pitchScale * nextJitter();
-    if (kind == game::AudioCueKind::NpcDeath) {
+    if (kind == game::AudioCueKind::NpcDeath || kind == game::AudioCueKind::ShortCircuitBlast) {
         // Subtle musical pitch lift on rapid multi-kills!
         const double nowSec = static_cast<double>(SDL_GetTicks()) * 0.001;
         if (nowSec - m_lastKillTimeSec < 1.35) {

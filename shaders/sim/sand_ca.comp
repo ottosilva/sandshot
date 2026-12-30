@@ -237,6 +237,59 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
                 return packCell(MAT_EMBER, uint(200.0 + 55.0 * rnd), uint(200.0 + 55.0 * rnd),
                                 (uParams.playerAwakened != 0u) ? 254u : 255u, 1u);
             }
+        } else if (e.kind == EV_RAIN_FALL) {
+            // Mode B R Rainstorm: forms scattered natural irregular rain puddles ("charquitos") in concrete dips (NEVER a bomb disc!)
+            float pLarge = fbm(arenaPos * 0.028 + vec2(3.7, 8.1));
+            float pMed   = valueNoise(arenaPos * 0.082 + vec2(11.4, 2.3));
+            float pField = pLarge * 0.68 + pMed * 0.32;
+            float edgeFade = smoothstep(1.06, 0.32, normD);
+            float puddleThresh = mix(0.74, 0.56, edgeFade);
+            if (pField > puddleThresh) {
+                float depth01 = clamp((pField - puddleThresh) / 0.28, 0.0, 1.0) * edgeFade;
+                uint targetHeat = uint(clamp(140.0 + depth01 * 108.0, 128.0, 248.0));
+                uint depthAux   = uint(clamp(42.0 + depth01 * 168.0, 35.0, 215.0));
+                if (mat == MAT_FIRE || mat == MAT_EMBER) {
+                    return packCell(MAT_WATER, targetHeat, shade, depthAux, 3u);
+                } else if (mat == MAT_WATER) {
+                    // Refresh puddle wetness while storm is active (preserve electrified flags == 2u if currently arcing!)
+                    uint nextFlg = (cellFlags(cell) == 2u) ? 2u : 3u;
+                    return packCell(MAT_WATER, max(cellHeat(cell), targetHeat), shade, max(aux, depthAux), nextFlg);
+                } else if (rnd < (0.28 + 0.45 * depth01)) {
+                    return packCell(MAT_WATER, targetHeat, shade, depthAux, 3u);
+                }
+            }
+        } else if (e.kind == EV_WATER_TRAIL) {
+            // Light patchy splash droplets trailing the Q water bolt (evaporate quickly in ~1s!)
+            float edgeN = valueNoise(arenaPos * 0.22 + vec2(3.1, 7.7));
+            float trailR = 0.44 + 0.24 * edgeN;
+            if (normD < trailR && mat != MAT_RUNE && edgeN > 0.46 && rnd < 0.34) {
+                return packCell(MAT_WATER, uint(125.0 + 45.0 * edgeN), shade, uint(55.0 + 75.0 * edgeN), 3u);
+            }
+        } else if (e.kind == EV_SHORT_CIRCUIT) {
+            // Mode B High-Voltage Short-Circuit: electrifies puddles + leaves pitch-black charred soot crater & robot scrap!
+            float splatD = organicBlastNormD(arenaPos, e.pos, e.dir, r * 1.24);
+            if (splatD < 1.25) {
+                float falloff = clamp(1.0 - splatD * 0.78, 0.0, 1.0);
+                if (mat == MAT_WATER) {
+                    // Crackling cyan high-voltage electricity races across wet puddles!
+                    return packCell(MAT_WATER, 255u, shade, aux, 2u);
+                }
+                float grainMask = valueNoise(arenaPos * 0.34 + e.pos * 0.17);
+                if (splatD < 0.52 && rnd < 0.76 * falloff + 0.14) {
+                    // Deep pitch-black charred electrical burn mark!
+                    return packCell(MAT_SCORCH, uint(165.0 * falloff), uint(16.0 + 26.0 * rnd), aux, 0u);
+                } else if (rnd < 0.58 * falloff && grainMask > 0.24) {
+                    // Heavy black soot ash settling around the short-circuit
+                    return packCell(MAT_ASH, 0u, uint(22.0 + 55.0 * rnd), aux, 0u);
+                } else if (rnd < 0.74 * falloff && grainMask > 0.44) {
+                    // Robot-chicken scrap: chrome/yellow/copper shards!
+                    uint isAccent = (rnd < 0.65 * falloff) ? 240u : 40u;
+                    return packCell(MAT_ARMOR_SHARD, uint(140.0 + 80.0 * rnd), uint(135.0 + 100.0 * rnd), isAccent, 0u);
+                } else if (rnd < 0.84 * falloff) {
+                    // Brief electric-cyan sparking embers (aux == 254u)
+                    return packCell(MAT_EMBER, uint(185.0 + 65.0 * rnd), 240u, 254u, 1u);
+                }
+            }
         } else if (e.kind == EV_FOOTSTEP) {
             if (normD < 0.85 && mat == MAT_GRASS && rnd < 0.22) {
                 return packCell(MAT_DIRT, 0u, uint(90.0 + 55.0 * rnd), aux, 0u);
@@ -281,15 +334,27 @@ uint evolveCell(uint cell, uint maxNeighborFireHeat, uint maxNeighborElecHeat, b
         return packCell(MAT_EMBER, heat - cool, shade, aux, flags);
     }
     if (mat == MAT_WATER) {
-        // Propagate crackling cyan electricity across connected waterfall stream & pools!
+        // Propagate crackling cyan electricity across connected water / puddles!
         if (maxNeighborElecHeat > 28u && heat < maxNeighborElecHeat - 10u) {
             uint nextElec = maxNeighborElecHeat - 10u;
             return packCell(MAT_WATER, nextElec, shade, aux, 2u);
         }
         if (flags == 2u) {
             uint cool = stochCool(9.0 * dtScale, rnd2);
-            if (heat <= cool) return packCell(MAT_WATER, 0u, shade, aux, 0u);
+            if (heat <= cool) {
+                // In Mode B, electrified puddles revert back to wet rain puddle (flags == 3u) and dry swiftly
+                if (uParams.gameMode == 1u) {
+                    return packCell(MAT_WATER, 95u, shade, aux, 3u);
+                }
+                return packCell(MAT_WATER, 0u, shade, aux, 0u);
+            }
             return packCell(MAT_WATER, heat - cool, shade, aux, 2u);
+        }
+        if (flags == 3u) {
+            // Mode B rain puddles ("charquitos") evaporate smoothly & quickly (~1.0-1.5s) once the storm ends!
+            uint cool = stochCool(2.65 * dtScale, rnd2);
+            uint newHeat = (heat > cool) ? (heat - cool) : 0u;
+            return packCell(MAT_WATER, newHeat, shade, aux, 3u);
         }
         uint cool = stochCool(3.2 * dtScale, rnd2);
         uint newHeat = (heat > cool) ? (heat - cool) : 0u;
@@ -327,7 +392,7 @@ uint evolveCell(uint cell, uint maxNeighborFireHeat, uint maxNeighborElecHeat, b
         uint cool = (heat > 40u && rnd < 0.25 * dtScale) ? 1u : 0u;
         return packCell(MAT_AMBER, heat - cool, shade, aux, 0u);
     }
-    if (isFlammable(mat) && maxNeighborFireHeat > 95u) {
+    if (uParams.gameMode == 0u && isFlammable(mat) && maxNeighborFireHeat > 95u) {
         // Resolution-compensated fire spread: bushes blaze eagerly, meadow grass scorches organically!
         float mult = (mat == MAT_BUSH) ? 1.65 : ((mat == MAT_MOSS) ? 0.50 : 0.36);
         float chance = clamp(uParams.fireSpreadRate * mult * resScale * dtScale, 0.0, 0.78);
@@ -496,8 +561,8 @@ void main() {
         }
     }
 
-    // Progressive Waterfall Refill: waterfall plunge reseeds dried riverbed & water flows strictly downstream!
-    if (!allWater) {
+    // Progressive Waterfall Refill (Mode A ONLY): waterfall plunge reseeds dried riverbed & water flows strictly downstream!
+    if (uParams.gameMode == 0u && !allWater) {
         vec2 blockArena = simToArena(vec2(p) + 1.0);
         vec2 dFall = blockArena - vec2(238.0, 74.0);
         bool inFallsPlunge = (dot(dFall, dFall) < 32.0 * 32.0);
@@ -536,6 +601,19 @@ void main() {
                     if (refillProb > 0.0 && rands[k] < refillProb) {
                         v[k] = packCell(MAT_WATER, 128u, cellShade(baseCell), cellAux(baseCell), 1u);
                     }
+                }
+            }
+        }
+    }
+
+    // Mode B dried rain puddles (MAT_WATER with flags == 3u && heat == 0u) restore original concrete floor immediately!
+    if (uParams.gameMode == 1u) {
+        ivec2 csB[4] = ivec2[4](c00, c10, c01, c11);
+        for (int k = 0; k < 4; ++k) {
+            if (cellMat(v[k]) == MAT_WATER && cellFlags(v[k]) == 3u && cellHeat(v[k]) == 0u) {
+                ivec2 rc = csB[k];
+                if (rc.x >= 0 && rc.y >= 0 && rc.x < dim.x && rc.y < dim.y) {
+                    v[k] = imageLoad(uGroundBase, rc).r;
                 }
             }
         }

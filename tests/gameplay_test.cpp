@@ -349,6 +349,94 @@ void testGentlerLateGameCadence() {
     check(w.config().maxActiveNpcs == 12, "Medium max active NPC cap is reduced to 12");
 }
 
+void testElectroCoopRainShortCircuitAndIdenticalEF() {
+    ArenaWorld classicRef(Difficulty::Medium, 888u, GameMode::Classic);
+    ArenaWorld w(Difficulty::Medium, 888u, GameMode::ElectroCoop);
+    check(w.isElectroCoop(), "ElectroCoop mode is active");
+    check(w.npcs().size() == classicRef.npcs().size(), "ElectroCoop opens with exact same enemy count as Classic (3)");
+    check(w.config().maxActiveNpcs == classicRef.config().maxActiveNpcs, "ElectroCoop maxActiveNpcs matches Classic");
+    check(std::abs(w.currentSpawnInterval() - classicRef.currentSpawnInterval()) < 0.001f,
+          "ElectroCoop spawn cadence matches Classic identically");
+    check(!w.isWaterWetAt({520.0f, 138.0f}), "ElectroCoop substation has no Mode A woodland river slow");
+
+    w.setAutoSpawn(false);
+    w.setGodMode(true);
+    w.reset(888u);
+
+    // Spawn 2 tight adjacent robot chickens (killed by 1 Q angle splash) + 1 far chicken on the left (survives!)
+    const Vec2 p = w.player().pos;
+    w.spawnNpcAt(p + Vec2{110.0f, 0.0f}, 0.01f);
+    w.spawnNpcAt(p + Vec2{114.0f, 14.0f}, 0.01f); // within qSplashRadius (26u) of impact!
+    w.spawnNpcAt(p + Vec2{-220.0f, 0.0f}, 0.01f); // far away -> must survive single-target Q!
+
+    w.consumeEvents();
+    w.consumeAudioCues();
+
+    // Cast Q Water Skillshot straight at the first chicken!
+    check(w.tryCastQ(p + Vec2{140.0f, 0.0f}), "Mode B Q Water skillshot cast succeeds");
+    check(std::abs(w.player().qCooldownLeft - w.config().qCooldown) < 0.001f, "Mode B Q cooldown matches Classic (0.50s)");
+    check(w.projectiles().size() == 1u && w.projectiles()[0].isWaterBolt, "Mode B Q fires a single water projectile");
+
+    InputState idle{};
+    bool sawShort = false;
+    bool sawWaterTrail = false;
+    bool sawShortSfx = false;
+    bool sawWaterQCastSfx = false;
+    bool sawArcs = false;
+    for (int s = 0; s < 35; ++s) {
+        w.step(1.0f / 60.0f, idle);
+        if (!w.lightningArcs().empty()) sawArcs = true;
+        for (const auto& e : w.consumeEvents()) {
+            if (e.kind == VisualEventKind::WaterWaveTrail) sawWaterTrail = true;
+            if (e.kind == VisualEventKind::ShortCircuitBlast) sawShort = true;
+        }
+        for (const auto& c : w.consumeAudioCues()) {
+            if (c.kind == AudioCueKind::CastRainQ) sawWaterQCastSfx = true;
+            if (c.kind == AudioCueKind::ShortCircuitBlast) sawShortSfx = true;
+        }
+    }
+
+    check(w.kills() == 2u && w.npcs().size() == 1u, "Mode B Q kills 1-2 adjacent chickens via angle splash and leaves distant chicken alive");
+    check(w.skillshotStreak() == 1u, "Hitting Mode B Q awards +1 consecutive Q streak");
+    check(sawWaterTrail, "Mode B Q emits VisualEventKind::WaterWaveTrail");
+    check(sawShort, "Mode B Q impact & climax emit VisualEventKind::ShortCircuitBlast");
+    check(sawArcs, "Mode B Q short-circuit spawns high-voltage LightningArcs");
+    check(sawWaterQCastSfx, "Mode B Q emits water cast SFX");
+    check(sawShortSfx, "Mode B short-circuit emits ShortCircuitBlast SFX");
+
+    // Verify E and F are 100% IDENTICAL to Mode A!
+    const Vec2 beforeE = w.player().pos;
+    check(w.tryCastE(beforeE + Vec2{0.0f, 120.0f}), "Mode B E blink succeeds identically");
+    check(std::abs(glm::length(w.player().pos - beforeE) - 120.0f) < 1.0f, "Mode B E blinks exact cursor distance");
+    check(std::abs(w.player().eCooldownLeft - w.config().eCooldown) < 0.01f, "Mode B E cooldown matches Mode A");
+    check(w.player().invulnTimer <= w.config().eInvulnDuration + 0.01f, "Mode B E invuln matches Mode A");
+
+    const Vec2 beforeF = w.player().pos;
+    check(w.tryCastF(beforeF + Vec2{300.0f, 0.0f}), "Mode B F Flash succeeds identically");
+    check(std::abs(glm::length(w.player().pos - beforeF) - w.config().fMaxRange) < 1.0f, "Mode B F Flash blinks fMaxRange");
+    check(std::abs(w.player().fCooldownLeft - w.config().fCooldown) < 0.01f, "Mode B F cooldown matches Mode A");
+    check(w.player().lolFlashTimer > 0.40f, "Mode B F Flash uses identical LoL flash starburst");
+
+    // Missing Q into empty space resets consecutive streak to 0!
+    for (int s = 0; s < 35; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.tryCastQ(w.player().pos + Vec2{0.0f, -240.0f}), "Missed Mode B Q fires into empty space");
+    for (int s = 0; s < 90; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.skillshotStreak() == 0u, "Missing Mode B Q resets streak to 0");
+
+    // Verify Mode B R Storm Ultimate clears surrounding chickens (leaving only the distant one outside rBlastRadius)
+    const std::size_t beforeR = w.npcs().size();
+    w.spawnNpcAt(w.player().pos + Vec2{85.0f, 0.0f}, 5.0f);
+    w.spawnNpcAt(w.player().pos + Vec2{-85.0f, 0.0f}, 5.0f);
+    w.consumeAudioCues();
+    check(w.tryCastR(), "Mode B R Storm Ultimate succeeds");
+    check(w.npcs().size() == beforeR, "Mode B R clears surrounding robot chickens inside rBlastRadius");
+    bool hadStormSfx = false;
+    for (const auto& c : w.consumeAudioCues()) {
+        if (c.kind == AudioCueKind::CastStormR) hadStormSfx = true;
+    }
+    check(hadStormSfx, "Mode B R emits AudioCueKind::CastStormR");
+}
+
 } // namespace
 
 int main() {
@@ -360,6 +448,7 @@ int main() {
     testDistanceKmAndProratedFinalScore();
     testWaterSlowEvaporationAndWaterfallRefill();
     testGentlerLateGameCadence();
+    testElectroCoopRainShortCircuitAndIdenticalEF();
 
     if (gFailures == 0) {
         std::cout << "ALL GAMEPLAY TESTS PASSED!\n";

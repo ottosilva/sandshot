@@ -63,6 +63,7 @@ struct HudActions {
     bool vsyncChanged{false};
     bool fullscreenChanged{false};
     bool difficultyChanged{false};
+    bool gameModeChanged{false};
     bool settingsChanged{false};
     bool aliasChanged{false};
     bool reassignLastRunAlias{false};
@@ -99,6 +100,7 @@ struct HudState {
 
     // Cached SQLite Top 10 leaderboard & recent players
     int leaderboardFilter{-1}; // -1=All, 0=Easy, 1=Medium, 2=Hard
+    int leaderboardModeFilter{-1}; // -1=All, 0=Classic, 1=ElectroCoop
     std::vector<core::ScoreEntry> topScores;
     std::vector<std::string> recentAliases;
 

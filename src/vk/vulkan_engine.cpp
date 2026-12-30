@@ -835,8 +835,8 @@ void VulkanEngine::createSimResources(std::uint32_t simW, std::uint32_t simH, st
 
     bool createdAtlases = false;
     if (m_spriteAlbedoImg.image == VK_NULL_HANDLE) {
-        m_spriteAlbedoImg = createImage2D(1024u, 512u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-        m_spriteNormalImg = createImage2D(1024u, 512u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled);
+        m_spriteAlbedoImg = createImage2D(1024u, 768u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        m_spriteNormalImg = createImage2D(1024u, 768u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled);
         createdAtlases = true;
     }
 
@@ -908,7 +908,7 @@ void VulkanEngine::bakeSpriteAtlas() {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeSpriteBake);
         sim::PushConstants pc{0, 0, 0, 0};
         vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        vkCmdDispatch(cmd, divCeil(1024u, 8u), divCeil(512u, 8u), 1);
+        vkCmdDispatch(cmd, divCeil(1024u, 8u), divCeil(768u, 8u), 1);
         cmdComputeBarrier(cmd);
     });
 }
@@ -1067,7 +1067,7 @@ void VulkanEngine::immediateSubmit(const std::function<void(VkCommandBuffer)>& f
     vkWaitForFences(m_device, 1, &m_immFence, VK_TRUE, UINT64_MAX);
 }
 
-void VulkanEngine::setQualityPreset(int presetIndex, const std::vector<game::RockObstacle>& rocks) {
+void VulkanEngine::setQualityPreset(int presetIndex, const std::vector<game::RockObstacle>& rocks, game::GameMode mode) {
     presetIndex = std::clamp(presetIndex, 0, sim::kQualityPresetCount - 1);
     const auto& p = sim::kQualityPresets[presetIndex];
     if (p.simWidth == m_simW && p.simHeight == m_simH) {
@@ -1078,10 +1078,10 @@ void VulkanEngine::setQualityPreset(int presetIndex, const std::vector<game::Roc
     destroySimResources();
     createSimResources(p.simWidth, p.simHeight, p.fluidWidth, p.fluidHeight);
     updateDescriptorSets();
-    resetTerrain(rocks);
+    resetTerrain(rocks, mode);
 }
 
-void VulkanEngine::resetTerrain(const std::vector<game::RockObstacle>& rocks) {
+void VulkanEngine::resetTerrain(const std::vector<game::RockObstacle>& rocks, game::GameMode mode) {
     vkDeviceWaitIdle(m_device);
 
     m_sandParity = 0;
@@ -1096,6 +1096,7 @@ void VulkanEngine::resetTerrain(const std::vector<game::RockObstacle>& rocks) {
     initParams.fluidHeight = m_fluidH;
     initParams.arenaWidth = 960.0f;
     initParams.arenaHeight = 540.0f;
+    initParams.gameMode = static_cast<std::uint32_t>(mode);
     initParams.entityCount = static_cast<std::uint32_t>(std::min<std::size_t>(rocks.size(), kMaxEntities));
 
     std::vector<sim::GpuEntity> rockEntities;

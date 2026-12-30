@@ -12,7 +12,11 @@ class ArenaWorld {
 public:
     static constexpr std::size_t kWaterStations = 48;
 
-    explicit ArenaWorld(Difficulty diff = Difficulty::Medium, std::uint32_t seed = 0);
+    explicit ArenaWorld(Difficulty diff = Difficulty::Medium, std::uint32_t seed = 0, GameMode mode = GameMode::Classic);
+
+    void setGameMode(GameMode mode, bool resetNow = false);
+    GameMode gameMode() const { return m_gameMode; }
+    bool isElectroCoop() const { return m_gameMode == GameMode::ElectroCoop; }
 
     void setDifficulty(Difficulty diff, bool resetNow = false);
     Difficulty difficulty() const { return m_difficulty; }
@@ -42,6 +46,8 @@ public:
     const std::vector<Npc>& npcs() const { return m_npcs; }
     const std::vector<DyingNpc>& dyingNpcs() const { return m_dyingNpcs; }
     const std::vector<Projectile>& projectiles() const { return m_projectiles; }
+    const std::vector<RainZone>& rainZones() const { return m_rainZones; }
+    const std::vector<LightningArc>& lightningArcs() const { return m_lightningArcs; }
     const std::vector<RockObstacle>& rocks() const { return m_rocks; }
     const HeartPickup& heartPickup() const { return m_heart; }
 
@@ -57,6 +63,7 @@ public:
     std::uint32_t pointsPerKill() const { return isDoubleScoreActive() ? 2u : 1u; }
     float distanceKm() const { return m_distanceUnits / std::max(1.0f, m_config.unitsPerKm); }
     FinalScoreBreakdown computeFinalScore() const;
+    float activeQCooldownMax() const { return m_config.qCooldown; }
     float activeRCooldownMax() const { return m_config.rCooldown; }
     std::uint32_t score() const { return m_score; }
     std::uint32_t bestScore() const { return m_bestScore; }
@@ -77,8 +84,12 @@ public:
 
 private:
     void applyDifficultyConfig(Difficulty diff);
+    void spawnShortCircuitArcs(Vec2 center, Vec2 impactDir, int count, float reach, float duration = 0.22f);
     void registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain = 0.88f, bool emitDeathSfx = true);
     void updateDyingNpcs(float dt);
+    void processRainZoneHits(RainZone& zone);
+    void updateRainZones(float dt);
+    void updateLightningArcs(float dt);
     void checkHeartMilestone();
     void spawnHeartPickup();
     void triggerReviveExplosion();
@@ -91,12 +102,15 @@ private:
     Vec2 clampToArena(Vec2 pos, float radius) const;
     float nextRandFloat();
 
+    GameMode m_gameMode{GameMode::Classic};
     Difficulty m_difficulty{Difficulty::Medium};
     ArenaConfig m_config;
     Player m_player;
     std::vector<Npc> m_npcs;
     std::vector<DyingNpc> m_dyingNpcs;
     std::vector<Projectile> m_projectiles;
+    std::vector<RainZone> m_rainZones;
+    std::vector<LightningArc> m_lightningArcs;
     std::vector<RockObstacle> m_rocks; // Intentionally empty (destructible rocks removed)
     std::vector<VisualEvent> m_events;
     std::vector<AudioCue> m_audioCues;

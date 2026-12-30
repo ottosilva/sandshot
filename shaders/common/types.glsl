@@ -37,6 +37,9 @@ const uint EV_REVIVE_EXPLOSION = 15u;
 const uint EV_RICOCHET_TRAIL   = 16u;
 const uint EV_LOL_FLASH        = 17u;
 const uint EV_WATER_EVAPORATE  = 18u;
+const uint EV_RAIN_FALL        = 19u;
+const uint EV_SHORT_CIRCUIT    = 20u;
+const uint EV_WATER_TRAIL      = 21u;
 
 // --- Exact 2.5D Perspective Camera Constants (1:1 with VulkanEngine::screenToArena) ---
 const float kCamD0     = 1.24;
@@ -63,7 +66,7 @@ struct GpuEntity {
     vec2 facing; // For rocks (kind==4): x = hpFraction, y = hitFlash
     float radius;
     float animPhase;
-    uint kind;   // 0=player, 1=npc, 2=Q, 3=W, 4=rock
+    uint kind;   // 0=player, 1=npc, 2=Q, 3=W, 4=rock, 5=heart, 6=rain_zone, 7=lightning_arc
     uint flags;  // For rocks: stable rock ID seed
 };
 
@@ -142,7 +145,7 @@ layout(std140, set = 0, binding = 0) uniform SimParamsUbo {
 
     float lolFlashAlpha;
     float fRange;
-    float lolFlashPad0;
+    uint gameMode; // 0 = Classic, 1 = ElectroCoop (High-Voltage Substation)
     float lolFlashPad1;
 } uParams;
 
@@ -427,6 +430,72 @@ float evalWaterfallOutcropH(vec2 vp, out float isFallsFace) {
         rawH = max(rawH, 30.5 + nRock * 4.5);
     }
     return floor(max(2.2, rawH) / 2.2) * 2.2;
+}
+
+// ============================================================================
+// Mode B (ElectroCoop) Special Scenario: High-Voltage Substation & Test Yard
+// ============================================================================
+// Stepped industrial High-Voltage Main Transformer Bank in the upper-left corner
+// partType: 0.0 = concrete plinth / steel housing, 1.0 = ribbed cooling fins, 2.0 = glowing HV ceramic insulator
+float evalSubstationBankH(vec2 vp, out float partType) {
+    partType = 0.0;
+    if (vp.x < 105.0 || vp.x > 322.0 || vp.y < -150.0 || vp.y > 76.0) return 0.0;
+
+    // 1. Wide reinforced concrete substation foundation deck
+    vec2 dpBase = abs(vp - vec2(220.0, 12.0)) - vec2(84.0, 48.0);
+    if (dpBase.x > 0.0 || dpBase.y > 0.0) {
+        // Northward high-voltage utility corridor extending cleanly off-screen north
+        if (vp.y < 12.0 && abs(vp.x - 220.0) < 62.0) {
+            float ridge = 14.0 + 4.0 * step(abs(vp.x - 220.0), 42.0);
+            if (abs(vp.x - 196.0) < 6.0 || abs(vp.x - 244.0) < 6.0) {
+                partType = 2.0;
+                return 28.0;
+            }
+            return ridge;
+        }
+        return 0.0;
+    }
+
+    float h = 8.8; // Concrete plinth base
+    // 2. Twin heavy steel transformer cores with radiator cooling fins
+    vec2 tL = abs(vp - vec2(182.0, 10.0)) - vec2(26.0, 26.0);
+    vec2 tR = abs(vp - vec2(256.0, 10.0)) - vec2(26.0, 26.0);
+    if (tL.x <= 0.0 && tL.y <= 0.0) {
+        h = 26.4;
+        if (abs(vp.x - 182.0) > 20.0 || abs(vp.y - 10.0) > 20.0) {
+            partType = 1.0;
+            h = 22.0 + 2.2 * step(0.0, sin((vp.x + vp.y) * 1.1));
+        }
+    } else if (tR.x <= 0.0 && tR.y <= 0.0) {
+        h = 26.4;
+        if (abs(vp.x - 256.0) > 20.0 || abs(vp.y - 10.0) > 20.0) {
+            partType = 1.0;
+            h = 22.0 + 2.2 * step(0.0, sin((vp.x + vp.y) * 1.1));
+        }
+    }
+
+    // 3. Four tall glowing ceramic High-Voltage Insulator Bushings rising off the transformers!
+    vec2 insPos[4] = vec2[4](
+        vec2(174.0, 18.0), vec2(192.0, 18.0),
+        vec2(248.0, 18.0), vec2(266.0, 18.0)
+    );
+    for (int i = 0; i < 4; ++i) {
+        if (length(vp - insPos[i]) < 5.2) {
+            partType = 2.0;
+            return 37.4;
+        }
+    }
+
+    return floor(h / 2.2) * 2.2;
+}
+
+// Recessed steel drainage & power-conduit trenches across the Mode B Substation Yard
+float evalConduitTrenchSdf(vec2 a) {
+    float d0 = sdSegment(a, vec2(220.0, 68.0), vec2(375.0, 145.0)) - 9.0;
+    float d1 = sdSegment(a, vec2(585.0, 145.0), vec2(775.0, 145.0)) - 8.5;
+    float d2 = sdSegment(a, vec2(775.0, 145.0), vec2(775.0, 395.0)) - 8.5;
+    float d3 = sdSegment(a, vec2(185.0, 395.0), vec2(375.0, 395.0)) - 8.5;
+    return min(min(d0, d1), min(d2, d3));
 }
 
 // Unified vulkan-sands testv.vert blackbody fire palette (linear HDR)

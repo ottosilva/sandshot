@@ -114,6 +114,18 @@ int main() {
         CHECK(db.loadLastAlias() == "Sofia");
         CHECK(db.updateRunAlias(idReassign, "Sofia"));
 
+        // Verify gameMode recording & filtering (Mode A vs Mode B)
+        const auto electroId = db.recordRun("Otto", 140, 110.0f, Difficulty::Medium, 0, 120, 15, 0.85f, sandshot::game::GameMode::ElectroCoop);
+        CHECK(electroId > 0);
+        const auto electroTop = db.topScores(10, -1, static_cast<int>(sandshot::game::GameMode::ElectroCoop));
+        CHECK(electroTop.size() == 1u);
+        CHECK(electroTop[0].id == electroId);
+        CHECK(electroTop[0].gameMode == sandshot::game::GameMode::ElectroCoop);
+        const auto classicTop = db.topScores(10, -1, static_cast<int>(sandshot::game::GameMode::Classic));
+        CHECK(!classicTop.empty() && classicTop[0].id == idTop);
+        CHECK(db.bestScore(-1, {}, static_cast<int>(sandshot::game::GameMode::ElectroCoop)) == 140u);
+        CHECK(db.bestScore(-1, {}, static_cast<int>(sandshot::game::GameMode::Classic)) == 95u);
+
         // Verify SQL injection attempt stays literal text and doesn't break schema
         const std::string evil = "'; DROP TABLE high_scores; --";
         CHECK(db.saveLastAlias(evil));
@@ -130,10 +142,10 @@ int main() {
         ScoreDb db;
         CHECK(db.open(dbPath.string()));
         CHECK(db.loadLastAlias() == "Sofia");
-        CHECK(db.bestScore() == 95u);
+        CHECK(db.bestScore() == 140u);
         CHECK(db.bestScore(-1, "Sofia") == 72u);
 
-        const auto top = db.topScores(10);
+        const auto top = db.topScores(10, -1, static_cast<int>(sandshot::game::GameMode::Classic));
         CHECK(top.size() == 10u);
         CHECK(top[1].id == idReassign);
         CHECK(top[1].alias == "Sofia");

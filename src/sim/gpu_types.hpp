@@ -81,7 +81,7 @@ struct alignas(16) GpuSimParams {
 
     float lolFlashAlpha{0.0f};
     float fRange{210.0f};
-    float lolFlashPad0{0.0f};
+    std::uint32_t gameMode{0}; // 0 = Classic (Waterfall Glade), 1 = ElectroCoop (High-Voltage Substation)
     float lolFlashPad1{0.0f};
 };
 static_assert(sizeof(GpuSimParams) % 16 == 0);
@@ -105,7 +105,7 @@ struct alignas(16) GpuEntity {
     glm::vec2 facing{1.0f, 0.0f};
     float radius{14.0f};
     float animPhase{0.0f};
-    std::uint32_t kind{0}; // 0=player, 1=npc, 2=Q_proj, 3=W_proj, 4=rock
+    std::uint32_t kind{0}; // 0=player, 1=npc, 2=Q_proj, 3=W_proj, 4=rock, 5=heart, 6=rain_zone, 7=lightning_arc
     std::uint32_t flags{0};
 };
 static_assert(sizeof(GpuEntity) == 32);

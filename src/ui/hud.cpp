@@ -335,6 +335,51 @@ void drawChaosIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     dl->AddCircleFilled(center, size * 0.065f, coreCol);
 }
 
+void drawWaterBoltIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
+    const float r = size * 0.24f;
+    const float a = ready ? 1.0f : 0.42f;
+    const ImU32 outerCol = ImGui::GetColorU32(ImVec4(0.06f, 0.52f, 0.96f, a));
+    const ImU32 midCol   = ImGui::GetColorU32(ImVec4(0.22f, 0.86f, 1.00f, a));
+    const ImU32 coreCol  = ImGui::GetColorU32(ImVec4(0.90f, 0.98f, 1.00f, a));
+
+    // Aerodynamic pressurized hydro-bolt matching Fireball Q silhouette in bright aqua water!
+    ImVec2 tailPts[4] = {
+        {center.x - size * 0.36f, center.y - size * 0.01f},
+        {center.x + size * 0.06f, center.y - size * 0.20f},
+        {center.x + size * 0.28f, center.y + size * 0.00f},
+        {center.x + size * 0.04f, center.y + size * 0.20f},
+    };
+    dl->AddConvexPolyFilled(tailPts, 4, outerCol);
+    dl->AddCircleFilled({center.x - size * 0.20f, center.y + size * 0.10f}, r * 0.36f, midCol);
+    dl->AddCircleFilled({center.x - size * 0.06f, center.y - size * 0.12f}, r * 0.40f, midCol);
+    dl->AddCircleFilled({center.x + size * 0.12f, center.y}, r * 0.92f, outerCol);
+    dl->AddCircleFilled({center.x + size * 0.14f, center.y}, r * 0.66f, midCol);
+    dl->AddCircleFilled({center.x + size * 0.16f, center.y - size * 0.03f}, r * 0.34f, coreCol);
+}
+
+void drawStormOverloadIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
+    const float a = ready ? 1.0f : 0.40f;
+    const ImU32 ringCol = ImGui::GetColorU32(ImVec4(0.18f, 0.80f, 1.00f, a));
+    const ImU32 boltCol = ImGui::GetColorU32(ImVec4(0.98f, 0.90f, 0.22f, a));
+    const ImU32 hotCol  = ImGui::GetColorU32(ImVec4(0.94f, 0.99f, 1.00f, a));
+
+    dl->AddCircle(center, size * 0.34f, ringCol, 24, 2.4f);
+    // Crisp high-voltage lightning bolt
+    ImVec2 topTri[3] = {
+        {center.x + size * 0.06f, center.y - size * 0.30f},
+        {center.x - size * 0.16f, center.y + size * 0.04f},
+        {center.x + size * 0.04f, center.y + size * 0.04f},
+    };
+    ImVec2 botTri[3] = {
+        {center.x - size * 0.04f, center.y - size * 0.02f},
+        {center.x + size * 0.16f, center.y - size * 0.02f},
+        {center.x - size * 0.08f, center.y + size * 0.31f},
+    };
+    dl->AddTriangleFilled(topTri[0], topTri[1], topTri[2], boltCol);
+    dl->AddTriangleFilled(botTri[0], botTri[1], botTri[2], boltCol);
+    dl->AddLine({center.x + size * 0.03f, center.y - size * 0.22f}, {center.x - size * 0.04f, center.y + size * 0.22f}, hotCol, 1.6f);
+}
+
 // Mathematically smooth GPU-interpolated radial dark feather (zero banding, zero box, melts into terrain!)
 void drawSoftBackdrop(ImDrawList* dl, ImVec2 center, float rx, float ry, float maxAlpha = 0.42f) {
     constexpr int kSegs = 28;
@@ -375,7 +420,8 @@ void drawSkillSlot(
     float cooldownLeft,
     float cooldownMax,
     int iconKind,
-    float readyFlash
+    float readyFlash,
+    bool electroMode = false
 ) {
     const ImVec2 botRight{topLeft.x + boxSize, topLeft.y + boxSize};
     const ImVec2 center{topLeft.x + boxSize * 0.5f, topLeft.y + boxSize * 0.5f};
@@ -385,23 +431,31 @@ void drawSkillSlot(
     // Soft floating ground shadow (zero outer container frame!)
     dl->AddCircleFilled({center.x + 1.5f, center.y + 3.0f}, rad + 2.5f, IM_COL32(2, 6, 11, 130), 28);
 
-    // Translucent dark-glass medallion that lets the glade terrain peek softly beneath
-    const ImU32 bgCol = (iconKind == 3)
+    // Translucent dark-glass medallion that lets the terrain peek softly beneath
+    const ImU32 bgCol = (iconKind == 3 && !electroMode)
         ? IM_COL32(34, 10, 16, ready ? 175 : 150)
-        : IM_COL32(8, 18, 30, ready ? 168 : 145);
+        : ((electroMode && (iconKind == 0 || iconKind == 3))
+            ? IM_COL32(8, 22, 38, ready ? 180 : 152)
+            : IM_COL32(8, 18, 30, ready ? 168 : 145));
     dl->AddCircleFilled(center, rad, bgCol, 28);
 
     // Subtle thin glowing ring when ready (no chunky square border!)
     ImU32 ringCol = ready ? withAlpha(kGoldAntique, 0.72f) : IM_COL32(110, 128, 148, 95);
-    if (iconKind == 3 && ready) ringCol = withAlpha(kAmberFire, 0.85f);
+    if (iconKind == 0 && electroMode && ready) ringCol = withAlpha(kTealBright, 0.90f);
+    if (iconKind == 3 && ready) ringCol = electroMode ? withAlpha(kTealArcane, 0.90f) : withAlpha(kAmberFire, 0.85f);
     if (iconKind == 2 && ready) ringCol = withAlpha(kSolarGold, 0.85f);
     if (iconKind == 1 && ready) ringCol = withAlpha(kTealArcane, 0.80f);
     dl->AddCircle(center, rad, ringCol, 28, ready ? 1.8f : 1.1f);
 
-    if (iconKind == 0) drawFireballIcon(dl, center, boxSize * 0.90f, ready);
-    else if (iconKind == 1) drawArcaneShiftIcon(dl, center, boxSize * 0.90f, ready);
+    if (iconKind == 0) {
+        if (electroMode) drawWaterBoltIcon(dl, center, boxSize * 0.90f, ready);
+        else             drawFireballIcon(dl, center, boxSize * 0.90f, ready);
+    } else if (iconKind == 1) drawArcaneShiftIcon(dl, center, boxSize * 0.90f, ready);
     else if (iconKind == 2) drawLolFlashIcon(dl, center, boxSize * 0.90f, ready);
-    else drawChaosIcon(dl, center, boxSize * 0.90f, ready);
+    else {
+        if (electroMode) drawStormOverloadIcon(dl, center, boxSize * 0.90f, ready);
+        else             drawChaosIcon(dl, center, boxSize * 0.90f, ready);
+    }
 
     if (!ready && cooldownMax > 0.001f) {
         const float frac = std::clamp(cooldownLeft / cooldownMax, 0.0f, 1.0f);
@@ -677,6 +731,34 @@ bool drawLeaderboardContent(HudState& state, HudActions& actions, ImFont* titleF
     drawCenteredText(titleFont, 28.0f, "RANKING TOP 10", ImVec4(1.00f, 0.84f, 0.34f, 1.0f));
     ImGui::Spacing();
 
+    // Game Mode filter row (Todos / A · Clásico / B · Cortocircuito)
+    const float modeFilterW = (ImGui::GetContentRegionAvail().x - 12.0f) / 3.0f;
+    auto modeFilterBtn = [&](const char* label, int modeVal, ImVec4 activeCol) {
+        const bool selected = (state.leaderboardModeFilter == modeVal);
+        if (selected) {
+            ImGui::PushStyleColor(ImGuiCol_Button, activeCol);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, activeCol);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.16f, 0.24f, 0.92f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.26f, 0.38f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.74f, 0.80f, 0.86f, 0.95f));
+        }
+        if (ImGui::Button(label, ImVec2(modeFilterW, 28.0f))) {
+            if (state.leaderboardModeFilter != modeVal) {
+                state.leaderboardModeFilter = modeVal;
+                actions.leaderboardFilterChanged = true;
+            }
+        }
+        ImGui::PopStyleColor(3);
+    };
+    modeFilterBtn("TODOS LOS MODOS##lm_all", -1, ImVec4(0.24f, 0.44f, 0.66f, 1.0f));
+    ImGui::SameLine(0.0f, 6.0f);
+    modeFilterBtn("A · CLÁSICO##lm_0",        0, ImVec4(0.80f, 0.48f, 0.10f, 1.0f));
+    ImGui::SameLine(0.0f, 6.0f);
+    modeFilterBtn("B · CORTOCIRCUITO##lm_1",  1, ImVec4(0.10f, 0.56f, 0.78f, 1.0f));
+    ImGui::Spacing();
+
     const float filterW = (ImGui::GetContentRegionAvail().x - 18.0f) / 4.0f;
     auto filterBtn = [&](const char* label, int filterVal, ImVec4 activeCol) {
         const bool selected = (state.leaderboardFilter == filterVal);
@@ -765,7 +847,12 @@ bool drawLeaderboardContent(HudState& state, HudActions& actions, ImFont* titleF
                 } else if (entry.difficulty == game::Difficulty::Hard) {
                     diffCol = ImVec4(0.98f, 0.40f, 0.36f, 1.0f);
                 }
-                ImGui::TextColored(diffCol, "%s", game::difficultyLabel(entry.difficulty));
+                if (state.leaderboardModeFilter < 0) {
+                    const char* mTag = (entry.gameMode == game::GameMode::ElectroCoop) ? " [B]" : " [A]";
+                    ImGui::TextColored(diffCol, "%s%s", game::difficultyLabel(entry.difficulty), mTag);
+                } else {
+                    ImGui::TextColored(diffCol, "%s", game::difficultyLabel(entry.difficulty));
+                }
             }
             ImGui::EndTable();
         }
@@ -1203,16 +1290,21 @@ HudActions drawGameHudAndProfiler(
             }
             const float mPx = 12.5f;
             const std::string sAlias = aliasShown;
+            const std::string sMode  = world.isElectroCoop() ? " · CORTOCIRCUITO" : "";
             const std::string sMid   = std::string(" · ") + timeBuf + " · ";
             const std::string sDiff  = diffTxt;
             const std::string sBest  = bestPart;
             const float w1 = uiFont->CalcTextSizeA(mPx, FLT_MAX, 0.0f, sAlias.c_str()).x;
+            const float wM = sMode.empty() ? 0.0f : uiFont->CalcTextSizeA(mPx, FLT_MAX, 0.0f, sMode.c_str()).x;
             const float w2 = uiFont->CalcTextSizeA(mPx, FLT_MAX, 0.0f, sMid.c_str()).x;
             const float w3 = uiFont->CalcTextSizeA(mPx, FLT_MAX, 0.0f, sDiff.c_str()).x;
             const float w4 = uiFont->CalcTextSizeA(mPx, FLT_MAX, 0.0f, sBest.c_str()).x;
-            float mx = cx - (w1 + w2 + w3 + w4) * 0.5f;
+            float mx = cx - (w1 + wM + w2 + w3 + w4) * 0.5f;
             const float my = 52.0f;
             drawOutlinedText(bgDl, uiFont, mPx, {mx, my}, kGoldBright, sAlias.c_str()); mx += w1;
+            if (!sMode.empty()) {
+                drawOutlinedText(bgDl, uiFont, mPx, {mx, my}, kTealBright, sMode.c_str()); mx += wM;
+            }
             drawOutlinedText(bgDl, uiFont, mPx, {mx, my}, kTextIvory,  sMid.c_str());   mx += w2;
             drawOutlinedText(bgDl, uiFont, mPx, {mx, my}, difficultyColorU32(world.difficulty()), sDiff.c_str()); mx += w3;
             if (!sBest.empty()) {
@@ -1484,15 +1576,16 @@ HudActions drawGameHudAndProfiler(
                                               kTealArcane, kTealBright, kTealBright, kTealArcane);
             }
 
-            // 4 Floating Circular Medallions directly over terrain
+            // 4 Floating Circular Medallions directly over terrain (E & F stay 100% identical in Mode B!)
+            const bool electroMode = world.isElectroCoop();
             drawSkillSlot(bgDl, {startX, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castQ),
-                          p.qCooldownLeft, cfg.qCooldown, 0, state.slotReadyFlash[0]);
+                          p.qCooldownLeft, world.activeQCooldownMax(), 0, state.slotReadyFlash[0], electroMode);
             drawSkillSlot(bgDl, {startX + (boxSize + gap), slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castE),
-                          p.eCooldownLeft, cfg.eCooldown, 1, state.slotReadyFlash[1]);
+                          p.eCooldownLeft, cfg.eCooldown, 1, state.slotReadyFlash[1], electroMode);
             drawSkillSlot(bgDl, {startX + (boxSize + gap) * 2.0f, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castF),
-                          p.fCooldownLeft, cfg.fCooldown, 2, state.slotReadyFlash[2]);
+                          p.fCooldownLeft, cfg.fCooldown, 2, state.slotReadyFlash[2], electroMode);
             drawSkillSlot(bgDl, {startX + (boxSize + gap) * 3.0f, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castR),
-                          p.rCooldownLeft, world.activeRCooldownMax(), 3, state.slotReadyFlash[3]);
+                          p.rCooldownLeft, world.activeRCooldownMax(), 3, state.slotReadyFlash[3], electroMode);
 
             // Left Floating Stat: Kills ("BAJAS") directly over terrain!
             {
@@ -1668,6 +1761,40 @@ HudActions drawGameHudAndProfiler(
                 ImGui::Separator();
                 ImGui::Spacing();
 
+                drawCenteredText(uiFont, 14.0f, "MODO DE JUEGO", ImVec4(0.76f, 0.82f, 0.88f, 0.88f));
+                ImGui::Spacing();
+                const float modeBtnW = (ImGui::GetContentRegionAvail().x - 10.0f) * 0.5f;
+                auto modeBtn = [&](const char* name, game::GameMode m, ImVec4 activeCol, ImVec4 hoverCol) {
+                    const bool sel = (settings.gameMode == m);
+                    if (sel) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, activeCol);
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hoverCol);
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                    } else {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.16f, 0.24f, 0.92f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.26f, 0.38f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.74f, 0.80f, 0.86f, 0.95f));
+                    }
+                    if (ImGui::Button(name, ImVec2(modeBtnW, 38.0f))) {
+                        if (settings.gameMode != m) {
+                            settings.gameMode = m;
+                            actions.gameModeChanged = true;
+                            actions.settingsChanged = true;
+                        }
+                    }
+                    ImGui::PopStyleColor(3);
+                };
+                modeBtn("A · CLÁSICO",       game::GameMode::Classic,     ImVec4(0.82f, 0.48f, 0.10f, 1.0f), ImVec4(0.92f, 0.58f, 0.16f, 1.0f));
+                ImGui::SameLine(0.0f, 10.0f);
+                modeBtn("B · CORTOCIRCUITO", game::GameMode::ElectroCoop, ImVec4(0.10f, 0.54f, 0.78f, 1.0f), ImVec4(0.16f, 0.66f, 0.90f, 1.0f));
+
+                if (settings.gameMode == game::GameMode::ElectroCoop) {
+                    drawCenteredText(uiFont, 12.5f, "Subestación · Pollos Robot · Agua Q + Cortocircuito · Humo negro", ImVec4(0.45f, 0.88f, 1.00f, 0.92f));
+                } else {
+                    drawCenteredText(uiFont, 12.5f, "Santuario · Lanceros · Bola de Fuego Q · Cascada", ImVec4(0.94f, 0.78f, 0.44f, 0.86f));
+                }
+
+                ImGui::Spacing();
                 drawCenteredText(uiFont, 14.0f, "DIFICULTAD", ImVec4(0.76f, 0.82f, 0.88f, 0.88f));
                 ImGui::Spacing();
                 const float btnW = (ImGui::GetContentRegionAvail().x - 16.0f) / 3.0f;
@@ -1748,7 +1875,10 @@ HudActions drawGameHudAndProfiler(
                 ImGui::PopStyleColor(3);
 
                 ImGui::Spacing();
-                drawCenteredText(uiFont, 12.5f, "WASD o Click der.: Mover · Q/E/F/R · 25 Q = x2 · F1: Profiler", ImVec4(0.62f, 0.72f, 0.80f, 0.82f));
+                const char* footerHint = (settings.gameMode == game::GameMode::ElectroCoop)
+                    ? "Q: Disparo de Agua (cortocircuito) · E/F: Flash · R: Tormenta · F1: Profiler"
+                    : "WASD o Click der.: Mover · Q/E/F/R · 25 Q = x2 · F1: Profiler";
+                drawCenteredText(uiFont, 12.5f, footerHint, ImVec4(0.62f, 0.72f, 0.80f, 0.82f));
             } else if (state.menuScreen == MenuScreen::Leaderboard) {
                 if (drawLeaderboardContent(state, actions, titleFont, "<  VOLVER AL MENÚ")) {
                     state.menuScreen = MenuScreen::Main;
@@ -1766,10 +1896,12 @@ HudActions drawGameHudAndProfiler(
                     ImGui::TableSetupColumn("Acción", ImGuiTableColumnFlags_WidthStretch);
                     ImGui::TableSetupColumn("Tecla", ImGuiTableColumnFlags_WidthFixed, 154.0f);
 
-                    drawRebindRow("Bola de Fuego",          settings.keys.castQ,          RebindAction::CastQ,          state);
+                    const char* qDesc = (settings.gameMode == game::GameMode::ElectroCoop) ? "Disparo de Agua (Cortocircuito)" : "Bola de Fuego";
+                    const char* rDesc = (settings.gameMode == game::GameMode::ElectroCoop) ? "Tormenta Cortocircuito (30s)" : "Caos Ultimate (30s)";
+                    drawRebindRow(qDesc,                    settings.keys.castQ,          RebindAction::CastQ,          state);
                     drawRebindRow("Destello Arcano",        settings.keys.castE,          RebindAction::CastE,          state);
                     drawRebindRow("Flash Instantáneo (LoL)",settings.keys.castF,          RebindAction::CastF,          state);
-                    drawRebindRow("Caos Ultimate (30s)",    settings.keys.castR,          RebindAction::CastR,          state);
+                    drawRebindRow(rDesc,                    settings.keys.castR,          RebindAction::CastR,          state);
                     drawRebindRow("Detener Click Der.",     settings.keys.stopMove,       RebindAction::StopMove,       state);
                     drawRebindRow("Hitboxes",               settings.keys.toggleHitboxes, RebindAction::ToggleHitboxes, state);
                     drawRebindRow("Mutear Audio",           settings.keys.toggleMute,     RebindAction::ToggleMute,     state);
@@ -2101,9 +2233,10 @@ HudActions drawGameHudAndProfiler(
                         engine.simWidth(), engine.simHeight(),
                         static_cast<double>(engine.simWidth()) * engine.simHeight() / 1e6,
                         engine.fluidWidth(), engine.fluidHeight());
-            ImGui::Text("NPCs: %zu | Bajas: %u | Racha Q: %u | Agua: %.0f%% | ValErr: %u",
+            ImGui::Text("Modo: %s | NPCs: %zu | Bajas: %u | Racha Q: %u | ValErr: %u",
+                        game::gameModeLabel(world.gameMode()),
                         world.npcs().size(), world.kills(), world.skillshotStreak(),
-                        world.waterFillFraction() * 100.0f, engine.validationErrors());
+                        engine.validationErrors());
 
             ImGui::SeparatorText("Vulkan Timestamp Queries (ms)");
             auto passBar = [&](const char* label, float ms) {

@@ -8,6 +8,19 @@ namespace sandshot::game {
 
 using Vec2 = glm::vec2;
 
+enum class GameMode : std::uint8_t {
+    Classic = 0,     // Opción A: Santuario Clásico (Bola de Fuego Q + Lanceros)
+    ElectroCoop = 1, // Opción B: Subestación Alta Tensión (Pollos Robot + Lluvia Q + Cortocircuito)
+};
+
+inline const char* gameModeLabel(GameMode m) {
+    switch (m) {
+        case GameMode::Classic:     return "Clásico";
+        case GameMode::ElectroCoop: return "Cortocircuito";
+    }
+    return "Clásico";
+}
+
 enum class Difficulty : std::uint8_t {
     Easy = 0,
     Medium = 1,
@@ -50,6 +63,9 @@ enum class VisualEventKind : std::uint32_t {
     RicochetTrail = 16,
     LolFlash = 17,
     WaterEvaporate = 18,
+    RainFall = 19,
+    ShortCircuitBlast = 20,
+    WaterWaveTrail = 21,
 };
 
 enum class AudioCueKind : std::uint8_t {
@@ -71,6 +87,9 @@ enum class AudioCueKind : std::uint8_t {
     HeartSpawn = 15,
     CastF = 16,
     WaterSteam = 17,
+    CastRainQ = 18,
+    ShortCircuitBlast = 19,
+    CastStormR = 20,
 };
 
 struct AudioCue {
@@ -124,12 +143,16 @@ struct ArenaConfig {
     float playerSpeed{225.0f};
     float playerRadius{13.5f};
 
-    // Q: Fireball straight skillshot
+    // Q: Fireball straight skillshot (Mode A)
     float qCooldown{0.50f};
     float qSpeed{680.0f};
     float qRadius{10.5f};
     float qRange{700.0f};
     float qSplashRadius{26.0f};
+
+    // Q (Mode B - ElectroCoop): Same snappy single-target skillshot + splash as Mode A, firing pressurized water!
+    // Keeps identical cadence, range, speed & 1-2 target angle splash with high-voltage short-circuit detonation.
+    float shortCircuitArcRadius{78.0f};
 
     // E: Arcane Shift blink
     float eCooldown{4.00f};
@@ -257,6 +280,28 @@ struct Projectile {
     float age{0.0f};
     bool castShadow{true};
     bool fromPlayerQ{false};
+    bool isWaterBolt{false};
+};
+
+// Mode B (ElectroCoop): Active Q Rain Downpour zone drenching & short-circuiting groups of robot chickens
+struct RainZone {
+    std::uint32_t id{0};
+    Vec2 pos{480.0f, 270.0f};
+    float radius{102.0f};
+    float age{0.0f};
+    float duration{0.62f};
+    float emitAccum{0.0f};
+    std::uint32_t kills{0};
+    bool fromPlayerQ{true};
+};
+
+// Mode B (ElectroCoop): High-voltage chain-lightning arc jumping between electrocuted robot chickens
+struct LightningArc {
+    Vec2 startPos{0.0f, 0.0f};
+    Vec2 endPos{0.0f, 0.0f};
+    float age{0.0f};
+    float duration{0.22f};
+    std::uint32_t seed{0};
 };
 
 struct VisualEvent {

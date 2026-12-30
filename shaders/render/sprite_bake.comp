@@ -4,22 +4,26 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 // ============================================================================
-// High-Detail HD-2D Pixel-Voxel Sprite Atlas Baker (1024x512 = 16x8 cells of 64x64)
+// High-Detail HD-2D Pixel-Voxel Sprite Atlas Baker (1024x768 = 16x12 cells of 64x64)
 // Baked ONCE at startup into:
 //   uSpriteAlbedo (RGBA8): sRGB-encoded albedo + alpha coverage
 //   uSpriteNormal (RGBA8): RG = normal.xy [-1..1]->[0..1], B = emissiveMask, A = matTag
 //     matTag: 0.00 = outline, 0.25 = cloth/leather, 0.50 = steel/bronze,
 //             0.75 = gold/solar-crest (shifts to electric cyan when Awakened!), 1.00 = pure emissive
 //
-// Atlas Cell Layout (16 cols x 8 rows, each cell 64x64 with origin at (32, 8)):
+// Atlas Cell Layout (16 cols x 12 rows, each cell 64x64 with origin at (32, 8)):
 //   Row 0: Hero Run 8f Front-3/4 (cols 0..7)  | Hero Run 8f Side (cols 8..15)
 //   Row 1: Hero Run 8f Back-3/4  (cols 0..7)  | Hero Idle 4f SE (8..11) | Hero Idle 4f NE (12..15)
 //   Row 2: Hero Cast Q 3f SE (0..2) | Q 3f NE (3..5) | Cast W 3f (6..8) | Cast R 4f (9..12) | Flash E 3f (13..15)
 //   Row 3: Lancer Var 0 (Crested Hoplite)   Run 8f SE (0..7) | Run 8f NE (8..15)
 //   Row 4: Lancer Var 1 (Hooded Penitent)   Run 8f SE (0..7) | Run 8f NE (8..15)
 //   Row 5: Lancer Var 2 (Horned Executioner) Run 8f SE (0..7) | Run 8f NE (8..15)
-//   Row 6: Faceted Ruby Heart 8f Spin (0..7) | Perimeter Iron Brazier Bowl (col 8)
+//   Row 6: Faceted Ruby Heart 8f Spin (0..7) | Iron Brazier Bowl (8) | Mode B HV Tesla Pylon (9)
 //   Row 7: Hero Run 8f Front-S (cols 0..7)   | Hero Run 8f Back-N (cols 8..15)
+//   Row 8: Mode B Robot Chicken Var 0 (Gallina Voltio)    Run 8f SE (0..7) | Run 8f NE (8..15)
+//   Row 9: Mode B Robot Chicken Var 1 (Gallo Bobina)      Run 8f SE (0..7) | Run 8f NE (8..15)
+//   Row 10: Mode B Robot Chicken Var 2 (Pollo Capacitor)  Run 8f SE (0..7) | Run 8f NE (8..15)
+//   Row 11: Mode B Robot Chicken X-RAY SHORT-CIRCUIT      8f SE (0..7)     | 8f NE (8..15)
 // ============================================================================
 
 struct PixOut {
@@ -697,6 +701,447 @@ PixOut evalBrazierCell(vec2 p) {
     return o;
 }
 
+// ============================================================================
+// MODE B HIGH-VOLTAGE TESLA COIL PYLON (Row 6, col 9)
+// ============================================================================
+PixOut evalTeslaPylonCell(vec2 p) {
+    PixOut o = emptyPix();
+    vec3 concrete = vec3(0.11, 0.125, 0.145);
+    vec3 steelDk  = vec3(0.055, 0.068, 0.088);
+    vec3 steelHi  = vec3(0.24, 0.28, 0.34);
+    vec3 hazardY  = vec3(0.82, 0.60, 0.06);
+    vec3 copper   = vec3(0.56, 0.26, 0.08);
+    vec3 ceramic  = vec3(0.18, 0.36, 0.44);
+    vec3 arcCyan  = vec3(0.28, 0.94, 1.00);
+
+    // Concrete + yellow hazard pedestal base (z: 0..6)
+    float dBase = sdBox2D(p - vec2(0.0, 2.8), vec2(9.0, 2.8));
+    if (dBase <= 0.0) {
+        bool stripe = (p.y > 3.2 && mod(floor((p.x + 12.0) / 3.0), 2.0) < 0.5);
+        paintShape(o, dBase, p - vec2(0.0, 2.8), vec2(9.0, 2.8), stripe ? hazardY : concrete, 0.0, 0.50);
+    }
+    // Steel transformer body & copper primary windings (z: 6..18)
+    paintShape(o, sdBox2D(p - vec2(0.0, 10.5), vec2(5.2, 5.2)), p - vec2(0.0, 10.5), vec2(5.2, 5.2), steelDk, 0.0, 0.50);
+    for (int r = 0; r < 3; ++r) {
+        float ry = 7.6 + float(r) * 3.0;
+        paintShape(o, sdBox2D(p - vec2(0.0, ry), vec2(6.6, 0.95)), p - vec2(0.0, ry), vec2(6.6, 1.0), copper, 0.12, 0.75);
+    }
+    // Ribbed ceramic insulator mast (z: 15..27)
+    paintShape(o, sdBox2D(p - vec2(0.0, 21.0), vec2(2.4, 6.2)), p - vec2(0.0, 21.0), vec2(2.4, 6.2), steelHi, 0.0, 0.50);
+    for (int k = 0; k < 3; ++k) {
+        float iy = 17.5 + float(k) * 3.2;
+        paintShape(o, sdEllipseApprox(p - vec2(0.0, iy), vec2(5.4, 1.25)), p - vec2(0.0, iy), vec2(5.4, 1.3), ceramic, 0.20, 0.50);
+    }
+    // Toroid corona terminal sphere on top (z: 27..33)
+    float dTop = sdEllipseApprox(p - vec2(0.0, 28.5), vec2(6.8, 3.2));
+    if (dTop <= 0.0) {
+        paintShape(o, dTop, p - vec2(0.0, 28.5), vec2(6.8, 3.2), steelHi, 0.25, 0.50);
+    }
+    float dCore = length(p - vec2(0.0, 29.0)) - 2.3;
+    if (dCore <= 0.0) {
+        paintShape(o, dCore, p - vec2(0.0, 29.0), vec2(2.3, 2.3), arcCyan, 1.00, 1.00);
+    }
+    return o;
+}
+
+// ============================================================================
+// MODE B ELECTRIC ROBOT CHICKENS ("Pollos Eléctricos / Gallinas Robot")
+// 3 Distinct METALLIC GREY Robotic Variants (Rows 8, 9, 10) — unmistakably robotic!
+// variant 0 = Gallina Voltio   (brushed titanium grey + dark iron seams + crimson LED comb + cyan core)
+// variant 1 = Gallo Bobina     (dark gunmetal graphite + steel plates + tall cyan Tesla mohawk)
+// variant 2 = Pollo Capacitor  (industrial slate-steel hull + iron coils + amber warning beacon)
+// ============================================================================
+PixOut evalRoboChicken(vec2 p, int variant, bool isBack, int frameIdx) {
+    PixOut o = emptyPix();
+
+    // Pure industrial metallic grey / titanium / gunmetal robot palettes (zero organic farm-bird colors!)
+    vec3 chromeDk  = vec3(0.11, 0.13, 0.16);
+    vec3 chromeMid = vec3(0.32, 0.36, 0.42);
+    vec3 chromeHi  = vec3(0.56, 0.61, 0.68);
+
+    vec3 gunDk     = vec3(0.06, 0.07, 0.09);
+    vec3 gunMid    = vec3(0.18, 0.21, 0.25);
+    vec3 gunHi     = vec3(0.34, 0.38, 0.44);
+
+    vec3 slateDk   = vec3(0.09, 0.105, 0.125);
+    vec3 slateMid  = vec3(0.24, 0.27, 0.31);
+    vec3 slateHi   = vec3(0.44, 0.48, 0.54);
+
+    vec3 beakMetal = vec3(0.50, 0.55, 0.62);
+    vec3 beakDk    = vec3(0.22, 0.25, 0.30);
+    vec3 legSteel  = vec3(0.34, 0.38, 0.44);
+    vec3 legDk     = vec3(0.14, 0.16, 0.20);
+    vec3 rivetCol  = vec3(0.04, 0.05, 0.065);
+    vec3 combRed   = vec3(1.00, 0.10, 0.16);
+    vec3 elecCyan  = vec3(0.16, 0.92, 1.00);
+    vec3 eyeGlow   = (variant == 1) ? vec3(0.20, 0.95, 1.00) : ((variant == 2) ? vec3(1.00, 0.55, 0.08) : vec3(1.00, 0.12, 0.16));
+
+    vec3 hullDk  = (variant == 0) ? chromeDk  : ((variant == 1) ? gunDk  : slateDk);
+    vec3 hullMid = (variant == 0) ? chromeMid : ((variant == 1) ? gunMid : slateMid);
+    vec3 hullHi  = (variant == 0) ? chromeHi  : ((variant == 1) ? gunHi  : slateHi);
+
+    // Energetic mechanical chicken strutting kinematics
+    float phase = float(frameIdx) * (6.2831853 / 8.0);
+    float stride = sin(phase);
+    float bob = abs(cos(phase)) * 2.2;
+    float peck = cos(phase * 2.0) * 1.9;
+    float wingFlap = sin(phase * 2.0) * 2.4;
+
+    vec2 bodyC = vec2(-0.5, 16.5 + bob);
+    vec2 headC = vec2(7.5 + peck, 25.8 + bob * 0.85);
+    vec2 hipC  = vec2(-0.5, 10.5 + bob);
+
+    // 1. Reverse-Jointed Steel Piston Avian Legs & 3-Toed Metal Claws (far leg first!)
+    {
+        float liftL = max(0.0, -stride) * 3.4;
+        float liftR = max(0.0,  stride) * 3.4;
+
+        vec2 hipL  = hipC + vec2(-2.2, 0.0);
+        vec2 footL = vec2(hipL.x - stride * 5.2, 1.6 + liftL);
+        vec2 hockL = mix(hipL, footL, 0.45) + vec2(-2.4, 0.8);
+
+        paintSeg(o, p, hipL, hockL, 1.5, legDk, 0.0, 0.50);
+        paintSeg(o, p, hockL, footL, 1.35, legDk, 0.0, 0.50);
+        paintShape(o, length(p - hockL) - 1.6, p - hockL, vec2(1.6, 1.6), rivetCol, 0.0, 0.50);
+        paintSeg(o, p, footL, footL + vec2(3.6, -0.5), 1.0, legDk, 0.0, 0.50);
+        paintSeg(o, p, footL, footL + vec2(-2.2, -0.4), 0.9, legDk, 0.0, 0.50);
+
+        vec2 hipR  = hipC + vec2( 2.0, 0.0);
+        vec2 footR = vec2(hipR.x + stride * 5.2, 1.6 + liftR);
+        vec2 hockR = mix(hipR, footR, 0.45) + vec2(-2.4, 0.8);
+
+        paintSeg(o, p, hipR, hockR, 1.65, legSteel, 0.0, 0.50);
+        paintSeg(o, p, hockR, footR, 1.45, legSteel, 0.0, 0.50);
+        paintShape(o, length(p - hockR) - 1.7, p - hockR, vec2(1.7, 1.7), chromeHi, 0.0, 0.50);
+        paintSeg(o, p, footR, footR + vec2(4.0, -0.6), 1.05, legSteel, 0.0, 0.50);
+        paintSeg(o, p, footR, footR + vec2(2.2,  0.6), 0.90, legSteel, 0.0, 0.50);
+        paintSeg(o, p, footR, footR + vec2(-2.4, -0.5), 0.95, legSteel, 0.0, 0.50);
+    }
+
+    // 2. Angular Steel Capacitor Tail-Fins (sticking up at rear -x!)
+    {
+        vec2 tailRoot = bodyC + vec2(-8.0, 2.5);
+        float wag = sin(phase) * 1.4;
+        paintSeg(o, p, tailRoot, tailRoot + vec2(-6.5, 7.2 + wag), 1.6, hullDk, 0.0, 0.50);
+        paintSeg(o, p, tailRoot, tailRoot + vec2(-8.2, 3.8 + wag * 0.7), 1.5, hullMid, 0.0, 0.50);
+        paintSeg(o, p, tailRoot, tailRoot + vec2(-6.8, 0.4 + wag * 0.4), 1.4, hullHi, 0.0, 0.50);
+        // Glowing electric-cyan terminal tips on tail blades!
+        vec2 tTip = tailRoot + vec2(-6.5, 7.2 + wag);
+        paintShape(o, length(p - tTip) - 1.55, p - tTip, vec2(1.6, 1.6), elecCyan, 1.00, 1.00);
+    }
+
+    // 3. Riveted Armored Metallic Grey Chicken Chassis + Panel Seams + Glowing Cyan Power Core!
+    {
+        vec2 bp = p - bodyC;
+        vec2 bRad = vec2(9.6, 7.8);
+        float dBody = sdEllipseApprox(bp, bRad);
+        if (dBody <= 0.0) {
+            vec3 bc = (bp.y > 2.2) ? hullHi : ((bp.y < -3.2) ? hullDk : hullMid);
+            // Crisp dark mechanical armor panel seams + vertical seam!
+            if (abs(bp.y + 0.8) < 0.75 || abs(bp.x + 1.5) < 0.65) bc = rivetCol;
+            // Subtle bolt rivets along upper hull
+            if (abs(bp.y - 3.0) < 0.9 && (abs(bp.x + 4.5) < 0.9 || abs(bp.x - 1.5) < 0.9)) bc = rivetCol;
+            // Variant 1: Industrial dark-grey & thin hazard caution trim on lower chassis
+            if (variant == 1 && bp.y < -1.5 && bp.y > -4.6) {
+                float hz = step(0.5, fract((bp.x + bp.y) * 0.28));
+                bc = (hz > 0.5) ? vec3(0.56, 0.44, 0.08) : rivetCol;
+            }
+            // Variant 2: Exposed steel & glowing cyan induction coil ribs across belly!
+            if (variant == 2 && abs(bp.x) < 6.0 && abs(sin(bp.x * 1.45)) > 0.62 && bp.y < 2.2 && bp.y > -3.5) {
+                bc = vec3(0.14, 0.56, 0.74);
+            }
+            paintShape(o, dBody, bp, bRad, bc, 0.0, 0.50);
+
+            // Glowing High-Voltage Cyan Reactor Core Grill on front chest!
+            if (!isBack) {
+                vec2 coreP = bp - vec2(4.2, -0.4);
+                float dCore = sdEllipseApprox(coreP, vec2(3.1, 2.9));
+                if (dCore <= 0.0) {
+                    bool bar = (abs(coreP.y) < 0.55 || abs(coreP.x) < 0.45);
+                    paintShape(o, dCore, coreP, vec2(3.1, 2.9), bar ? rivetCol : elecCyan, bar ? 0.0 : 1.00, bar ? 0.50 : 1.00);
+                }
+            }
+        }
+    }
+
+    // 4. Articulated Dark-Iron Neck Piston + Glowing Cyan Conduit Ring
+    paintSeg(o, p, bodyC + vec2(4.8, 4.2), headC + vec2(-1.6, -2.5), 3.4, hullDk, 0.0, 0.50);
+    paintSeg(o, p, bodyC + vec2(4.2, 5.2), bodyC + vec2(7.8, 4.4), 0.95, elecCyan, 0.65, 1.00);
+
+    // 5. Flapping Armored Steel Servo-Wing with Glowing Tesla Coil Node!
+    {
+        vec2 wC = bodyC + vec2(-2.2, 0.8 + wingFlap * 0.55);
+        vec2 wp = p - wC;
+        float dWing = sdEllipseApprox(wp, vec2(5.6, 3.8));
+        if (dWing <= 0.0) {
+            bool trim = (wp.y < -1.4 || wp.x < -3.2);
+            vec3 wc = trim ? hullDk : hullHi;
+            paintShape(o, dWing, wp, vec2(5.6, 3.8), wc, 0.0, 0.50);
+            // Glowing electric-cyan Tesla capacitor bar on wing!
+            if (abs(wp.y - 0.4) < 1.05 && abs(wp.x + 0.6) < 3.2) {
+                paintShape(o, -1.0, wp, vec2(3.2, 1.2), elecCyan, 1.00, 1.00);
+            }
+        }
+    }
+
+    // 6. Robotic Steel Chicken Head + Sharp Steel Clamp-Beak + Glowing LED Comb + Tesla Antenna!
+    {
+        vec2 hp = p - headC;
+
+        // Sharp Metallic Steel Robot Clamp-Beak jutting forward (+x)!
+        if (!isBack) {
+            vec2 bk = p - (headC + vec2(4.6, -0.4));
+            if (bk.x >= 0.0 && bk.x <= 6.2) {
+                float halfH = max(0.0, (1.0 - bk.x / 6.2) * 2.6);
+                if (abs(bk.y + bk.x * 0.14) <= halfH) {
+                    bool seam = (abs(bk.y + 0.45) < 0.45);
+                    bool lowerJaw = (bk.y < -0.5);
+                    paintShape(o, -1.0, bk, vec2(6.0, 2.8), seam ? rivetCol : (lowerJaw ? beakDk : beakMetal), 0.0, 0.50);
+                }
+            }
+            // Tiny glowing cyan/red diode indicator beneath beak!
+            vec2 watC = headC + vec2(4.0, -3.2);
+            paintShape(o, sdEllipseApprox(p - watC, vec2(1.4, 1.6)), p - watC, vec2(1.5, 1.6),
+                       (variant == 1) ? elecCyan : combRed, 0.85, 1.00);
+        }
+
+        // Glowing Robotic Fin Comb (Var 0: Red Laser Diode Fin, Var 1: Tall Cyan Tesla Rods, Var 2: Amber Strobe Dome!)
+        if (variant == 0) {
+            paintShape(o, sdBox2D(hp - vec2(-1.8, 5.4), vec2(1.6, 2.0)), hp - vec2(-1.8, 5.4), vec2(1.8, 2.0), combRed, 1.00, 1.00);
+            paintShape(o, sdBox2D(hp - vec2( 0.8, 6.2), vec2(1.7, 2.4)), hp - vec2( 0.8, 6.2), vec2(1.8, 2.4), combRed, 1.00, 1.00);
+            paintShape(o, sdBox2D(hp - vec2( 3.0, 5.0), vec2(1.4, 1.8)), hp - vec2( 3.0, 5.0), vec2(1.5, 1.8), combRed, 1.00, 1.00);
+        } else if (variant == 1) {
+            // Tall triple-fin electric-cyan lightning rod comb!
+            paintSeg(o, hp, vec2(-2.2, 3.2), vec2(-3.8, 9.2), 1.35, elecCyan, 1.00, 1.00);
+            paintSeg(o, hp, vec2( 0.4, 3.6), vec2( 0.4, 10.2), 1.45, elecCyan, 1.00, 1.00);
+            paintSeg(o, hp, vec2( 2.8, 3.0), vec2( 4.0, 8.2), 1.25, elecCyan, 1.00, 1.00);
+        } else {
+            // Metallic collar + glowing amber industrial warning strobe comb!
+            paintShape(o, sdBox2D(hp - vec2(0.4, 4.4), vec2(3.6, 1.2)), hp - vec2(0.4, 4.4), vec2(3.6, 1.2), hullDk, 0.0, 0.50);
+            paintShape(o, sdEllipseApprox(hp - vec2(0.4, 6.4), vec2(3.1, 2.3)), hp - vec2(0.4, 6.4), vec2(3.1, 2.3), vec3(1.0, 0.58, 0.06), 1.00, 1.00);
+        }
+
+        // Sparking steel Tesla antenna rod sticking behind the comb!
+        vec2 antBase = headC + vec2(-3.2, 3.0);
+        vec2 antTip  = headC + vec2(-6.5, 9.8 + sin(phase) * 0.8);
+        paintSeg(o, p, antBase, antTip, 1.0, chromeHi, 0.0, 0.50);
+        paintShape(o, length(p - antTip) - 1.85, p - antTip, vec2(1.9, 1.9), elecCyan, 1.00, 1.00);
+
+        // Armored metallic grey robot head with dark faceplate visor!
+        float dHead = sdEllipseApprox(hp, vec2(5.2, 4.9));
+        if (dHead <= 0.0) {
+            vec3 hc = (hp.y > 1.2) ? hullHi : hullMid;
+            if (abs(hp.x + 1.2) < 0.65) hc = rivetCol;
+            paintShape(o, dHead, hp, vec2(5.2, 4.9), hc, 0.0, 0.50);
+            if (!isBack) {
+                // Wide dark robotic cyclops visor band + intense glowing LED scanner eye!
+                vec2 eyeP = hp - vec2(2.0, 0.6);
+                float dVis = sdBox2D(eyeP, vec2(2.8, 1.75));
+                if (dVis <= 0.0) {
+                    paintShape(o, dVis, eyeP, vec2(2.8, 1.8), vec3(0.012, 0.018, 0.028), 0.0, 0.0);
+                }
+                float dEye = sdBox2D(eyeP - vec2(0.5, 0.0), vec2(1.6, 0.95));
+                if (dEye <= 0.0) {
+                    paintShape(o, dEye, eyeP, vec2(1.6, 1.0), eyeGlow, 1.00, 1.00);
+                }
+            }
+        }
+    }
+
+    // Back-view glowing battery pack on the chicken's back when running north!
+    if (isBack) {
+        vec2 bp = p - (bodyC + vec2(0.0, 1.0));
+        float dPack = sdBox2D(bp, vec2(4.4, 4.2));
+        if (dPack <= 0.0) {
+            bool glowCell = (abs(bp.x) < 2.2 && abs(bp.y) < 2.4);
+            paintShape(o, dPack, bp, vec2(4.4, 4.2), glowCell ? elecCyan : hullDk, glowCell ? 1.00 : 0.0, glowCell ? 1.00 : 0.50);
+        }
+    }
+
+    return o;
+}
+
+// ============================================================================
+// MODE B ROBOT CHICKEN X-RAY SHORT-CIRCUIT (Row 11, 8f SE 0..7 | 8f NE 8..15)
+// Exact chicken silhouette (stiff shocked wings, open shrieking beak, splayed tail)
+// flashing rapidly between bright electric X-Ray & dark silhouette with glowing
+// internal PCB traces, central CPU microchip, solder pads, skull coil & leg wires!
+// ============================================================================
+PixOut evalRoboChickenXray(vec2 p, bool isBack, int frameIdx) {
+    PixOut o = emptyPix();
+
+    bool brightPhase = ((frameIdx & 1) == 0);
+    float f = float(frameIdx);
+    float vibX = ((frameIdx & 1) == 0 ? 0.65 : -0.65);
+    float vibY = ((frameIdx & 2) == 0 ? 0.45 : -0.45);
+
+    // Classic arcade/cartoon electrocution X-ray high-contrast palette!
+    // Even frames: crisp ice-cyan X-ray shell + jet-black PCB microchip & dark traces + glowing gold pins
+    // Odd frames:  deep obsidian-navy X-ray shell + vivid glowing neon-cyan/emerald PCB traces & gold CPU core!
+    vec3 shellCol   = brightPhase ? vec3(0.46, 0.92, 1.00) : vec3(0.016, 0.028, 0.062);
+    vec3 shellRim   = brightPhase ? vec3(0.95, 0.99, 1.00) : vec3(0.24, 0.92, 1.00);
+    vec3 chipBody   = brightPhase ? vec3(0.012, 0.025, 0.055) : vec3(0.04, 0.24, 0.20);
+    vec3 traceCol   = brightPhase ? vec3(0.015, 0.055, 0.130) : vec3(0.24, 0.98, 0.88);
+    vec3 goldNode   = brightPhase ? vec3(1.00, 0.84, 0.16) : vec3(1.00, 0.86, 0.20);
+    vec3 hotCore    = vec3(0.98, 0.99, 1.00);
+    float shellEm   = brightPhase ? 0.52 : 0.14;
+    float traceEm   = brightPhase ? 0.15 : 0.92;
+    float nodeEm    = 0.92;
+
+    vec2 bodyC = vec2(-0.5 + vibX * 0.6, 17.5 + vibY);
+    vec2 headC = vec2(7.8 + vibX, 26.8 - vibY * 0.6);
+    vec2 hipC  = vec2(-0.5 + vibX * 0.4, 10.8);
+
+    // 1. Stiff Shocked Avian Legs + Internal Leg Wiring!
+    {
+        vec2 hipL  = hipC + vec2(-2.5, 0.0);
+        vec2 hockL = hipL + vec2(-3.2, -3.5);
+        vec2 footL = hipL + vec2(-2.0, -8.5);
+
+        vec2 hipR  = hipC + vec2( 2.2, 0.0);
+        vec2 hockR = hipR + vec2(-1.8, -3.5);
+        vec2 footR = hipR + vec2( 1.2, -8.5);
+
+        // Outer silhouette shell of legs
+        paintSeg(o, p, hipL, hockL, 1.8, shellCol, shellEm, 1.00);
+        paintSeg(o, p, hockL, footL, 1.6, shellCol, shellEm, 1.00);
+        paintSeg(o, p, footL, footL + vec2(3.8, -0.5), 1.05, shellCol, shellEm, 1.00);
+        paintSeg(o, p, footL, footL + vec2(-2.4, -0.4), 0.95, shellCol, shellEm, 1.00);
+
+        paintSeg(o, p, hipR, hockR, 1.8, shellCol, shellEm, 1.00);
+        paintSeg(o, p, hockR, footR, 1.6, shellCol, shellEm, 1.00);
+        paintSeg(o, p, footR, footR + vec2(4.0, -0.5), 1.05, shellCol, shellEm, 1.00);
+        paintSeg(o, p, footR, footR + vec2(-2.4, -0.4), 0.95, shellCol, shellEm, 1.00);
+
+        // Internal bone-wire circuit traces inside the legs!
+        paintSeg(o, p, hipL, hockL, 0.65, traceCol, traceEm, 1.00);
+        paintSeg(o, p, hockL, footL, 0.65, traceCol, traceEm, 1.00);
+        paintShape(o, length(p - hockL) - 1.1, p - hockL, vec2(1.1, 1.1), goldNode, nodeEm, 1.00);
+
+        paintSeg(o, p, hipR, hockR, 0.65, traceCol, traceEm, 1.00);
+        paintSeg(o, p, hockR, footR, 0.65, traceCol, traceEm, 1.00);
+        paintShape(o, length(p - hockR) - 1.1, p - hockR, vec2(1.1, 1.1), goldNode, nodeEm, 1.00);
+    }
+
+    // 2. Splayed Rigid Tail Fins (erect from electric shock!) + Tail Capacitor Leads
+    {
+        vec2 tailRoot = bodyC + vec2(-7.8, 2.8);
+        paintSeg(o, p, tailRoot, tailRoot + vec2(-6.5, 9.0), 1.6, shellCol, shellEm, 1.00);
+        paintSeg(o, p, tailRoot, tailRoot + vec2(-9.2, 4.5), 1.5, shellCol, shellEm, 1.00);
+        paintSeg(o, p, tailRoot, tailRoot + vec2(-7.8, 0.2), 1.4, shellCol, shellEm, 1.00);
+        // Internal capacitor wire into tail!
+        paintSeg(o, p, tailRoot, tailRoot + vec2(-6.0, 8.2), 0.55, traceCol, traceEm, 1.00);
+        paintSeg(o, p, tailRoot, tailRoot + vec2(-8.4, 4.2), 0.55, traceCol, traceEm, 1.00);
+    }
+
+    // 3. Stiff Flared Upper Wing Silhouette (wings shoot up/back in shock!)
+    {
+        vec2 wC = bodyC + vec2(-3.2, 4.8);
+        vec2 wp = p - wC;
+        float dWing = sdEllipseApprox(wp, vec2(5.4, 3.6));
+        if (dWing <= 0.0) {
+            bool rim = (length(wp / vec2(5.4, 3.6)) > 0.78);
+            paintShape(o, dWing, wp, vec2(5.4, 3.6), rim ? shellRim : shellCol, rim ? 1.00 : shellEm, 1.00);
+        }
+    }
+
+    // 4. Exact Chicken Torso Shell + INTERNAL CIRCUIT BOARD (CPU Chip, PCB Traces, Solder Pads, Ribs!)
+    {
+        vec2 bp = p - bodyC;
+        vec2 bRad = vec2(9.8, 8.0);
+        float dBody = sdEllipseApprox(bp, bRad);
+        if (dBody <= 0.0) {
+            float nr = length(bp / bRad);
+            bool rim = (nr > 0.84);
+            paintShape(o, dBody, bp, bRad, rim ? shellRim : shellCol, rim ? 1.00 : shellEm, 1.00);
+
+            // --- INTERNAL PCB CIRCUITS VISIBLE INSIDE THE CHICKEN BODY! ---
+            // Central CPU Microchip (square IC package right in the chicken's chest!)
+            vec2 chipP = bp - vec2(0.4, 0.2);
+            float dChip = sdBox2D(chipP, vec2(3.2, 2.8));
+            if (dChip <= 0.0) {
+                bool chipCore = (sdBox2D(chipP, vec2(1.4, 1.2)) <= 0.0);
+                paintShape(o, dChip, chipP, vec2(3.2, 2.8), chipCore ? goldNode : chipBody, chipCore ? nodeEm : 0.10, 1.00);
+            }
+
+            // Crisp IC Microchip Pins protruding top, bottom, left, right!
+            for (int k = -1; k <= 1; ++k) {
+                float off = float(k) * 2.1;
+                // Top & bottom vertical pins
+                paintSeg(o, chipP, vec2(off,  2.8), vec2(off,  5.2), 0.72, traceCol, traceEm, 1.00);
+                paintSeg(o, chipP, vec2(off, -2.8), vec2(off, -5.2), 0.72, traceCol, traceEm, 1.00);
+            }
+            // Horizontal PCB bus traces radiating to tail, chest, wing & neck!
+            paintSeg(o, bp, vec2(-2.8,  1.6), vec2(-7.8,  3.2), 0.80, traceCol, traceEm, 1.00);
+            paintSeg(o, bp, vec2(-2.8, -1.6), vec2(-7.0, -2.8), 0.80, traceCol, traceEm, 1.00);
+            paintSeg(o, bp, vec2( 3.6,  1.6), vec2( 7.8,  3.6), 0.80, traceCol, traceEm, 1.00);
+            paintSeg(o, bp, vec2( 3.6, -1.4), vec2( 7.6, -1.8), 0.80, traceCol, traceEm, 1.00);
+            // Glowing circular solder pads (vias) at trace endpoints!
+            vec2 pads[4] = vec2[4](
+                vec2(-6.8, 3.0), vec2(-6.2, -2.6),
+                vec2( 7.2, 3.2), vec2( 6.8, -1.6)
+            );
+            for (int pi = 0; pi < 4; ++pi) {
+                float dPad = length(bp - pads[pi]) - 1.15;
+                if (dPad <= 0.0) {
+                    bool pulse = (((pi + frameIdx) & 1) == 0);
+                    paintShape(o, dPad, bp - pads[pi], vec2(1.2, 1.2), pulse ? hotCore : goldNode, nodeEm, 1.00);
+                }
+            }
+        }
+    }
+
+    // 5. Neck Spine Conduit Cable connecting torso CPU to skull circuit!
+    paintSeg(o, p, bodyC + vec2(4.6, 4.2), headC + vec2(-1.2, -2.2), 3.4, shellCol, shellEm, 1.00);
+    // Glowing segmented spinal coil inside the neck!
+    paintSeg(o, p, bodyC + vec2(4.4, 4.0), headC + vec2(-0.8, -1.6), 0.85, traceCol, traceEm, 1.00);
+    paintShape(o, length(p - mix(bodyC + vec2(4.4, 4.0), headC + vec2(-0.8, -1.6), 0.5)) - 1.2,
+               p - headC, vec2(1.2, 1.2), goldNode, nodeEm, 1.00);
+
+    // 6. Shocked Chicken Head Shell + WIDE-OPEN SHRIEKING BEAK + INTERNAL SKULL CIRCUIT!
+    {
+        vec2 hp = p - headC;
+
+        // Wide-open robotic beak (upper jaw pitched up, lower jaw pitched down in shock!)
+        if (!isBack) {
+            paintSeg(o, p, headC + vec2(4.2,  0.8), headC + vec2(10.2,  3.2), 1.05, shellRim, 1.00, 1.00);
+            paintSeg(o, p, headC + vec2(4.2, -1.4), headC + vec2( 9.8, -3.6), 1.00, shellRim, 1.00, 1.00);
+            // Tiny electric spark popping right inside the open shrieking beak!
+            vec2 spB = headC + vec2(7.6, -0.2 + sin(f * 2.5) * 0.9);
+            paintShape(o, length(p - spB) - 1.2, p - spB, vec2(1.2, 1.2), goldNode, nodeEm, 1.00);
+        }
+
+        // Spiky electrified comb standing straight up!
+        paintSeg(o, hp, vec2(-1.8, 3.8), vec2(-3.2, 8.8), 1.15, shellRim, 1.00, 1.00);
+        paintSeg(o, hp, vec2( 0.6, 4.0), vec2( 0.8, 9.6), 1.20, shellRim, 1.00, 1.00);
+        paintSeg(o, hp, vec2( 2.8, 3.5), vec2( 4.4, 8.0), 1.10, shellRim, 1.00, 1.00);
+
+        // Rounded head shell
+        float dHead = sdEllipseApprox(hp, vec2(5.4, 5.0));
+        if (dHead <= 0.0) {
+            float nr = length(hp / vec2(5.4, 5.0));
+            bool rim = (nr > 0.80);
+            paintShape(o, dHead, hp, vec2(5.4, 5.0), rim ? shellRim : shellCol, rim ? 1.00 : shellEm, 1.00);
+
+            // Internal skull microchip & wiring!
+            vec2 skP = hp - vec2(-0.8, 0.4);
+            if (sdBox2D(skP, vec2(2.0, 1.8)) <= 0.0) {
+                paintShape(o, -1.0, skP, vec2(2.0, 1.8), chipBody, 0.15, 1.00);
+            }
+            paintSeg(o, hp, vec2(-0.8, -1.6), vec2(-0.8, 3.4), 0.6, traceCol, traceEm, 1.00);
+            paintSeg(o, hp, vec2(-3.4,  0.4), vec2( 1.6, 0.4), 0.6, traceCol, traceEm, 1.00);
+            // Shocked X-shaped overloaded eye diode!
+            if (!isBack) {
+                vec2 ep = hp - vec2(2.4, 0.8);
+                paintSeg(o, ep, vec2(-1.5, -1.5), vec2( 1.5,  1.5), 0.72, goldNode, nodeEm, 1.00);
+                paintSeg(o, ep, vec2(-1.5,  1.5), vec2( 1.5, -1.5), 0.72, goldNode, nodeEm, 1.00);
+            }
+        }
+    }
+
+    return o;
+}
+
 PixOut dispatchCell(ivec2 cell, vec2 p) {
     int cx = cell.x;
     int cy = cell.y;
@@ -722,17 +1167,22 @@ PixOut dispatchCell(ivec2 cell, vec2 p) {
     if (cy == 6) {
         if (cx < 8)  return evalHeartCell(p, cx);
         if (cx == 8) return evalBrazierCell(p);
+        if (cx == 9) return evalTeslaPylonCell(p);
         return emptyPix();
     }
     if (cy == 7) {
         return (cx < 8) ? evalHero(p, 0, 0, cx) : evalHero(p, 4, 0, cx - 8);
     }
+    if (cy == 8)  return evalRoboChicken(p, 0, cx >= 8, cx & 7);
+    if (cy == 9)  return evalRoboChicken(p, 1, cx >= 8, cx & 7);
+    if (cy == 10) return evalRoboChicken(p, 2, cx >= 8, cx & 7);
+    if (cy == 11) return evalRoboChickenXray(p, cx >= 8, cx & 7);
     return emptyPix();
 }
 
 void main() {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
-    if (coord.x >= 1024 || coord.y >= 512) return;
+    if (coord.x >= 1024 || coord.y >= 768) return;
 
     ivec2 cell = coord / 64;
     ivec2 local = coord - cell * 64;
@@ -751,7 +1201,9 @@ void main() {
 
         if (nearSolid) {
             vec3 outCol = (cell.y >= 3 && cell.y <= 5) ? vec3(0.018, 0.004, 0.008)
-                        : ((cell.y == 6 && cell.x < 8) ? vec3(0.006, 0.003, 0.010) : vec3(0.008, 0.014, 0.026));
+                        : ((cell.y == 11) ? vec3(0.012, 0.045, 0.095)
+                        : ((cell.y >= 8 && cell.y <= 10) ? vec3(0.008, 0.014, 0.026)
+                        : ((cell.y == 6 && cell.x < 8) ? vec3(0.006, 0.003, 0.010) : vec3(0.008, 0.014, 0.026))));
             cur.col = outCol;
             cur.a   = 0.96;
             cur.nxy = vec2(0.0, 0.0);

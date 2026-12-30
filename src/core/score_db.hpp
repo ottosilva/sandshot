@@ -17,6 +17,7 @@ struct ScoreEntry {
     std::uint32_t score{0};
     float survivalTime{0.0f};
     game::Difficulty difficulty{game::Difficulty::Medium};
+    game::GameMode gameMode{game::GameMode::Classic};
     std::uint32_t rocksBroken{0};
     std::uint32_t kills{0};
     std::uint32_t bestStreak{0};
@@ -56,7 +57,8 @@ public:
         std::uint32_t rocksBroken,
         std::uint32_t kills = 0,
         std::uint32_t bestStreak = 0,
-        float distanceKm = 0.0f
+        float distanceKm = 0.0f,
+        game::GameMode gameMode = game::GameMode::Classic
     );
 
     // Reassigns the alias of an already-recorded match (e.g., after changing alias at Game Over).
@@ -64,13 +66,14 @@ public:
 
     // Returns Top N scores sorted by score DESC, survival_time DESC, id ASC.
     // difficultyFilter < 0 queries across all difficulties; 0=Easy, 1=Medium, 2=Hard.
-    std::vector<ScoreEntry> topScores(int limit = 10, int difficultyFilter = -1) const;
+    // gameModeFilter < 0 queries across all modes; 0=Classic, 1=ElectroCoop.
+    std::vector<ScoreEntry> topScores(int limit = 10, int difficultyFilter = -1, int gameModeFilter = -1) const;
 
-    // Best persisted score (optionally filtered by difficulty and/or alias).
-    std::uint32_t bestScore(int difficultyFilter = -1, std::string_view alias = {}) const;
+    // Best persisted score (optionally filtered by difficulty, alias, and/or game mode).
+    std::uint32_t bestScore(int difficultyFilter = -1, std::string_view alias = {}, int gameModeFilter = -1) const;
 
     // 1-based rank of a saved run (0 if not found or excluded by filter).
-    int rankOfRun(std::int64_t runId, int difficultyFilter = -1) const;
+    int rankOfRun(std::int64_t runId, int difficultyFilter = -1, int gameModeFilter = -1) const;
 
     // Most recently used player aliases for quick switching.
     std::vector<std::string> recentAliases(int limit = 8) const;
