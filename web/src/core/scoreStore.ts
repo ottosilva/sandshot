@@ -1,4 +1,4 @@
-import { Difficulty } from "../game/types";
+import { Difficulty, GameMode } from "../game/types";
 
 export interface ScoreEntry {
   id: string;
@@ -6,6 +6,7 @@ export interface ScoreEntry {
   score: number;
   survivalTime: number;
   difficulty: Difficulty;
+  gameMode: GameMode;
   kills: number;
   bestStreak: number;
   distanceKm: number;
@@ -30,6 +31,21 @@ function sortScores(rows: ScoreEntry[]): ScoreEntry[] {
     if (b.survivalTime !== a.survivalTime) return b.survivalTime - a.survivalTime;
     return a.id.localeCompare(b.id);
   });
+}
+
+function normalizeEntry(raw: Partial<ScoreEntry>): ScoreEntry {
+  return {
+    id: String(raw.id ?? ""),
+    alias: String(raw.alias ?? "Jugador"),
+    score: Number(raw.score) || 0,
+    survivalTime: Number(raw.survivalTime) || 0,
+    difficulty: (typeof raw.difficulty === "number" ? raw.difficulty : Difficulty.Medium) as Difficulty,
+    gameMode: (raw.gameMode === GameMode.ElectroCoop ? GameMode.ElectroCoop : GameMode.Classic) as GameMode,
+    kills: Number(raw.kills) || 0,
+    bestStreak: Number(raw.bestStreak) || 0,
+    distanceKm: Number(raw.distanceKm) || 0,
+    createdAt: raw.createdAt ? String(raw.createdAt) : new Date().toISOString(),
+  };
 }
 
 export class ScoreStore {
@@ -73,7 +89,7 @@ export class ScoreStore {
       const raw = localStorage.getItem(KEY_SCORES);
       if (!raw) return [];
       const arr = JSON.parse(raw);
-      return Array.isArray(arr) ? (arr as ScoreEntry[]) : [];
+      return Array.isArray(arr) ? arr.map((r) => normalizeEntry(r as Partial<ScoreEntry>)) : [];
     } catch {
       return [];
     }
@@ -87,30 +103,35 @@ export class ScoreStore {
     }
   }
 
-  async topScores(difficultyFilter = -1, limit = 10): Promise<ScoreEntry[]> {
-    // Try shared Vercel Serverless leaderboard first; fall back cleanly to localStorage
+  async topScores(difficultyFilter = -1, limit = 10, modeFilter = -1): Promise<ScoreEntry[]> {
     try {
       const q = new URLSearchParams({ limit: String(limit) });
       if (difficultyFilter >= 0 && difficultyFilter <= 2) q.set("difficulty", String(difficultyFilter));
+      if (modeFilter === 0 || modeFilter === 1) q.set("mode", String(modeFilter));
       const res = await fetch(`/api/scores?${q.toString()}`, { cache: "no-store" });
       if (res.ok) {
-        const data = (await res.json()) as { mode?: string; scores?: ScoreEntry[] };
+        const data = (await res.json()) as { mode?: string; scores?: Partial<ScoreEntry>[] };
         if (data.mode === "shared" && Array.isArray(data.scores)) {
           this.sharedMode = true;
-          return data.scores;
+          return data.scores.map(normalizeEntry);
         }
       }
     } catch {
       // Offline / local dev without serverless API
     }
     this.sharedMode = false;
-    const all = sortScores(this.readLocal());
-    const filtered = difficultyFilter >= 0 && difficultyFilter <= 2 ? all.filter((r) => r.difficulty === difficultyFilter) : all;
+    let filtered = sortScores(this.readLocal());
+    if (difficultyFilter >= 0 && difficultyFilter <= 2) {
+      filtered = filtered.filter((r) => r.difficulty === difficultyFilter);
+    }
+    if (modeFilter === 0 || modeFilter === 1) {
+      filtered = filtered.filter((r) => r.gameMode === modeFilter);
+    }
     return filtered.slice(0, limit);
   }
 
-  async bestScore(difficultyFilter = -1): Promise<number> {
-    const top = await this.topScores(difficultyFilter, 1);
+  async bestScore(difficultyFilter = -1, modeFilter = -1): Promise<number> {
+    const top = await this.topScores(difficultyFilter, 1, modeFilter);
     return top[0]?.score ?? 0;
   }
 
@@ -119,6 +140,7 @@ export class ScoreStore {
     score: number;
     survivalTime: number;
     difficulty: Difficulty;
+    gameMode: GameMode;
     kills: number;
     bestStreak: number;
     distanceKm: number;
@@ -126,7 +148,6 @@ export class ScoreStore {
     const clean = sanitizeAlias(params.alias) || "Jugador";
     this.saveLastAlias(clean);
 
-    // Always mirror into localStorage for instant offline resilience
     const localRows = this.readLocal();
     const localEntry: ScoreEntry = {
       id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -134,6 +155,7 @@ export class ScoreStore {
       score: Math.max(0, Math.round(params.score)),
       survivalTime: Math.max(0, params.survivalTime),
       difficulty: params.difficulty,
+      gameMode: params.gameMode,
       kills: params.kills,
       bestStreak: params.bestStreak,
       distanceKm: params.distanceKm,
@@ -142,7 +164,8 @@ export class ScoreStore {
     localRows.push(localEntry);
     const localSorted = sortScores(localRows);
     this.writeLocal(localSorted);
-    const localRank = localSorted.findIndex((r) => r.id === localEntry.id) + 1;
+    const modeSorted = localSorted.filter((r) => r.gameMode === params.gameMode);
+    const localRank = modeSorted.findIndex((r) => r.id === localEntry.id) + 1;
 
     try {
       const res = await fetch("/api/scores", {
@@ -151,10 +174,10 @@ export class ScoreStore {
         body: JSON.stringify(params),
       });
       if (res.ok) {
-        const data = (await res.json()) as { mode?: string; entry?: ScoreEntry; rank?: number };
+        const data = (await res.json()) as { mode?: string; entry?: Partial<ScoreEntry>; rank?: number };
         if (data.mode === "shared" && data.entry) {
           this.sharedMode = true;
-          return { entry: data.entry, rank: data.rank ?? 0 };
+          return { entry: normalizeEntry(data.entry), rank: data.rank ?? 0 };
         }
       }
     } catch {

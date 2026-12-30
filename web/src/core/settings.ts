@@ -1,4 +1,4 @@
-import { Difficulty } from "../game/types";
+import { Difficulty, GameMode } from "../game/types";
 
 export interface KeyBindings {
   castQ: string;
@@ -12,6 +12,7 @@ export interface KeyBindings {
 export type QualityPreset = 0 | 1 | 2; // 0=Bajo (640x360), 1=Medio (960x540), 2=Alto (1280x720)
 
 export interface UserSettings {
+  gameMode: GameMode;
   difficulty: Difficulty;
   keys: KeyBindings;
   volume: number;
@@ -34,6 +35,7 @@ export function defaultKeyBindings(): KeyBindings {
 
 export function defaultSettings(): UserSettings {
   return {
+    gameMode: GameMode.Classic,
     difficulty: Difficulty.Medium,
     keys: defaultKeyBindings(),
     volume: 0.72,
@@ -57,6 +59,9 @@ export function loadSettings(): UserSettings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return base;
     const p = JSON.parse(raw) as Partial<UserSettings>;
+    if (typeof p.gameMode === "number" && (p.gameMode === 0 || p.gameMode === 1)) {
+      base.gameMode = p.gameMode as GameMode;
+    }
     if (typeof p.difficulty === "number" && p.difficulty >= 0 && p.difficulty <= 2) {
       base.difficulty = p.difficulty as Difficulty;
     }

@@ -3,7 +3,7 @@ import { SoundEngine } from "./audio/soundEngine";
 import { ScoreEntry, ScoreStore } from "./core/scoreStore";
 import { QualityPreset, loadSettings, saveSettings } from "./core/settings";
 import { ArenaWorld } from "./game/world";
-import { Difficulty, InputState, Vec2, VisualEvent } from "./game/types";
+import { Difficulty, GameMode, InputState, PickupKind, Vec2, VisualEvent } from "./game/types";
 import { WebGLEngine } from "./render/webglEngine";
 import { HudCanvas } from "./ui/hudCanvas";
 import { MenuScreen, ModalManager, RebindAction, attachModalNavigation } from "./ui/modals";
@@ -66,7 +66,8 @@ async function bootstrap(): Promise<void> {
   hideBootLoader();
 
   const hud = new HudCanvas(hudCanvasEl);
-  const world = new ArenaWorld(settings.difficulty);
+  const world = new ArenaWorld(settings.difficulty, 0, settings.gameMode);
+  engine.resetTerrain(settings.gameMode);
 
   let activeAlias = scoreStore.loadLastAlias();
   let showMainMenu = true;
@@ -77,6 +78,7 @@ async function bootstrap(): Promise<void> {
   let rebinding: RebindAction = null;
 
   let leaderboardFilter = -1;
+  let leaderboardModeFilter = -1;
   let topScores: ScoreEntry[] = [];
   let lastSavedRunId = "";
   let lastSavedRunAlias = "";
@@ -86,15 +88,15 @@ async function bootstrap(): Promise<void> {
   let wasAlive = true;
 
   const refreshLeaderboard = async () => {
-    topScores = await scoreStore.topScores(leaderboardFilter, 10);
-    const best = await scoreStore.bestScore(-1);
+    topScores = await scoreStore.topScores(leaderboardFilter, 10, leaderboardModeFilter);
+    const best = await scoreStore.bestScore(-1, world.gameMode);
     world.setBestScore(best);
     modals.invalidate();
   };
 
   const resetRunState = () => {
     world.reset();
-    engine.resetTerrain();
+    engine.resetTerrain(world.gameMode);
     hud.resetRun();
     runScoreRecorded = false;
     lastSavedRunId = "";
@@ -127,6 +129,15 @@ async function bootstrap(): Promise<void> {
         saveSettings(settings);
         world.setDifficulty(d, true);
         resetRunState();
+      }
+    },
+    onGameModeChange: (m: GameMode) => {
+      if (settings.gameMode !== m) {
+        settings.gameMode = m;
+        saveSettings(settings);
+        world.setGameMode(m, true);
+        resetRunState();
+        void refreshLeaderboard();
       }
     },
     onSettingsChange: () => {
@@ -163,6 +174,10 @@ async function bootstrap(): Promise<void> {
     },
     onLeaderboardFilterChange: async (f: number) => {
       leaderboardFilter = f;
+      await refreshLeaderboard();
+    },
+    onLeaderboardModeFilterChange: async (mf: number) => {
+      leaderboardModeFilter = mf;
       await refreshLeaderboard();
     },
   });
@@ -266,6 +281,27 @@ async function bootstrap(): Promise<void> {
       for (let f = 0; f < 9; ++f) {
         world.step(1 / 60, noopIn());
         engine.renderFrame(world, world.consumeEvents(), { x: 615, y: 255 }, 1 / 60, false);
+        for (const n of world.consumeHudNotices()) hud.pushNotice(n);
+      }
+    } else if (demoMode === "orbs") {
+      world.spawnPickupAt(PickupKind.GoldJackpot, { x: 380, y: 240 });
+      world.spawnPickupAt(PickupKind.BounceQ, { x: 560, y: 225 });
+      world.spawnPickupAt(PickupKind.SlowMinions, { x: 400, y: 345 });
+      world.spawnPickupAt(PickupKind.ResetCooldowns, { x: 585, y: 340 });
+      world.spawnNpcAt({ x: 310, y: 190 });
+      world.spawnNpcAt({ x: 650, y: 270 });
+      for (let i = 0; i < 30; ++i) world.step(1 / 120, noopIn());
+    } else if (demoMode === "electro") {
+      world.setGameMode(GameMode.ElectroCoop, true);
+      engine.resetTerrain(GameMode.ElectroCoop);
+      world.spawnPickupAt(PickupKind.GoldJackpot, { x: 375, y: 235 });
+      world.spawnPickupAt(PickupKind.ResetCooldowns, { x: 590, y: 335 });
+      world.spawnNpcAt({ x: 350, y: 270 });
+      world.spawnNpcAt({ x: 610, y: 225 });
+      world.tryCastQ({ x: 350, y: 270 });
+      for (let f = 0; f < 16; ++f) {
+        world.step(1 / 60, noopIn());
+        engine.renderFrame(world, world.consumeEvents(), { x: 610, y: 225 }, 1 / 60, false);
         for (const n of world.consumeHudNotices()) hud.pushNotice(n);
       }
     } else if (demoMode === "gameover") {
@@ -469,6 +505,7 @@ async function bootstrap(): Promise<void> {
           score: bd.finalScore,
           survivalTime: world.survivalTime,
           difficulty: world.difficulty,
+          gameMode: world.gameMode,
           kills: bd.kills,
           bestStreak: bd.bestStreak,
           distanceKm: bd.distanceKm,
@@ -511,12 +548,14 @@ async function bootstrap(): Promise<void> {
       lastSavedRunRank,
       lastSavedRunIsRecord,
       leaderboardFilter,
+      leaderboardModeFilter,
       topScores,
       sharedLeaderboard: scoreStore.sharedMode,
       settings,
       rebinding,
       survivalTime: world.survivalTime,
       difficulty: world.difficulty,
+      gameMode: world.gameMode,
       bestScore: world.bestScore,
       breakdown: !world.isAlive ? world.computeFinalScore() : null,
     });

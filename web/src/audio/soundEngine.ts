@@ -307,6 +307,195 @@ function synthReviveExplosion(): Float32Array {
   return normalizePeak(buf, 0.98);
 }
 
+function synthRicochetQ(): Float32Array {
+  const buf = makeClip(0.16);
+  const rng = new NoiseGen(0x7d0d);
+  const filt = new SvfFilter();
+  let ph = 0;
+  for (let i = 0; i < buf.length; ++i) {
+    const t = i / SAMPLE_RATE;
+    const f = 950 + 1150 * Math.exp(-t * 38) * Math.sin(t * 140 + 1.2);
+    ph += (TWO_PI * Math.max(280, f)) / SAMPLE_RATE;
+    const ping = Math.sin(ph) * Math.min(1, t / 0.0015) * Math.exp(-t * 24);
+    filt.step(rng.next(), 3200 * Math.exp(-t * 14) + 800, 2.2, SAMPLE_RATE);
+    const zap = (filt.bp * 0.7 + filt.hp * 0.5) * Math.exp(-t * 32);
+    buf[i] = softSat(ping * 0.95 + zap * 0.75, 1.35);
+  }
+  return normalizePeak(buf, 0.86);
+}
+
+function synthCastRainQ(): Float32Array {
+  const buf = makeClip(0.21);
+  const rng = new NoiseGen(0xbb11);
+  const fJet = new SvfFilter();
+  const fSpray = new SvfFilter();
+  let phBub = 0;
+  for (let i = 0; i < buf.length; ++i) {
+    const t = i / SAMPLE_RATE;
+    const n = rng.next();
+    phBub += (TWO_PI * (320 + 680 * (1 - Math.exp(-t * 54)))) / SAMPLE_RATE;
+    const pop = Math.sin(phBub) * Math.min(1, t / 0.0018) * Math.exp(-t * 26) * 0.78;
+    fJet.step(n, 780 + 3000 * Math.exp(-t * 17), 1.8, SAMPLE_RATE);
+    fSpray.step(n, 3600 + 1600 * Math.exp(-t * 22), 1.4, SAMPLE_RATE);
+    const env = Math.min(1, t / 0.002) * Math.exp(-t * 15.5);
+    buf[i] = softSat(pop + (fJet.bp * 0.95 + fSpray.hp * 0.42) * env, 1.32);
+  }
+  return normalizePeak(buf, 0.86);
+}
+
+function synthShortCircuitBlast(): Float32Array {
+  const buf = makeClip(0.56);
+  const rng = new NoiseGen(0xcc12);
+  const fBoom = new SvfFilter();
+  const fArc = new SvfFilter();
+  const fSpark = new SvfFilter();
+  let phSub = 0, phAc = 0, phSq = 0, phMod = 0;
+  for (let i = 0; i < buf.length; ++i) {
+    const t = i / SAMPLE_RATE;
+    const n = rng.next();
+    phSub += (TWO_PI * (32 + 135 * Math.exp(-t * 24))) / SAMPLE_RATE;
+    const boom = Math.sin(phSub) * Math.exp(-t * 7.8) * 1.25;
+
+    phAc += (TWO_PI * 120) / SAMPLE_RATE;
+    const acRaw = (Math.sin(phAc) > 0 ? 0.55 : -0.55) + 0.35 * Math.sin(phAc * 2) + 0.25 * Math.sin(phAc * 3);
+    const arcGate = Math.abs(Math.sin(t * 74 + n * 3.2)) > 0.38 ? 1.45 : 0.22;
+    const acEnv = Math.min(1, t / 0.002) * Math.exp(-t * 8.5);
+
+    let squawk = 0;
+    if (t < 0.085) {
+      phMod += (TWO_PI * 52) / SAMPLE_RATE;
+      const fSq = 940 - 420 * (t / 0.085) + 160 * Math.sin(phMod);
+      phSq += (TWO_PI * fSq) / SAMPLE_RATE;
+      const sqWave = (Math.sin(phSq) > 0 ? 1 : -1) * 0.55 + 0.45 * Math.sin(phSq * 1.5);
+      squawk = sqWave * Math.min(1, t / 0.003) * Math.exp(-t * 28) * 0.48;
+    }
+
+    fBoom.step(n, 240 + 780 * Math.exp(-t * 15), 1.0, SAMPLE_RATE);
+    fArc.step(n * 0.7 + acRaw * 0.65, 1950 + 2800 * Math.exp(-t * 10), 2.3, SAMPLE_RATE);
+    fSpark.step(n, 4400, 1.8, SAMPLE_RATE);
+
+    const blastNoise = fBoom.lp * Math.exp(-t * 7.2) * 1.15;
+    const hvArc = (fArc.bp * 0.95 + fArc.hp * 0.55) * arcGate * acEnv * 0.95;
+    const snap = fSpark.hp * Math.exp(-t * 95) * 0.95;
+    const sizzle = (Math.abs(n) > 0.76 ? fSpark.hp : 0) * Math.exp(-t * 5.8) * 0.55;
+    buf[i] = softSat(boom + blastNoise + hvArc + snap + squawk + sizzle, 1.65);
+  }
+  return normalizePeak(buf, 0.96);
+}
+
+function synthCastStormR(): Float32Array {
+  const buf = makeClip(1.05);
+  const rng = new NoiseGen(0xdd13);
+  const fSub = new SvfFilter();
+  const fArc = new SvfFilter();
+  const fRain = new SvfFilter();
+  let phSub = 0, phAc = 0;
+  for (let i = 0; i < buf.length; ++i) {
+    const t = i / SAMPLE_RATE;
+    const n = rng.next();
+    phSub += (TWO_PI * (26 + 145 * Math.exp(-t * 11))) / SAMPLE_RATE;
+    const sub = Math.sin(phSub) * Math.exp(-t * 3.1) * 1.38;
+    phAc += (TWO_PI * 120) / SAMPLE_RATE;
+    const acBuzz = (Math.sin(phAc) > 0 ? 0.6 : -0.6) + 0.35 * Math.sin(phAc * 3);
+    fSub.step(n, 180 + 720 * Math.exp(-t * 4.5), 1.0, SAMPLE_RATE);
+    fArc.step(n * 0.65 + acBuzz * 0.55, 2400 + 2200 * Math.sin(t * 58), 2.4, SAMPLE_RATE);
+    fRain.step(n, 2600 + 1800 * Math.exp(-t * 2.8), 0.9, SAMPLE_RATE);
+    const crackle = Math.abs(Math.sin(t * 68 + n * 2.8)) > 0.45 ? 1.4 : 0.3;
+    const thunder = fSub.lp * Math.exp(-t * 2.8) * 1.25;
+    const arc = (fArc.bp * 0.85 + fArc.hp * 0.55) * crackle * Math.exp(-t * 4.2);
+    const monsoon = (fRain.bp * 0.62 + fRain.hp * 0.38) * Math.min(1, t / 0.02) * Math.exp(-t * 2.4);
+    buf[i] = softSat(sub + thunder + arc + monsoon, 1.65);
+  }
+  return normalizePeak(buf, 0.98);
+}
+
+function synthPickupTreasure(): Float32Array {
+  const buf = makeClip(0.56);
+  const freqs = [1046.5, 1318.5, 1568.0, 2093.0];
+  const delays = [0.0, 0.045, 0.09, 0.14];
+  const ph = [0, 0, 0, 0];
+  for (let i = 0; i < buf.length; ++i) {
+    const t = i / SAMPLE_RATE;
+    let s = 0;
+    for (let k = 0; k < 4; ++k) {
+      const lt = t - delays[k];
+      if (lt < 0) continue;
+      ph[k] += (TWO_PI * freqs[k]) / SAMPLE_RATE;
+      const env = Math.min(1, lt / 0.003) * Math.exp(-lt * (k === 3 ? 6.2 : 9.5));
+      s += (Math.sin(ph[k]) + 0.32 * Math.sin(ph[k] * 2) + 0.14 * Math.sin(ph[k] * 3)) * env * 0.34;
+    }
+    buf[i] = softSat(s, 1.22);
+  }
+  return normalizePeak(buf, 0.88);
+}
+
+function synthPickupAttack(): Float32Array {
+  const buf = makeClip(0.50);
+  const rng = new NoiseGen(0xa419);
+  const filt = new SvfFilter();
+  let phSub = 0, ph1 = 0, ph2 = 0;
+  for (let i = 0; i < buf.length; ++i) {
+    const t = i / SAMPLE_RATE;
+    phSub += (TWO_PI * (68 + 185 * Math.exp(-t * 24))) / SAMPLE_RATE;
+    const sub = Math.sin(phSub) * Math.exp(-t * 11) * 0.85;
+    const f1 = 440 + 440 * (1 - Math.exp(-t * 14));
+    ph1 += (TWO_PI * f1) / SAMPLE_RATE;
+    ph2 += (TWO_PI * f1 * 1.498) / SAMPLE_RATE;
+    const env = Math.min(1, t / 0.004) * Math.exp(-t * 6.8);
+    const chord = (Math.sin(ph1) * 0.55 + Math.sin(ph2) * 0.42 + 0.22 * Math.sin(ph1 * 2)) * env;
+    filt.step(rng.next(), 2400 * Math.exp(-t * 7) + 650, 1.8, SAMPLE_RATE);
+    const spark = (filt.bp * 0.45 + filt.hp * 0.35) * Math.exp(-t * 12);
+    buf[i] = softSat(sub + chord * 0.85 + spark * 0.55, 1.35);
+  }
+  return normalizePeak(buf, 0.90);
+}
+
+function synthPickupControl(): Float32Array {
+  const buf = makeClip(0.58);
+  const rng = new NoiseGen(0xc020);
+  const filt = new SvfFilter();
+  const freqs = [1174.66, 1760.0, 2349.32];
+  const ph = [0, 0, 0];
+  for (let i = 0; i < buf.length; ++i) {
+    const t = i / SAMPLE_RATE;
+    let bell = 0;
+    for (let k = 0; k < 3; ++k) {
+      const lt = t - k * 0.032;
+      if (lt < 0) continue;
+      ph[k] += (TWO_PI * freqs[k]) / SAMPLE_RATE;
+      const env = Math.min(1, lt / 0.004) * Math.exp(-lt * (5.2 + k * 1.4));
+      bell += (Math.sin(ph[k]) + 0.25 * Math.sin(ph[k] * 2.756)) * env * 0.38;
+    }
+    filt.step(rng.next(), 3600 + 1200 * Math.exp(-t * 6), 2.2, SAMPLE_RATE);
+    const frost = filt.hp * Math.min(1, t / 0.015) * Math.exp(-t * 8) * 0.38;
+    buf[i] = softSat(bell + frost, 1.18);
+  }
+  return normalizePeak(buf, 0.86);
+}
+
+function synthPickupTempo(): Float32Array {
+  const buf = makeClip(0.56);
+  const rng = new NoiseGen(0xe721);
+  const filt = new SvfFilter();
+  const freqs = [783.99, 987.77, 1174.66, 1567.98];
+  const ph = [0, 0, 0, 0];
+  for (let i = 0; i < buf.length; ++i) {
+    const t = i / SAMPLE_RATE;
+    let arp = 0;
+    for (let k = 0; k < 4; ++k) {
+      const lt = t - k * 0.036;
+      if (lt < 0) continue;
+      ph[k] += (TWO_PI * freqs[k]) / SAMPLE_RATE;
+      const env = Math.min(1, lt / 0.003) * Math.exp(-lt * (k === 3 ? 5.6 : 10.5));
+      arp += (Math.sin(ph[k]) + 0.30 * Math.sin(ph[k] * 2)) * env * 0.36;
+    }
+    filt.step(rng.next(), 900 + 3200 * (1 - Math.exp(-t * 9)), 2.0, SAMPLE_RATE);
+    const sweep = filt.bp * Math.min(1, t / 0.01) * Math.exp(-t * 7.5) * 0.55;
+    buf[i] = softSat(arp + sweep, 1.24);
+  }
+  return normalizePeak(buf, 0.88);
+}
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -359,6 +548,14 @@ export class SoundEngine {
       load(AudioCueKind.HeartSpawn, synthHeartSpawn());
       load(AudioCueKind.HeartPickup, synthHeartPickup());
       load(AudioCueKind.ReviveExplosion, synthReviveExplosion());
+      load(AudioCueKind.RicochetQ, synthRicochetQ());
+      load(AudioCueKind.CastRainQ, synthCastRainQ());
+      load(AudioCueKind.ShortCircuitBlast, synthShortCircuitBlast());
+      load(AudioCueKind.CastStormR, synthCastStormR());
+      load(AudioCueKind.PickupTreasure, synthPickupTreasure());
+      load(AudioCueKind.PickupAttack, synthPickupAttack());
+      load(AudioCueKind.PickupControl, synthPickupControl());
+      load(AudioCueKind.PickupTempo, synthPickupTempo());
     } catch {
       this.ctx = null;
     }
@@ -387,7 +584,7 @@ export class SoundEngine {
     if (!buf) return;
 
     let pitch = 0.94 + Math.random() * 0.12;
-    if (kind === AudioCueKind.NpcDeath) {
+    if (kind === AudioCueKind.NpcDeath || kind === AudioCueKind.ShortCircuitBlast) {
       const now = performance.now();
       if (now - this.lastKillTimeMs < 1350) {
         this.killStreak = Math.min(this.killStreak + 1, 6);

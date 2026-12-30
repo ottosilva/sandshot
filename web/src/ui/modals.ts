@@ -1,6 +1,6 @@
 import { ScoreEntry, ScoreStore, sanitizeAlias } from "../core/scoreStore";
 import { QualityPreset, UserSettings, defaultKeyBindings, keyCodeLabel } from "../core/settings";
-import { Difficulty, FinalScoreBreakdown, difficultyLabel } from "../game/types";
+import { Difficulty, FinalScoreBreakdown, GameMode, difficultyLabel, gameModeLabel } from "../game/types";
 import { formatDuration } from "./hudCanvas";
 
 export type MenuScreen = "main" | "settings" | "leaderboard";
@@ -10,12 +10,14 @@ export interface ModalCallbacks {
   onStartOrResume: () => void;
   onNewGame: () => void;
   onDifficultyChange: (d: Difficulty) => void;
+  onGameModeChange: (m: GameMode) => void;
   onSettingsChange: () => void;
   onQualityChange: (q: QualityPreset) => void;
   onAliasChange: (alias: string) => void;
   onReassignLastRun: (alias: string) => void;
   onToggleFullscreen: () => void;
   onLeaderboardFilterChange: (filter: number) => void;
+  onLeaderboardModeFilterChange: (modeFilter: number) => void;
 }
 
 export interface ModalRenderState {
@@ -32,12 +34,14 @@ export interface ModalRenderState {
   lastSavedRunRank: number;
   lastSavedRunIsRecord: boolean;
   leaderboardFilter: number;
+  leaderboardModeFilter: number;
   topScores: ScoreEntry[];
   sharedLeaderboard: boolean;
   settings: UserSettings;
   rebinding: RebindAction;
   survivalTime: number;
   difficulty: Difficulty;
+  gameMode: GameMode;
   bestScore: number;
   breakdown: FinalScoreBreakdown | null;
 }
@@ -101,6 +105,8 @@ export class ModalManager {
       rrk: st.lastSavedRunRank,
       rrc: st.lastSavedRunIsRecord,
       lf: st.leaderboardFilter,
+      lmf: st.leaderboardModeFilter,
+      gm: st.gameMode,
       ts: st.topScores.map((s) => `${s.id}:${s.alias}:${s.score}`),
       sh: st.sharedLeaderboard,
       set: st.settings,
@@ -288,6 +294,7 @@ export class ModalManager {
 
   private renderMainMenu(st: ModalRenderState): void {
     const d = st.settings.difficulty;
+    const gm = st.settings.gameMode;
     this.root.innerHTML = `
       <div class="sanctuary-modal modal-md">
         <div class="modal-top-bar"></div>
@@ -296,6 +303,11 @@ export class ModalManager {
         <div class="divider"></div>
         ${this.renderInlineAliasHtml(st, false)}
         <div class="divider"></div>
+        <div class="muted-center">ESCENARIO</div>
+        <div class="btn-row-2" style="margin-bottom:10px">
+          <button type="button" class="btn diff-btn ${gm === GameMode.Classic ? "active-classic" : ""}" data-mode="0">CLÁSICO</button>
+          <button type="button" class="btn diff-btn ${gm === GameMode.ElectroCoop ? "active-electro" : ""}" data-mode="1">CORTOCIRCUITO</button>
+        </div>
         <div class="muted-center">DIFICULTAD</div>
         <div class="btn-row-3">
           <button type="button" class="btn diff-btn ${d === Difficulty.Easy ? "active-easy" : ""}" data-diff="0">FÁCIL</button>
@@ -311,10 +323,13 @@ export class ModalManager {
             <button type="button" class="btn btn-subtle" id="btn-fullscreen">PANTALLA COMPLETA</button>
           </div>
         </div>
-        <div class="footer-hint">WASD o Click der.: Mover · Q/E/F/R · 25 Q seguidas = x2 · 100 bajas = Corazón</div>
+        <div class="footer-hint">WASD o Click der.: Mover · Q/E/F/R · Orbes de suelo en ambos modos · 100 bajas = Corazón</div>
       </div>
     `;
     this.bindInlineAlias(st);
+    this.root.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => this.cb.onGameModeChange(Number(btn.dataset.mode) as GameMode));
+    });
     this.root.querySelectorAll<HTMLButtonElement>("[data-diff]").forEach((btn) => {
       btn.addEventListener("click", () => this.cb.onDifficultyChange(Number(btn.dataset.diff) as Difficulty));
     });
@@ -417,6 +432,7 @@ export class ModalManager {
 
   private renderLeaderboard(st: ModalRenderState, fromGameOver: boolean): void {
     const lf = st.leaderboardFilter;
+    const lmf = st.leaderboardModeFilter;
     const modeTag = st.sharedLeaderboard
       ? `<span class="badge-shared">RANKING COMPARTIDO EN VIVO</span>`
       : `<span class="badge-local">RANKING LOCAL (NAVEGADOR)</span>`;
@@ -426,7 +442,7 @@ export class ModalManager {
         ? `<div class="empty-lb">Aún no hay puntajes registrados.<br/><span>¡Termina una partida para entrar al Top 10!</span></div>`
         : `<table class="lb-table">
             <thead>
-              <tr><th>#</th><th>Alias</th><th>Puntaje</th><th>Bajas</th><th>Tiempo</th><th>Dif.</th></tr>
+              <tr><th>#</th><th>Alias</th><th>Puntaje</th><th>Bajas</th><th>Tiempo</th><th>Modo</th><th>Dif.</th></tr>
             </thead>
             <tbody>
               ${st.topScores
@@ -434,12 +450,14 @@ export class ModalManager {
                   const isLast = Boolean(st.lastSavedRunId && e.id === st.lastSavedRunId);
                   const isMe = e.alias === st.activeAlias;
                   const rankCls = i === 0 ? "rank-1" : i === 1 ? "rank-2" : i === 2 ? "rank-3" : "";
+                  const mCls = e.gameMode === GameMode.ElectroCoop ? "teal-text" : "gold-text";
                   return `<tr class="${isLast ? "row-highlight" : ""}">
                     <td class="${rankCls}">#${i + 1}</td>
                     <td class="${isLast ? "gold-text" : isMe ? "teal-text" : ""}">${escapeHtml(e.alias)}</td>
                     <td class="score-cell">${e.score}</td>
                     <td>${e.kills ?? "-"}</td>
                     <td class="time-cell">${formatDuration(e.survivalTime)}</td>
+                    <td class="${mCls}">${gameModeLabel(e.gameMode ?? GameMode.Classic)}</td>
                     <td class="${diffClass(e.difficulty)}">${difficultyLabel(e.difficulty)}</td>
                   </tr>`;
                 })
@@ -452,6 +470,11 @@ export class ModalManager {
         <div class="modal-top-bar"></div>
         <h2 class="modal-title">RANKING TOP 10</h2>
         <div class="lb-mode-row">${modeTag}</div>
+        <div class="btn-row-3" style="margin-bottom:6px">
+          <button type="button" class="btn btn-sm ${lmf === -1 ? "btn-primary" : "btn-subtle"}" data-lmf="-1">TODOS LOS MODOS</button>
+          <button type="button" class="btn btn-sm ${lmf === 0 ? "active-classic" : "btn-subtle"}" data-lmf="0">CLÁSICO</button>
+          <button type="button" class="btn btn-sm ${lmf === 1 ? "active-electro" : "btn-subtle"}" data-lmf="1">CORTOCIRCUITO</button>
+        </div>
         <div class="btn-row-4">
           <button type="button" class="btn btn-sm ${lf === -1 ? "btn-primary" : "btn-subtle"}" data-lf="-1">TODAS</button>
           <button type="button" class="btn btn-sm ${lf === 0 ? "active-easy" : "btn-subtle"}" data-lf="0">FÁCIL</button>
@@ -467,6 +490,9 @@ export class ModalManager {
       </div>
     `;
 
+    this.root.querySelectorAll<HTMLButtonElement>("[data-lmf]").forEach((btn) => {
+      btn.addEventListener("click", () => this.cb.onLeaderboardModeFilterChange(Number(btn.dataset.lmf)));
+    });
     this.root.querySelectorAll<HTMLButtonElement>("[data-lf]").forEach((btn) => {
       btn.addEventListener("click", () => this.cb.onLeaderboardFilterChange(Number(btn.dataset.lf)));
     });
@@ -497,6 +523,7 @@ export class ModalManager {
         <h2 class="go-title">PARTIDA TERMINADA</h2>
         <div class="go-meta">
           <span class="gold-text">${escapeHtml(st.activeAlias || "Jugador")}</span> ·
+          <span class="${st.gameMode === GameMode.ElectroCoop ? "teal-text" : "gold-text"}">${gameModeLabel(st.gameMode)}</span> ·
           ${formatDuration(st.survivalTime)} ·
           <span class="${diffClass(st.difficulty)}">${difficultyLabel(st.difficulty)}</span>
         </div>

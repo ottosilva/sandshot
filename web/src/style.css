@@ -254,6 +254,8 @@ body,
 }
 
 .diff-btn { background: rgba(24, 36, 52, 0.9); color: #bdcad6; }
+.active-classic { background: linear-gradient(180deg, #b57e22, #7d5210) !important; color: #fff8de !important; border-color: #ffe285 !important; }
+.active-electro { background: linear-gradient(180deg, #1685b8, #0e5880) !important; color: #e8fcff !important; border-color: #7aefff !important; }
 .active-easy { background: #269150 !important; color: #fff !important; border-color: #79f0a7 !important; }
 .active-med  { background: #d48819 !important; color: #fff !important; border-color: #ffe08a !important; }
 .active-hard { background: #c42c2c !important; color: #fff !important; border-color: #ff8e8e !important; }

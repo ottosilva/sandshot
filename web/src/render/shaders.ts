@@ -42,8 +42,16 @@ const int EV_CHAOS_EXPLOSION  = 10;
 const int EV_HEART_SPAWN      = 13;
 const int EV_HEART_PICKUP     = 14;
 const int EV_REVIVE_EXPLOSION = 15;
+const int EV_RICOCHET_TRAIL   = 16;
 const int EV_LOL_FLASH        = 17;
 const int EV_WATER_EVAPORATE  = 18;
+const int EV_RAIN_FALL        = 19;
+const int EV_SHORT_CIRCUIT    = 20;
+const int EV_WATER_TRAIL      = 21;
+const int EV_PICKUP_TREASURE  = 22;
+const int EV_PICKUP_ATTACK    = 23;
+const int EV_PICKUP_CONTROL   = 24;
+const int EV_PICKUP_TEMPO     = 25;
 
 const float kArenaW   = 960.0;
 const float kArenaH   = 540.0;
@@ -258,6 +266,57 @@ float evalWaterfallOutcropH(vec2 vp, out float isFallsFace) {
   return floor(max(2.2, rawH) / 2.2) * 2.2;
 }
 
+// Mode B (Cortocircuito): Stepped High-Voltage Main Transformer Bank (upper-left corner)
+float evalSubstationBankH(vec2 vp, out float partType) {
+  partType = 0.0;
+  if (vp.x < 105.0 || vp.x > 322.0 || vp.y < -150.0 || vp.y > 76.0) return 0.0;
+
+  vec2 dpBase = abs(vp - vec2(220.0, 12.0)) - vec2(84.0, 48.0);
+  if (dpBase.x > 0.0 || dpBase.y > 0.0) {
+    if (vp.y < 12.0 && abs(vp.x - 220.0) < 62.0) {
+      float ridge = 14.0 + 4.0 * step(abs(vp.x - 220.0), 42.0);
+      if (abs(vp.x - 196.0) < 6.0 || abs(vp.x - 244.0) < 6.0) {
+        partType = 2.0;
+        return 28.0;
+      }
+      return ridge;
+    }
+    return 0.0;
+  }
+
+  float h = 8.8;
+  vec2 tL = abs(vp - vec2(182.0, 10.0)) - vec2(26.0, 26.0);
+  vec2 tR = abs(vp - vec2(256.0, 10.0)) - vec2(26.0, 26.0);
+  if (tL.x <= 0.0 && tL.y <= 0.0) {
+    h = 26.4;
+    if (abs(vp.x - 182.0) > 20.0 || abs(vp.y - 10.0) > 20.0) {
+      partType = 1.0;
+      h = 22.0 + 2.2 * step(0.0, sin((vp.x + vp.y) * 1.1));
+    }
+  } else if (tR.x <= 0.0 && tR.y <= 0.0) {
+    h = 26.4;
+    if (abs(vp.x - 256.0) > 20.0 || abs(vp.y - 10.0) > 20.0) {
+      partType = 1.0;
+      h = 22.0 + 2.2 * step(0.0, sin((vp.x + vp.y) * 1.1));
+    }
+  }
+
+  if (length(vp - vec2(174.0, 18.0)) < 5.2 || length(vp - vec2(192.0, 18.0)) < 5.2 ||
+      length(vp - vec2(248.0, 18.0)) < 5.2 || length(vp - vec2(266.0, 18.0)) < 5.2) {
+    partType = 2.0;
+    return 37.4;
+  }
+  return floor(h / 2.2) * 2.2;
+}
+
+float evalConduitTrenchSdf(vec2 a) {
+  float d0 = sdSegment(a, vec2(220.0, 68.0), vec2(375.0, 145.0)) - 9.0;
+  float d1 = sdSegment(a, vec2(585.0, 145.0), vec2(775.0, 145.0)) - 8.5;
+  float d2 = sdSegment(a, vec2(775.0, 145.0), vec2(775.0, 395.0)) - 8.5;
+  float d3 = sdSegment(a, vec2(185.0, 395.0), vec2(375.0, 395.0)) - 8.5;
+  return min(min(d0, d1), min(d2, d3));
+}
+
 vec3 fireColour(float t) {
   t = clamp(t, 0.0, 1.0);
   vec3 deepRed = vec3(0.45, 0.025, 0.005);
@@ -289,6 +348,7 @@ precision highp float;
 precision highp int;
 in vec2 vUv;
 out vec4 outSand;
+uniform int uGameMode;
 ${COMMON_GLSL}
 
 void main() {
@@ -299,6 +359,119 @@ void main() {
   float nMid  = fbm(qPos * 0.036 + vec2(12.1, 4.9));
   float nFine = valueNoise(qPos * 0.16);
   float tuft  = valueNoise(floor(arenaPos / 3.0) * 0.32 + vec2(5.1, 9.7));
+
+  if (uGameMode == 1) {
+    // MODE B (Cortocircuito): High-Voltage Industrial Substation Concrete Yard
+    int matId = MAT_DIRT;
+    int heat = 0;
+
+    vec2 slabId = floor(arenaPos / 36.0);
+    vec2 slabF  = fract(arenaPos / 36.0);
+    float slabTone = hashFloat(uvec3(uvec2(ivec2(slabId) + 700), 19u));
+    bool joint = (slabF.x < 0.038 || slabF.y < 0.038);
+    float wear = fbm(qPos * 0.025 + vec2(9.4, 2.7));
+    float shBase = joint ? 0.10 : (0.28 + 0.28 * slabTone + 0.22 * wear + 0.14 * grain);
+    int shade = int(clamp(shBase * 255.0, 0.0, 255.0));
+    int aux6  = int(clamp((joint ? 0.08 : (0.28 + 0.50 * nFine)) * 63.0, 0.0, 63.0));
+
+    vec2 relC = arenaPos - kSanctuaryCenter;
+    float rC = length(relC);
+    float angC = atan(relC.y, relC.x);
+    float edgeDist = min(min(arenaPos.x, kArenaW - arenaPos.x), min(arenaPos.y, kArenaH - arenaPos.y));
+    if (edgeDist < 62.0 + (nBig - 0.5) * 26.0 && abs(relC.x) > 48.0 && abs(relC.y) > 42.0) {
+      matId = MAT_GRASS;
+      shade = int(clamp((0.20 + 0.45 * nFine + 0.22 * grain) * 255.0, 0.0, 255.0));
+      aux6  = int(clamp(nMid * 50.0, 0.0, 50.0));
+    }
+
+    bool inCardX = (abs(relC.y) < 26.0);
+    bool inCardY = (abs(relC.x) < 28.0);
+    if (inCardX || inCardY) {
+      matId = MAT_STONE_TILE;
+      vec2 plateF = fract(arenaPos / 14.0);
+      bool seam = (plateF.x < 0.07 || plateF.y < 0.07);
+      bool diamond = (abs(fract((arenaPos.x + arenaPos.y) * 0.22) - 0.5) < 0.16 &&
+                      abs(fract((arenaPos.x - arenaPos.y) * 0.22) - 0.5) < 0.16);
+      shade = int(clamp((seam ? 0.16 : (0.36 + (diamond ? 0.20 : 0.0) + 0.16 * grain)) * 255.0, 0.0, 255.0));
+      aux6  = 11;
+
+      bool curbEdge = (inCardX && abs(relC.y) > 21.5 && abs(relC.x) > 120.0) ||
+                      (inCardY && abs(relC.x) > 23.5 && abs(relC.y) > 120.0);
+      if (curbEdge) {
+        float stripe = step(0.5, fract((arenaPos.x + arenaPos.y) * 0.075));
+        aux6  = (stripe > 0.5) ? 58 : 3;
+        shade = (stripe > 0.5) ? 210 : 28;
+      }
+    }
+
+    if (rC < 124.0) {
+      matId = MAT_STONE_TILE;
+      vec2 tileF = fract(arenaPos / 18.0);
+      bool seam = (tileF.x < 0.06 || tileF.y < 0.06);
+      shade = int(clamp((seam ? 0.18 : (0.34 + 0.26 * nMid + 0.14 * grain)) * 255.0, 0.0, 255.0));
+      aux6  = 12;
+
+      if (rC >= 109.0 && rC <= 123.0) {
+        float stripe = step(0.5, fract((arenaPos.x + arenaPos.y) * 0.068));
+        aux6  = (stripe > 0.5) ? 58 : 3;
+        shade = (stripe > 0.5) ? 215 : 25;
+      }
+
+      float spokeMod = abs(fract((angC + 3.14159265) / (6.2831853 / 8.0)) - 0.5);
+      bool onBusRing = (abs(rC - 94.5) < 3.6);
+      bool onInnerRing = (abs(rC - 34.0) < 2.6);
+      bool onSpoke = (rC > 34.0 && rC < 94.5 && spokeMod < (0.042 / max(rC / 60.0, 0.45)));
+      if (onBusRing || onInnerRing || onSpoke) {
+        matId = MAT_RUNE;
+        heat  = 74;
+        shade = 210;
+        aux6  = int(clamp(fract((angC + 3.14159265) / 6.2831853) * 63.0, 0.0, 63.0));
+      }
+
+      if (rC < 30.0) {
+        vec2 lp = relC;
+        bool boltTop = (lp.y <= 2.0 && lp.y >= -18.0 && abs(lp.x - (-lp.y * 0.32 - 2.0)) < 4.2);
+        bool boltMid = (abs(lp.y) < 3.2 && lp.x >= -9.0 && lp.x <= 9.0);
+        bool boltBot = (lp.y >= -2.0 && lp.y <= 18.0 && abs(lp.x - (-lp.y * 0.32 + 2.0)) < 4.2);
+        if (boltTop || boltMid || boltBot) {
+          aux6  = 58;
+          shade = 230;
+        }
+      }
+    }
+
+    float dTrench = evalConduitTrenchSdf(arenaPos);
+    if (dTrench < 0.0 && rC > 124.0) {
+      matId = MAT_SHORE;
+      float slot = step(0.42, fract((arenaPos.x + arenaPos.y) * 0.24));
+      shade = int(clamp((slot > 0.5 ? 0.54 : 0.14) * 255.0, 0.0, 255.0));
+      aux6  = int(clamp((1.0 - clamp(-dTrench / 9.0, 0.0, 1.0)) * 63.0, 0.0, 63.0));
+    }
+
+    float partType = 0.0;
+    if (evalSubstationBankH(arenaPos, partType) > 0.0) {
+      matId = MAT_CLIFF;
+      shade = int(clamp((0.28 + 0.35 * grain) * 255.0, 0.0, 255.0));
+      aux6  = int(partType * 20.0);
+    }
+
+    const vec2 kJunctionPos[6] = vec2[6](
+      vec2(178.0, 188.0), vec2(342.0, 422.0), vec2(624.0, 86.0),
+      vec2(812.0, 212.0), vec2(820.0, 368.0), vec2(190.0, 392.0)
+    );
+    for (int j = 0; j < 6; ++j) {
+      vec2 dj = abs(arenaPos - kJunctionPos[j]);
+      if (dj.x < 10.0 && dj.y < 8.5 && matId != MAT_CLIFF) {
+        matId = MAT_BUSH;
+        bool rim = (dj.x > 8.0 || dj.y > 6.8);
+        shade = rim ? 195 : int(clamp((0.24 + 0.30 * grain) * 255.0, 0.0, 255.0));
+        aux6  = rim ? 58 : 15;
+      }
+    }
+
+    outSand = packCell(matId, heat, shade, aux6, 0);
+    return;
+  }
 
   int matId = MAT_GRASS;
   int heat  = 0;
@@ -1264,6 +1437,42 @@ PixOut evalBrazierCell(vec2 p) {
   return o;
 }
 
+PixOut evalTeslaPylonCell(vec2 p) {
+  PixOut o = emptyPix();
+  vec3 concrete = vec3(0.11, 0.125, 0.145);
+  vec3 steelDk  = vec3(0.055, 0.068, 0.088);
+  vec3 steelHi  = vec3(0.24, 0.28, 0.34);
+  vec3 hazardY  = vec3(0.82, 0.60, 0.06);
+  vec3 copper   = vec3(0.56, 0.26, 0.08);
+  vec3 ceramic  = vec3(0.18, 0.36, 0.44);
+  vec3 arcCyan  = vec3(0.28, 0.94, 1.00);
+
+  float dBase = sdBox2D(p - vec2(0.0, 2.8), vec2(9.0, 2.8));
+  if (dBase <= 0.0) {
+    bool stripe = (p.y > 3.2 && mod(floor((p.x + 12.0) / 3.0), 2.0) < 0.5);
+    paintShape(o, dBase, p - vec2(0.0, 2.8), vec2(9.0, 2.8), stripe ? hazardY : concrete, 0.0, 0.50);
+  }
+  paintShape(o, sdBox2D(p - vec2(0.0, 10.5), vec2(5.2, 5.2)), p - vec2(0.0, 10.5), vec2(5.2, 5.2), steelDk, 0.0, 0.50);
+  for (int r = 0; r < 3; ++r) {
+    float ry = 7.6 + float(r) * 3.0;
+    paintShape(o, sdBox2D(p - vec2(0.0, ry), vec2(6.6, 0.95)), p - vec2(0.0, ry), vec2(6.6, 1.0), copper, 0.12, 0.75);
+  }
+  paintShape(o, sdBox2D(p - vec2(0.0, 21.0), vec2(2.4, 6.2)), p - vec2(0.0, 21.0), vec2(2.4, 6.2), steelHi, 0.0, 0.50);
+  for (int k = 0; k < 3; ++k) {
+    float iy = 17.5 + float(k) * 3.2;
+    paintShape(o, sdEllipseApprox(p - vec2(0.0, iy), vec2(5.4, 1.25)), p - vec2(0.0, iy), vec2(5.4, 1.3), ceramic, 0.20, 0.50);
+  }
+  float dTop = sdEllipseApprox(p - vec2(0.0, 28.5), vec2(6.8, 3.2));
+  if (dTop <= 0.0) {
+    paintShape(o, dTop, p - vec2(0.0, 28.5), vec2(6.8, 3.2), steelHi, 0.25, 0.50);
+  }
+  float dCore = length(p - vec2(0.0, 29.0)) - 2.3;
+  if (dCore <= 0.0) {
+    paintShape(o, dCore, p - vec2(0.0, 29.0), vec2(2.3, 2.3), arcCyan, 1.00, 1.00);
+  }
+  return o;
+}
+
 void main() {
   ivec2 coord = ivec2(gl_FragCoord.xy);
   ivec2 cell = coord / 64;
@@ -1277,6 +1486,252 @@ void main() {
   PixOut cur = emptyPix();
   if (cell.x < 8)       cur = evalHeartCell(p, cell.x);
   else if (cell.x == 8) cur = evalBrazierCell(p);
+  else if (cell.x == 9) cur = evalTeslaPylonCell(p);
+  outAlbedo = vec4(sqrt(clamp(cur.col, vec3(0.0), vec3(1.0))), cur.a);
+  outNormal = vec4(cur.nxy * 0.5 + 0.5, clamp(cur.em, 0.0, 1.0), clamp(cur.tag, 0.0, 1.0));
+}
+`;
+
+// Dedicated 1024x256 Mode B Robot Chicken + X-Ray Short-Circuit Atlas Baker (rows 0..2 = 3 variants, row 3 = X-ray)
+export const SPRITE_BAKE_CHICKEN_FS = `#version 300 es
+precision highp float;
+precision highp int;
+${SPRITE_BAKE_HELPERS}
+
+PixOut evalRoboChicken(vec2 p, int variant, bool isBack, int frameIdx) {
+  PixOut o = emptyPix();
+  vec3 chromeDk  = vec3(0.11, 0.13, 0.16);
+  vec3 chromeMid = vec3(0.32, 0.36, 0.42);
+  vec3 chromeHi  = vec3(0.56, 0.61, 0.68);
+  vec3 gunDk     = vec3(0.06, 0.07, 0.09);
+  vec3 gunMid    = vec3(0.18, 0.21, 0.25);
+  vec3 gunHi     = vec3(0.34, 0.38, 0.44);
+  vec3 slateDk   = vec3(0.09, 0.105, 0.125);
+  vec3 slateMid  = vec3(0.24, 0.27, 0.31);
+  vec3 slateHi   = vec3(0.44, 0.48, 0.54);
+  vec3 beakMetal = vec3(0.50, 0.55, 0.62);
+  vec3 legSteel  = vec3(0.34, 0.38, 0.44);
+  vec3 legDk     = vec3(0.14, 0.16, 0.20);
+  vec3 rivetCol  = vec3(0.04, 0.05, 0.065);
+  vec3 combRed   = vec3(1.00, 0.10, 0.16);
+  vec3 elecCyan  = vec3(0.16, 0.92, 1.00);
+  vec3 eyeGlow   = (variant == 1) ? vec3(0.20, 0.95, 1.00) : ((variant == 2) ? vec3(1.00, 0.55, 0.08) : vec3(1.00, 0.12, 0.16));
+
+  vec3 hullDk  = (variant == 0) ? chromeDk  : ((variant == 1) ? gunDk  : slateDk);
+  vec3 hullMid = (variant == 0) ? chromeMid : ((variant == 1) ? gunMid : slateMid);
+  vec3 hullHi  = (variant == 0) ? chromeHi  : ((variant == 1) ? gunHi  : slateHi);
+
+  float phase = float(frameIdx) * (6.2831853 / 8.0);
+  float stride = sin(phase);
+  float bob = abs(cos(phase)) * 2.2;
+  float peck = cos(phase * 2.0) * 1.9;
+  float wingFlap = sin(phase * 2.0) * 2.2;
+
+  vec2 bodyC = vec2(-0.5, 16.5 + bob);
+  vec2 headC = vec2(7.5 + peck, 25.8 + bob * 0.85);
+  vec2 hipC  = vec2(-0.5, 10.5 + bob);
+
+  // Reverse-jointed steel piston legs
+  float liftL = max(0.0, -stride) * 3.4;
+  float liftR = max(0.0,  stride) * 3.4;
+  vec2 hipL  = hipC + vec2(-2.2, 0.0);
+  vec2 footL = vec2(hipL.x - stride * 5.2, 1.6 + liftL);
+  vec2 hockL = mix(hipL, footL, 0.45) + vec2(-2.4, 0.8);
+  paintSeg(o, p, hipL, hockL, 1.5, legDk, 0.0, 0.50);
+  paintSeg(o, p, hockL, footL, 1.35, legDk, 0.0, 0.50);
+  paintSeg(o, p, footL, footL + vec2(3.6, -0.5), 1.0, legDk, 0.0, 0.50);
+
+  vec2 hipR  = hipC + vec2(2.0, 0.0);
+  vec2 footR = vec2(hipR.x + stride * 5.2, 1.6 + liftR);
+  vec2 hockR = mix(hipR, footR, 0.45) + vec2(-2.4, 0.8);
+  paintSeg(o, p, hipR, hockR, 1.65, legSteel, 0.0, 0.50);
+  paintSeg(o, p, hockR, footR, 1.45, legSteel, 0.0, 0.50);
+  paintShape(o, length(p - hockR) - 1.7, p - hockR, vec2(1.7, 1.7), chromeHi, 0.0, 0.50);
+  paintSeg(o, p, footR, footR + vec2(4.0, -0.6), 1.05, legSteel, 0.0, 0.50);
+
+  // Steel capacitor tail-fins
+  vec2 tailRoot = bodyC + vec2(-8.0, 2.5);
+  float wag = sin(phase) * 1.4;
+  paintSeg(o, p, tailRoot, tailRoot + vec2(-6.5, 7.2 + wag), 1.6, hullDk, 0.0, 0.50);
+  paintSeg(o, p, tailRoot, tailRoot + vec2(-8.2, 3.8 + wag * 0.7), 1.5, hullMid, 0.0, 0.50);
+  paintSeg(o, p, tailRoot, tailRoot + vec2(-6.8, 0.4 + wag * 0.4), 1.4, hullHi, 0.0, 0.50);
+  vec2 tTip = tailRoot + vec2(-6.5, 7.2 + wag);
+  paintShape(o, length(p - tTip) - 1.55, p - tTip, vec2(1.6, 1.6), elecCyan, 1.00, 1.00);
+
+  // Armored chassis + glowing core
+  vec2 bp = p - bodyC;
+  vec2 bRad = vec2(9.6, 7.8);
+  float dBody = sdEllipseApprox(bp, bRad);
+  if (dBody <= 0.0) {
+    vec3 bc = (bp.y > 2.2) ? hullHi : ((bp.y < -3.2) ? hullDk : hullMid);
+    if (abs(bp.y + 0.8) < 0.75 || abs(bp.x + 1.5) < 0.65) bc = rivetCol;
+    if (variant == 1 && bp.y < -1.5 && bp.y > -4.6) {
+      float hz = step(0.5, fract((bp.x + bp.y) * 0.28));
+      bc = (hz > 0.5) ? vec3(0.56, 0.44, 0.08) : rivetCol;
+    }
+    paintShape(o, dBody, bp, bRad, bc, 0.0, 0.50);
+    float dCore = length(bp - vec2(1.8, 0.4)) - 2.2;
+    if (dCore <= 0.0) {
+      paintShape(o, dCore, bp - vec2(1.8, 0.4), vec2(2.2, 2.2), elecCyan, 0.95, 1.00);
+    }
+  }
+
+  // Mechanical wing plate
+  vec2 wingC = bodyC + vec2(-1.4, 0.8 + wingFlap * 0.45);
+  vec2 wp = p - wingC;
+  float dWing = sdEllipseApprox(wp, vec2(5.2, 3.2));
+  if (dWing <= 0.0) {
+    bool rim = (abs(wp.y) > 2.2);
+    paintShape(o, dWing, wp, vec2(5.2, 3.2), rim ? hullDk : hullHi, 0.0, 0.50);
+  }
+
+  // Neck piston & armored head
+  paintSeg(o, p, bodyC + vec2(4.4, 3.6), headC + vec2(-1.0, -1.8), 3.3, hullMid, 0.0, 0.50);
+  vec2 hp = p - headC;
+  if (!isBack) {
+    paintSeg(o, p, headC + vec2(3.8, 0.4), headC + vec2(9.6, -0.8), 1.35, beakMetal, 0.0, 0.50);
+    paintShape(o, length(hp - vec2(4.4, -3.2)) - 1.4, hp - vec2(4.4, -3.2), vec2(1.4, 1.4), (variant == 1) ? elecCyan : combRed, 0.85, 1.00);
+  }
+  if (variant == 0) {
+    paintShape(o, sdBox2D(hp - vec2(-1.8, 5.4), vec2(1.6, 2.0)), hp - vec2(-1.8, 5.4), vec2(1.8, 2.0), combRed, 1.00, 1.00);
+    paintShape(o, sdBox2D(hp - vec2( 0.8, 6.2), vec2(1.7, 2.4)), hp - vec2( 0.8, 6.2), vec2(1.8, 2.4), combRed, 1.00, 1.00);
+    paintShape(o, sdBox2D(hp - vec2( 3.0, 5.0), vec2(1.4, 1.8)), hp - vec2( 3.0, 5.0), vec2(1.5, 1.8), combRed, 1.00, 1.00);
+  } else if (variant == 1) {
+    paintSeg(o, hp, vec2(-2.2, 3.2), vec2(-3.8, 9.2), 1.35, elecCyan, 1.00, 1.00);
+    paintSeg(o, hp, vec2( 0.4, 3.6), vec2( 0.4, 10.2), 1.45, elecCyan, 1.00, 1.00);
+    paintSeg(o, hp, vec2( 2.8, 3.0), vec2( 4.0, 8.2), 1.25, elecCyan, 1.00, 1.00);
+  } else {
+    paintShape(o, sdBox2D(hp - vec2(0.4, 4.4), vec2(3.6, 1.2)), hp - vec2(0.4, 4.4), vec2(3.6, 1.2), hullDk, 0.0, 0.50);
+    paintShape(o, sdEllipseApprox(hp - vec2(0.4, 6.4), vec2(3.1, 2.3)), hp - vec2(0.4, 6.4), vec2(3.1, 2.3), vec3(1.0, 0.58, 0.06), 1.00, 1.00);
+  }
+
+  vec2 antBase = headC + vec2(-3.2, 3.0);
+  vec2 antTip  = headC + vec2(-6.5, 9.8 + sin(phase) * 0.8);
+  paintSeg(o, p, antBase, antTip, 1.0, chromeHi, 0.0, 0.50);
+  paintShape(o, length(p - antTip) - 1.85, p - antTip, vec2(1.9, 1.9), elecCyan, 1.00, 1.00);
+
+  float dHead = sdEllipseApprox(hp, vec2(5.2, 4.9));
+  if (dHead <= 0.0) {
+    vec3 hc = (hp.y > 1.2) ? hullHi : hullMid;
+    if (abs(hp.x + 1.2) < 0.65) hc = rivetCol;
+    paintShape(o, dHead, hp, vec2(5.2, 4.9), hc, 0.0, 0.50);
+    if (!isBack) {
+      vec2 eyeP = hp - vec2(2.0, 0.6);
+      float dVis = sdBox2D(eyeP, vec2(2.8, 1.75));
+      if (dVis <= 0.0) paintShape(o, dVis, eyeP, vec2(2.8, 1.8), vec3(0.012, 0.018, 0.028), 0.0, 0.0);
+      float dEye = sdBox2D(eyeP - vec2(0.5, 0.0), vec2(1.6, 0.95));
+      if (dEye <= 0.0) paintShape(o, dEye, eyeP, vec2(1.6, 1.0), eyeGlow, 1.00, 1.00);
+    }
+  }
+
+  if (isBack) {
+    vec2 bpB = p - (bodyC + vec2(0.0, 1.0));
+    float dPack = sdBox2D(bpB, vec2(4.4, 4.2));
+    if (dPack <= 0.0) {
+      bool glowCell = (abs(bpB.x) < 2.2 && abs(bpB.y) < 2.4);
+      paintShape(o, dPack, bpB, vec2(4.4, 4.2), glowCell ? elecCyan : hullDk, glowCell ? 1.00 : 0.0, glowCell ? 1.00 : 0.50);
+    }
+  }
+  return o;
+}
+
+PixOut evalRoboChickenXray(vec2 p, bool isBack, int frameIdx) {
+  PixOut o = emptyPix();
+  bool brightPhase = ((frameIdx & 1) == 0);
+  float f = float(frameIdx);
+  vec2 vib = vec2(((frameIdx & 1) == 0 ? 0.65 : -0.65), ((frameIdx & 2) == 0 ? 0.45 : -0.45));
+  vec2 bodyC = vec2(-0.5, 17.5) + vib;
+  vec2 headC = vec2(7.8, 27.2) + vib * 1.2;
+
+  vec3 shellCol  = brightPhase ? vec3(0.46, 0.92, 1.00) : vec3(0.016, 0.028, 0.062);
+  vec3 shellRim  = brightPhase ? vec3(0.95, 0.99, 1.00) : vec3(0.24, 0.92, 1.00);
+  vec3 chipBody  = brightPhase ? vec3(0.012, 0.025, 0.055) : vec3(0.04, 0.24, 0.20);
+  vec3 traceCol  = brightPhase ? vec3(0.015, 0.055, 0.130) : vec3(0.24, 0.98, 0.88);
+  vec3 goldNode  = vec3(1.00, 0.86, 0.20);
+  float shellEm  = brightPhase ? 0.52 : 0.14;
+  float traceEm  = brightPhase ? 0.15 : 0.92;
+
+  // Shocked stiff legs with glowing wire cores
+  paintSeg(o, p, bodyC + vec2(-2.5, -5.5), vec2(-5.2, 2.2), 1.6, shellCol, shellEm, 1.00);
+  paintSeg(o, p, bodyC + vec2( 2.2, -5.5), vec2( 4.8, 2.2), 1.6, shellCol, shellEm, 1.00);
+  paintSeg(o, p, bodyC + vec2(-2.5, -5.5), vec2(-5.2, 2.2), 0.55, traceCol, traceEm, 1.00);
+  paintSeg(o, p, bodyC + vec2( 2.2, -5.5), vec2( 4.8, 2.2), 0.55, traceCol, traceEm, 1.00);
+
+  // Flared wing & tail
+  vec2 wC = bodyC + vec2(-3.2, 4.8);
+  float dWing = sdEllipseApprox(p - wC, vec2(5.4, 3.6));
+  if (dWing <= 0.0) {
+    bool rim = (length((p - wC) / vec2(5.4, 3.6)) > 0.78);
+    paintShape(o, dWing, p - wC, vec2(5.4, 3.6), rim ? shellRim : shellCol, rim ? 1.00 : shellEm, 1.00);
+  }
+  vec2 tailRoot = bodyC + vec2(-8.0, 2.6);
+  paintSeg(o, p, tailRoot, tailRoot + vec2(-6.8, 7.6), 1.5, shellRim, 1.00, 1.00);
+  paintSeg(o, p, tailRoot, tailRoot + vec2(-8.4, 4.2), 1.3, shellCol, shellEm, 1.00);
+
+  // Torso shell + internal CPU microchip + PCB traces
+  vec2 bp = p - bodyC;
+  vec2 bRad = vec2(9.8, 8.0);
+  float dBody = sdEllipseApprox(bp, bRad);
+  if (dBody <= 0.0) {
+    bool rim = (length(bp / bRad) > 0.84);
+    paintShape(o, dBody, bp, bRad, rim ? shellRim : shellCol, rim ? 1.00 : shellEm, 1.00);
+
+    vec2 chipP = bp - vec2(0.4, 0.2);
+    float dChip = sdBox2D(chipP, vec2(3.2, 2.8));
+    if (dChip <= 0.0) {
+      bool chipCore = (sdBox2D(chipP, vec2(1.4, 1.2)) <= 0.0);
+      paintShape(o, dChip, chipP, vec2(3.2, 2.8), chipCore ? goldNode : chipBody, chipCore ? 0.92 : 0.10, 1.00);
+    }
+    paintSeg(o, chipP, vec2(-2.1, -5.2), vec2(-2.1, 5.2), 0.72, traceCol, traceEm, 1.00);
+    paintSeg(o, chipP, vec2( 0.0, -5.2), vec2( 0.0, 5.2), 0.72, traceCol, traceEm, 1.00);
+    paintSeg(o, chipP, vec2( 2.1, -5.2), vec2( 2.1, 5.2), 0.72, traceCol, traceEm, 1.00);
+    paintSeg(o, bp, vec2(-2.8,  1.6), vec2(-7.8,  3.2), 0.80, traceCol, traceEm, 1.00);
+    paintSeg(o, bp, vec2(-2.8, -1.6), vec2(-7.0, -2.8), 0.80, traceCol, traceEm, 1.00);
+    paintSeg(o, bp, vec2( 3.6,  1.6), vec2( 7.8,  3.6), 0.80, traceCol, traceEm, 1.00);
+    paintSeg(o, bp, vec2( 3.6, -1.4), vec2( 7.6, -1.8), 0.80, traceCol, traceEm, 1.00);
+  }
+
+  // Neck spine + shocked shrieking head + skull coil
+  paintSeg(o, p, bodyC + vec2(4.6, 4.2), headC + vec2(-1.2, -2.2), 3.4, shellCol, shellEm, 1.00);
+  paintSeg(o, p, bodyC + vec2(4.4, 4.0), headC + vec2(-0.8, -1.6), 0.85, traceCol, traceEm, 1.00);
+  vec2 hp = p - headC;
+  if (!isBack) {
+    paintSeg(o, p, headC + vec2(4.2,  0.8), headC + vec2(10.2,  3.2), 1.05, shellRim, 1.00, 1.00);
+    paintSeg(o, p, headC + vec2(4.2, -1.4), headC + vec2( 9.8, -3.6), 1.00, shellRim, 1.00, 1.00);
+    vec2 spB = headC + vec2(7.6, -0.2 + sin(f * 2.5) * 0.9);
+    paintShape(o, length(p - spB) - 1.2, p - spB, vec2(1.2, 1.2), goldNode, 0.92, 1.00);
+  }
+  paintSeg(o, hp, vec2(-1.8, 3.8), vec2(-3.2, 8.8), 1.15, shellRim, 1.00, 1.00);
+  paintSeg(o, hp, vec2( 0.6, 4.0), vec2( 0.8, 9.6), 1.20, shellRim, 1.00, 1.00);
+  paintSeg(o, hp, vec2( 2.8, 3.5), vec2( 4.4, 8.0), 1.10, shellRim, 1.00, 1.00);
+
+  float dHead = sdEllipseApprox(hp, vec2(5.4, 5.0));
+  if (dHead <= 0.0) {
+    bool rim = (length(hp / vec2(5.4, 5.0)) > 0.80);
+    paintShape(o, dHead, hp, vec2(5.4, 5.0), rim ? shellRim : shellCol, rim ? 1.00 : shellEm, 1.00);
+    float dBrain = sdBox2D(hp - vec2(0.2, 0.4), vec2(2.2, 1.8));
+    if (dBrain <= 0.0) {
+      paintShape(o, dBrain, hp, vec2(2.2, 1.8), goldNode, 0.95, 1.00);
+    }
+  }
+  return o;
+}
+
+void main() {
+  ivec2 coord = ivec2(gl_FragCoord.xy);
+  ivec2 cell = coord / 64;
+  ivec2 local = coord - cell * 64;
+  vec2 p = vec2(float(local.x) - 32.0, float(local.y) - 8.0);
+  if (abs(p.x) > 25.0 || p.y < -3.0 || p.y > 49.0) {
+    outAlbedo = vec4(0.0);
+    outNormal = vec4(0.5, 0.5, 0.0, 0.0);
+    return;
+  }
+  PixOut cur = emptyPix();
+  bool isBack = (cell.x >= 8);
+  int fr = cell.x & 7;
+  if (cell.y < 3) cur = evalRoboChicken(p, cell.y, isBack, fr);
+  else            cur = evalRoboChickenXray(p, isBack, fr);
   outAlbedo = vec4(sqrt(clamp(cur.col, vec3(0.0), vec3(1.0))), cur.a);
   outNormal = vec4(cur.nxy * 0.5 + 0.5, clamp(cur.em, 0.0, 1.0), clamp(cur.tag, 0.0, 1.0));
 }
@@ -1287,6 +1742,7 @@ export const SPRITE_OUTLINE_FS = `#version 300 es
 precision highp float;
 precision highp int;
 uniform sampler2D uRawAlbedo;
+uniform int uIsChickenAtlas;
 out vec4 outAlbedo;
 
 void main() {
@@ -1305,8 +1761,10 @@ void main() {
     (texelFetch(uRawAlbedo, clamp(coord + ivec2( 0,  1), lo, hi), 0).a > 0.5) ||
     (texelFetch(uRawAlbedo, clamp(coord + ivec2( 0, -1), lo, hi), 0).a > 0.5);
   if (nearSolid) {
-    vec3 outCol = (cell.y >= 3 && cell.y <= 5) ? vec3(0.018, 0.004, 0.008)
-                : ((cell.y == 6 && cell.x < 8) ? vec3(0.006, 0.003, 0.010) : vec3(0.008, 0.014, 0.026));
+    vec3 outCol = (uIsChickenAtlas != 0)
+      ? ((cell.y == 3) ? vec3(0.012, 0.045, 0.080) : vec3(0.008, 0.012, 0.020))
+      : ((cell.y >= 3 && cell.y <= 5) ? vec3(0.018, 0.004, 0.008)
+         : ((cell.y == 6 && cell.x < 8) ? vec3(0.006, 0.003, 0.010) : vec3(0.008, 0.014, 0.026)));
     outAlbedo = vec4(sqrt(outCol), 0.96);
   } else {
     outAlbedo = vec4(0.0);
@@ -1329,6 +1787,7 @@ uniform sampler2D uSandTex;
 uniform float uDt;
 uniform float uTime;
 uniform uint uFrame;
+uniform int uGameMode;
 uniform int uEmitterCount;
 uniform vec4 uEmitPos[16];  // xy = prevPos, zw = pos
 uniform vec4 uEmitMeta[16]; // xy = dir, z = radius, w = strength
@@ -1344,13 +1803,12 @@ vec2 encodeVel(vec2 v)  { return clamp(v / 84.0 + 0.5, 0.0, 1.0); }
 void main() {
   vec2 arenaPos = vUv * vec2(kArenaW, kArenaH);
   float fluidScale = kFluidSize.x / kArenaW;
+  float dtScale = clamp(uDt * 60.0, 0.2, 2.0);
 
-  // Semi-Lagrangian self-advection + gentle curl swirl
   vec2 v0 = decodeVel(texture(uVelTex, vUv).rg);
   vec2 backUv = clamp(vUv - (v0 * uDt) / kFluidSize, vec2(0.002), vec2(0.998));
   vec2 vel = decodeVel(texture(uVelTex, backUv).rg);
 
-  // Local curl confinement from 4 neighbors
   vec2 texel = 1.0 / kFluidSize;
   float vR = decodeVel(texture(uVelTex, clamp(vUv + vec2(texel.x, 0.0), 0.002, 0.998)).rg).y;
   float vL = decodeVel(texture(uVelTex, clamp(vUv - vec2(texel.x, 0.0), 0.002, 0.998)).rg).y;
@@ -1365,45 +1823,59 @@ void main() {
 
   vel *= pow(0.32, uDt);
 
-  // Delicate localized waterfall plunge shimmer strictly inside the splash basin (no diagonal wind jet!)
-  vec2 dFall = arenaPos - vec2(246.0, 72.0);
-  float dFallSq = dot(dFall, dFall);
-  if (dFallSq < 20.0 * 20.0) {
-    float g = exp(-dFallSq / (2.0 * 8.5 * 8.5));
-    vec2 rad = (dFallSq > 1.0) ? (dFall / sqrt(dFallSq)) : vec2(0.0, 1.0);
-    vel += rad * (0.14 * clamp(uDt * 60.0, 0.2, 2.0)) * g * fluidScale;
-  }
+  // Gentle rolling diagonal breeze wafts stale combat smoke & ripples meadow grass cleanly!
+  float gust = 0.5 + 0.5 * sin(arenaPos.x * 0.011 + arenaPos.y * 0.0055 - uTime * 1.15);
+  float breeze = smoothstep(0.42, 0.92, gust);
+  vec2 breezeDir = normalize(vec2(0.90, 0.30 + 0.22 * sin(uTime * 0.32 + arenaPos.y * 0.007)));
+  vel += breezeDir * (0.14 * breeze * dtScale);
 
-  // 6 perimeter brazier updrafts
-  for (int bi = 0; bi < 6; ++bi) {
-    vec2 dB = arenaPos - kBrazierPos[bi];
-    float dSq = dot(dB, dB);
-    if (dSq < 22.0 * 22.0) {
-      float g = exp(-dSq / (2.0 * 9.0 * 9.0));
-      vel += vec2(sin(uTime * 3.2 + float(bi)) * 0.5, -1.25) * g * fluidScale;
+  if (uGameMode == 1) {
+    vec2 dVent = arenaPos - vec2(220.0, 46.0);
+    float dSqV = dot(dVent, dVent);
+    if (dSqV < 24.0 * 24.0) {
+      float g = exp(-dSqV / (2.0 * 10.0 * 10.0));
+      vel += vec2(sin(uTime * 2.5) * 0.4, -0.85) * g * fluidScale * dtScale;
+    }
+    for (int bi = 0; bi < 6; ++bi) {
+      vec2 dB = arenaPos - kBrazierPos[bi];
+      float dSq = dot(dB, dB);
+      if (dSq < 18.0 * 18.0) {
+        float g = exp(-dSq / (2.0 * 7.5 * 7.5));
+        vel += vec2(sin(uTime * 5.0 + float(bi)) * 0.6, -0.95) * g * fluidScale;
+      }
+    }
+  } else {
+    vec2 dFall = arenaPos - vec2(246.0, 72.0);
+    float dFallSq = dot(dFall, dFall);
+    if (dFallSq < 20.0 * 20.0) {
+      float g = exp(-dFallSq / (2.0 * 8.5 * 8.5));
+      vec2 rad = (dFallSq > 1.0) ? (dFall / sqrt(dFallSq)) : vec2(0.0, 1.0);
+      vel += rad * (0.14 * dtScale) * g * fluidScale;
+    }
+    for (int bi = 0; bi < 6; ++bi) {
+      vec2 dB = arenaPos - kBrazierPos[bi];
+      float dSq = dot(dB, dB);
+      if (dSq < 22.0 * 22.0) {
+        float g = exp(-dSq / (2.0 * 9.0 * 9.0));
+        vel += vec2(sin(uTime * 3.2 + float(bi)) * 0.5, -1.25) * g * fluidScale;
+      }
     }
   }
 
-  // Live thermal / steam updrafts from pixel-sand
   vec4 sc = texture(uSandTex, vUv);
   int smat = cellMat(sc);
   int sheat = cellHeat(sc);
   int sflg = cellFlags(sc);
-  if (smat == MAT_FIRE || smat == MAT_EMBER) {
-    float h = float(sheat) / 255.0;
-    float sw = (hashFloat(uvec3(uvec2(gl_FragCoord.xy), uFrame)) - 0.5) * 2.0;
-    vel += vec2(sw * 0.48, -0.75) * h;
-  } else if (smat == MAT_SHORE && sflg == 1 && sheat > 22) {
+  if (smat == MAT_SHORE && sflg == 1 && sheat > 22) {
     float h = float(sheat) / 255.0;
     float sw = (hashFloat(uvec3(uvec2(gl_FragCoord.xy), uFrame + 13u)) - 0.5) * 2.2;
     vel += vec2(sw * 1.15, -2.35) * h;
-  } else if (smat == MAT_WATER && sheat > 64) {
+  } else if (smat == MAT_WATER && sheat > 64 && sflg != 3) {
     float h = float(sheat) / 255.0;
     float sw = (hashFloat(uvec3(uvec2(gl_FragCoord.xy), uFrame + 7u)) - 0.5) * 1.8;
     vel += vec2(sw * 0.65, -1.25) * h;
   }
 
-  // Combat emitters (flat loop, zero nested fbm for fast Windows FXC compile!)
   for (int i = 0; i < 16; ++i) {
     if (i >= uEmitterCount) break;
     vec2 prevP = uEmitPos[i].xy;
@@ -1421,10 +1893,10 @@ void main() {
     float distC = length(fromC);
     vec2 radial = (distC > 1e-4) ? (fromC / distC) : eDir;
 
-    if (kind == EV_FIREBALL_TRAIL) {
+    if (kind == EV_FIREBALL_TRAIL || kind == EV_RICOCHET_TRAIL || kind == EV_WATER_TRAIL) {
       vec2 perp = vec2(-eDir.y, eDir.x);
       float gTight = exp(-(d * d) / (2.0 * (r * 0.42) * (r * 0.42)));
-      vel += (eDir * 14.0 + perp * sign(dot(fromC, perp)) * 4.5) * gTight * str * fluidScale;
+      vel += (eDir * 15.0 + perp * sign(dot(fromC, perp)) * 4.8) * gTight * str * fluidScale;
     } else if (kind == EV_FIREBALL_EXPLODE || kind == EV_PLAYER_HIT) {
       float turb = 0.50 + 0.85 * valueNoise(arenaPos * 0.095 + vec2(curP.x * 0.07, -curP.y * 0.07));
       float ring = exp(-pow((distC - r * 0.46) / (r * 0.32), 2.0)) * turb;
@@ -1438,12 +1910,16 @@ void main() {
       float ring = exp(-pow((distC - r * 0.58) / (r * 0.32), 2.0));
       vec2 tang = vec2(-radial.y, radial.x);
       vel += (radial * 44.0 * (g + ring) + tang * 22.0 * ring) * str * fluidScale;
-    } else if (kind == EV_HEART_PICKUP) {
-      float ring = exp(-pow((distC - r * 0.58) / (r * 0.34), 2.0));
-      vec2 tang = vec2(-radial.y, radial.x);
-      vel += (radial * 34.0 * (g + ring) + tang * 22.0 * ring) * str * fluidScale;
-    } else if (kind == EV_NPC_DEATH) {
-      vel += (radial * 29.0 + eDir * 12.0) * g * str * fluidScale;
+    } else if (kind == EV_HEART_PICKUP || kind == EV_PICKUP_TREASURE || kind == EV_PICKUP_ATTACK ||
+               kind == EV_PICKUP_CONTROL || kind == EV_PICKUP_TEMPO) {
+      float ring = exp(-pow((distC - r * 0.55) / (r * 0.34), 2.0));
+      vel += radial * 32.0 * (g + ring * 0.75) * str * fluidScale;
+    } else if (kind == EV_NPC_DEATH || kind == EV_SHORT_CIRCUIT) {
+      vel += (radial * 26.0 + eDir * 12.0) * g * str * fluidScale;
+    } else if (kind == EV_RAIN_FALL) {
+      if (distC < r * 1.15) {
+        vel += vec2(-3.2, 1.4) * smoothstep(r * 1.15, r * 0.2, distC) * fluidScale;
+      }
     } else if (kind == EV_WATER_EVAPORATE) {
       if (distC < r * 1.12 && evalWaterSdf(arenaPos) < 8.0) {
         float wFade = smoothstep(r * 1.12, r * 0.25, distC);
@@ -1484,7 +1960,6 @@ void main() {
 
 // ============================================================================
 // 5. Fluid Dye Advection + Smoke/Fire/Steam Injection (240x135 RGBA8)
-//    RGBA = dye / 4.0 (range [0, 4.0])
 // ============================================================================
 export const FLUID_DYE_FS = `#version 300 es
 precision highp float;
@@ -1497,6 +1972,7 @@ uniform sampler2D uDyeTex;
 uniform sampler2D uSandTex;
 uniform float uDt;
 uniform float uTime;
+uniform int uGameMode;
 uniform int uEmitterCount;
 uniform vec4 uEmitPos[16];
 uniform vec4 uEmitMeta[16];
@@ -1513,49 +1989,61 @@ void main() {
   vec2 vel = decodeVel(texture(uVelTex, vUv).rg);
   vec2 backUv = clamp(vUv - (vel * uDt) / kFluidSize, vec2(0.002), vec2(0.998));
   vec4 dye = texture(uDyeTex, backUv) * 4.0;
-  dye *= pow(0.22, uDt);
-
-  // Delicate localized waterfall plunge mist strictly inside the splash basin
-  vec2 dFall = arenaPos - vec2(246.0, 72.0);
-  float dFallSq = dot(dFall, dFall);
-  if (dFallSq < 20.0 * 20.0) {
-    float g = exp(-dFallSq / (2.0 * 8.5 * 8.5));
-    float dtS = clamp(uDt * 60.0, 0.2, 2.0);
-    dye.rgb += vec3(0.06, 0.16, 0.21) * g * (0.025 * dtS);
-    dye.a   += (0.015 * dtS) * g;
+  float dtS = clamp(uDt * 60.0, 0.2, 2.0);
+  if (uGameMode == 1) {
+    dye.rgb *= pow(0.10, uDt);
+    dye.a   *= pow(0.32, uDt);
+  } else {
+    dye *= pow(0.22, uDt);
   }
 
-  // 6 perimeter brazier ember plumes
-  for (int bi = 0; bi < 6; ++bi) {
-    vec2 dB = arenaPos - kBrazierPos[bi];
-    float dSq = dot(dB, dB);
-    if (dSq < 22.0 * 22.0) {
-      float g = exp(-dSq / (2.0 * 9.0 * 9.0));
-      float flick = 0.75 + 0.25 * sin(uTime * 9.0 + float(bi) * 2.1);
-      dye.rgb += vec3(0.32, 0.11, 0.02) * g * flick * 0.22;
-      dye.a   += 0.14 * g;
+  if (uGameMode == 1) {
+    vec2 dVent = arenaPos - vec2(220.0, 46.0);
+    float dSqV = dot(dVent, dVent);
+    if (dSqV < 24.0 * 24.0) {
+      float g = exp(-dSqV / (2.0 * 10.0 * 10.0));
+      dye.rgb += vec3(0.08, 0.18, 0.28) * g * (0.04 * dtS);
+      dye.a   += (0.03 * dtS) * g;
+    }
+    for (int bi = 0; bi < 6; ++bi) {
+      vec2 dB = arenaPos - kBrazierPos[bi];
+      float dSq = dot(dB, dB);
+      if (dSq < 18.0 * 18.0) {
+        float g = exp(-dSq / (2.0 * 7.5 * 7.5));
+        float flick = 0.65 + 0.35 * sin(uTime * 18.0 + float(bi) * 2.7);
+        dye.rgb += (((bi & 1) == 0) ? vec3(0.06, 0.26, 0.52) : vec3(0.28, 0.18, 0.04)) * g * flick * 0.18;
+        dye.a   += 0.05 * g;
+      }
+    }
+  } else {
+    vec2 dFall = arenaPos - vec2(246.0, 72.0);
+    float dFallSq = dot(dFall, dFall);
+    if (dFallSq < 20.0 * 20.0) {
+      float g = exp(-dFallSq / (2.0 * 8.5 * 8.5));
+      dye.rgb += vec3(0.06, 0.16, 0.21) * g * (0.025 * dtS);
+      dye.a   += (0.015 * dtS) * g;
+    }
+    for (int bi = 0; bi < 6; ++bi) {
+      vec2 dB = arenaPos - kBrazierPos[bi];
+      float dSq = dot(dB, dB);
+      if (dSq < 22.0 * 22.0) {
+        float g = exp(-dSq / (2.0 * 9.0 * 9.0));
+        float flick = 0.75 + 0.25 * sin(uTime * 9.0 + float(bi) * 2.1);
+        dye.rgb += vec3(0.32, 0.11, 0.02) * g * flick * 0.22;
+        dye.a   += 0.14 * g;
+      }
     }
   }
 
-  // Live fire, ember, evaporated steaming riverbed, & boiling/electrified water plumes
   vec4 sc = texture(uSandTex, vUv);
   int smat = cellMat(sc);
   int sheat = cellHeat(sc);
-  int saux = cellAux6(sc);
   int sflg = cellFlags(sc);
-  if (smat == MAT_FIRE) {
-    float h = float(sheat) / 255.0;
-    dye.rgb += vec3(0.42, 0.14, 0.025) * h * 0.34;
-    dye.a   += 0.26 * h;
-  } else if (smat == MAT_EMBER) {
-    float h = float(sheat) / 255.0;
-    dye.rgb += ((saux == 62) ? vec3(0.08, 0.24, 0.38) : vec3(0.09, 0.08, 0.10)) * h * 0.22;
-    dye.a   += 0.12 * h;
-  } else if (smat == MAT_SHORE && sflg == 1 && sheat > 22) {
+  if (smat == MAT_SHORE && sflg == 1 && sheat > 22) {
     float h = float(sheat) / 255.0;
     dye.rgb += vec3(0.54, 0.62, 0.68) * h * 0.42;
     dye.a   += 0.46 * h;
-  } else if (smat == MAT_WATER && sheat > 64) {
+  } else if (smat == MAT_WATER && sheat > 64 && sflg != 3) {
     float h = float(sheat) / 255.0;
     dye.rgb += ((sflg == 2) ? vec3(0.10, 0.38, 0.58) : vec3(0.26, 0.34, 0.40)) * h * 0.25;
     dye.a   += 0.24 * h;
@@ -1579,6 +2067,14 @@ void main() {
       float gTight = exp(-(d * d) / (2.0 * (r * 0.42) * (r * 0.42)));
       dye.rgb += vec3(1.85, 0.46, 0.07) * gTight * str;
       dye.a   += 0.72 * gTight * str;
+    } else if (kind == EV_RICOCHET_TRAIL) {
+      float gTight = exp(-(d * d) / (2.0 * (r * 0.45) * (r * 0.45)));
+      dye.rgb += vec3(0.42, 1.85, 2.95) * gTight * str;
+      dye.a   += 0.85 * gTight * str;
+    } else if (kind == EV_WATER_TRAIL) {
+      float gTight = exp(-(d * d) / (2.0 * (r * 0.45) * (r * 0.45)));
+      dye.rgb += vec3(0.28, 1.35, 2.35) * gTight * str;
+      dye.a   += 0.55 * gTight * str;
     } else if (kind == EV_FIREBALL_EXPLODE || kind == EV_PLAYER_HIT) {
       float turb = 0.50 + 0.85 * valueNoise(arenaPos * 0.095 + vec2(curP.x * 0.07, -curP.y * 0.07));
       float ring = exp(-pow((distC - r * 0.46) / (r * 0.32), 2.0)) * turb;
@@ -1603,11 +2099,27 @@ void main() {
       float ring = exp(-pow((distC - r * 0.58) / (r * 0.34), 2.0));
       dye.rgb += mix(vec3(2.8, 1.95, 0.36), vec3(2.6, 0.35, 0.72), ring) * (g + ring * 0.85) * str;
       dye.a   += 1.50 * (g + ring * 0.55) * str;
+    } else if (kind == EV_PICKUP_TREASURE || kind == EV_PICKUP_ATTACK ||
+               kind == EV_PICKUP_CONTROL || kind == EV_PICKUP_TEMPO) {
+      float ring = exp(-pow((distC - r * 0.52) / (r * 0.32), 2.0));
+      vec3 cIn = (kind == EV_PICKUP_TREASURE) ? vec3(2.45, 1.72, 0.24)
+               : ((kind == EV_PICKUP_ATTACK)  ? vec3(2.40, 0.48, 0.10)
+               : ((kind == EV_PICKUP_CONTROL) ? vec3(0.45, 1.95, 2.70) : vec3(0.32, 2.20, 1.15)));
+      vec3 cOut = (kind == EV_PICKUP_TREASURE) ? vec3(0.72, 0.42, 0.08)
+                : ((kind == EV_PICKUP_ATTACK)  ? vec3(0.24, 0.85, 1.15)
+                : ((kind == EV_PICKUP_CONTROL) ? vec3(0.22, 0.52, 0.95) : vec3(0.88, 0.28, 1.45)));
+      dye.rgb += mix(cIn, cOut, smoothstep(0.22, 0.88, distC / max(r, 1.0))) * (g + ring * 0.58) * str * 0.88;
+      dye.a   += 1.25 * (g + ring * 0.55) * str;
+    } else if (kind == EV_SHORT_CIRCUIT) {
+      float turb = 0.55 + 0.75 * valueNoise(arenaPos * 0.12 + vec2(curP.y * 0.09, -curP.x * 0.07));
+      float core = exp(-(distC * distC) / (2.0 * (r * 0.52) * (r * 0.52)));
+      dye.rgb += vec3(0.16, 0.75, 1.45) * core * str * 0.42;
+      dye.a   += 2.45 * core * turb * str;
     } else if (kind == EV_NPC_DEATH) {
       float turb = 0.48 + 0.88 * valueNoise(arenaPos * 0.09 + vec2(curP.y * 0.08, curP.x * 0.05));
       float ring = exp(-pow((distC - r * 0.52) / (r * 0.34), 2.0)) * turb;
       dye.rgb += mix(vec3(1.95, 0.34, 0.05), vec3(0.42, 0.16, 0.10), smoothstep(0.25, 0.90, distC / max(r, 1.0))) * (g + ring * 0.55) * str;
-      dye.a   += 1.75 * (g + ring * 0.65) * turb * str;
+      dye.a   += 1.55 * (g + ring * 0.58) * turb * str;
     } else if (kind == EV_WATER_EVAPORATE) {
       if (distC < r * 1.12 && evalWaterSdf(arenaPos) < 8.0) {
         float wFade = smoothstep(r * 1.12, r * 0.25, distC);
@@ -1635,8 +2147,8 @@ void main() {
         dye.a   += 1.35 * (fg + fring * 0.55) * str;
       }
     } else if (kind == EV_FOOTSTEP) {
-      dye.rgb += vec3(0.14, 0.13, 0.10) * g * str;
-      dye.a   += 0.26 * g * str;
+      dye.rgb += vec3(0.10, 0.09, 0.08) * g * str;
+      dye.a   += 0.18 * g * str;
     }
   }
 
@@ -1648,10 +2160,10 @@ void main() {
 `;
 
 // ============================================================================
-// 6. Live Pixel-Sand Cellular Automaton (640x360 RGBA8 ping-pong)
-//    - Priority EV_WATER_EVAPORATE pass -> flash-dried steaming riverbed
-//    - Strictly downstream waterfall refill wave from plunge (238, 74)
-//    - Electric cyan water arc propagation, fire/ember/ash evolution, regrowth
+// 6. Live Pixel-Sand CA (640x360 RGBA8 ping-pong)
+//    - Clean Mode A Meadow: ZERO grass fire/scorch/dirt footprints! Water boils/evaporates & refills!
+//    - Post-kill loose flecks drift visibly on the gentle breeze and vanish completely (~1.2-2.6s)
+//    - Mode B: natural rainstorm puddles ("charquitos") + electrified cyan arcing + fast drying
 // ============================================================================
 export const SAND_CA_FS = `#version 300 es
 precision highp float;
@@ -1664,7 +2176,9 @@ uniform sampler2D uGroundBaseTex;
 uniform sampler2D uVelTex;
 uniform ivec2 uSandDim;
 uniform float uDt;
+uniform float uTime;
 uniform uint uFrame;
+uniform int uGameMode;
 uniform int uEmitterCount;
 uniform vec4 uEmitPos[16];
 uniform vec4 uEmitMeta[16];
@@ -1672,10 +2186,9 @@ uniform int uEmitKind[16];
 
 ${COMMON_GLSL}
 
-bool isInert(int m)     { return (m == MAT_CLIFF || m == MAT_SKULL); }
-bool isAnchored(int m)  { return isInert(m) || m == MAT_WATER || m == MAT_STONE_TILE || m == MAT_RUNE || m == MAT_SHORE; }
-bool isFlammable(int m) { return (m == MAT_GRASS || m == MAT_BUSH || m == MAT_MOSS); }
-bool isLoose(int m)     { return (m == MAT_EMBER || m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER); }
+bool isInert(int m)    { return (m == MAT_CLIFF || m == MAT_SKULL); }
+bool isAnchored(int m) { return isInert(m) || m == MAT_WATER || m == MAT_STONE_TILE || m == MAT_RUNE || m == MAT_SHORE || m == MAT_BUSH || m == MAT_MOSS; }
+bool isLoose(int m)    { return (m == MAT_EMBER || m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER); }
 
 float organicBlastNormD(vec2 arenaPos, vec2 center, vec2 blastDir, float baseR) {
   vec2 rel = arenaPos - center;
@@ -1717,7 +2230,7 @@ void main() {
   float rnd2 = float((h >> 16u) & 0xFFFFu) / 65536.0;
   float dtScale = clamp(uDt * 60.0, 0.20, 2.2);
 
-  // --- 1. Emitters (single flat 16-iter loop; CPU pre-sorts EV_WATER_EVAPORATE first!) ---
+  // --- 1. Emitters (clean ground: water & stone/runes react; grass NEVER burns or scars!) ---
   if (!isInert(mat) && uEmitterCount > 0) {
     for (int i = 0; i < 16; ++i) {
       if (i >= uEmitterCount) break;
@@ -1741,7 +2254,8 @@ void main() {
 
       if (mat == MAT_RUNE) {
         if (kind != EV_FOOTSTEP && normD < 1.35) {
-          cell = packCell(MAT_RUNE, 255, shade, aux6, (kind == EV_REVIVE_EXPLOSION) ? 2 : 1);
+          int rf = (kind == EV_REVIVE_EXPLOSION || kind == EV_RICOCHET_TRAIL || kind == EV_SHORT_CIRCUIT) ? 2 : 1;
+          cell = packCell(MAT_RUNE, 255, shade, aux6, rf);
           break;
         }
         continue;
@@ -1755,23 +2269,6 @@ void main() {
             cell = packCell(MAT_WATER, 225, shade, aux6, 1); break;
           } else if (mat == MAT_STONE_TILE) {
             cell = packCell(MAT_STONE_TILE, int(clamp((1.0 - normD / trailR) * 195.0, 55.0, 205.0)), shade, aux6, 1); break;
-          } else if (mat == MAT_BUSH) {
-            if (rnd < 0.56) {
-              cell = packCell(MAT_FIRE, int(clamp(165.0 + 75.0 * rnd + (1.0 - normD / trailR) * 20.0, 145.0, 250.0)), shade, aux6, 1); break;
-            }
-          } else if (mat == MAT_GRASS || mat == MAT_MOSS) {
-            float patchN = valueNoise(arenaPos * 0.26 + vec2(11.3, 4.9));
-            if (normD < trailR * 0.62) {
-              if (patchN > 0.46 && rnd < 0.26) {
-                cell = packCell(MAT_FIRE, int(clamp(145.0 + 75.0 * rnd, 125.0, 232.0)), shade, aux6, 1); break;
-              } else if (rnd < 0.44) {
-                cell = packCell(MAT_SCORCH, int(125.0 + 55.0 * rnd), int(30.0 + 36.0 * rnd), aux6, 0); break;
-              }
-            } else if (rnd < 0.16 * edgeN) {
-              cell = packCell(MAT_FIRE, int(clamp(130.0 + 70.0 * rnd, 115.0, 215.0)), shade, aux6, 1); break;
-            }
-          } else if (normD < trailR * 0.52 && rnd < 0.16) {
-            cell = packCell(MAT_FIRE, int(clamp(135.0 + 70.0 * rnd, 110.0, 215.0)), shade, aux6, 1); break;
           }
         }
       } else if (kind == EV_FIREBALL_EXPLODE || kind == EV_PLAYER_HIT || kind == EV_CHAOS_EXPLOSION) {
@@ -1786,79 +2283,105 @@ void main() {
             break;
           } else if (mat == MAT_STONE_TILE) {
             cell = packCell(MAT_STONE_TILE, int(clamp(falloff * 245.0, 60.0, 250.0)), shade, aux6, 1); break;
-          } else if (splatD < 0.56 && rnd < 0.72 * falloff + 0.14) {
-            cell = packCell(MAT_SCORCH, int(190.0 * falloff), int(38.0 + 38.0 * rnd), aux6, 0); break;
-          } else if (rnd < 0.78 * falloff) {
-            cell = packCell(MAT_FIRE, int(195.0 + 58.0 * rnd), shade, aux6, 1); break;
-          } else if (rnd < 0.92 * falloff) {
-            cell = packCell(MAT_ASH, 0, int(55.0 + 90.0 * rnd), aux6, 0); break;
           }
         }
-      } else if (kind == EV_REVIVE_EXPLOSION) {
-        if (normD < 1.15) {
+      } else if (kind == EV_REVIVE_EXPLOSION || kind == EV_RICOCHET_TRAIL) {
+        if (normD < 1.10) {
           if (mat == MAT_WATER) {
             cell = packCell(MAT_WATER, 255, shade, aux6, 2); break;
           } else if (mat == MAT_STONE_TILE) {
-            cell = packCell(MAT_STONE_TILE, 240, shade, aux6, 2); break;
-          } else if (normD < 0.42 && rnd < 0.75) {
-            cell = packCell(MAT_SCORCH, int(180.0 * (1.0 - normD)), int(45.0 + 40.0 * rnd), aux6, 0); break;
-          } else if (rnd < 0.72) {
-            cell = packCell(MAT_EMBER, int(215.0 + 40.0 * rnd), int(200.0 + 55.0 * rnd), 62, 1); break;
+            cell = packCell(MAT_STONE_TILE, 225, shade, aux6, 2); break;
           }
         }
-      } else if (kind == EV_HEART_PICKUP) {
-        if (normD < 1.0 && normD > 0.28 && mat != MAT_WATER && rnd < 0.42) {
-          cell = packCell(MAT_EMBER, int(205.0 + 50.0 * rnd), 245, 63, 1); break;
+      } else if (kind == EV_HEART_PICKUP || kind == EV_PICKUP_TREASURE || kind == EV_PICKUP_ATTACK ||
+                 kind == EV_PICKUP_CONTROL || kind == EV_PICKUP_TEMPO) {
+        if (normD < 1.0 && normD > 0.25) {
+          int wFlag = (kind == EV_PICKUP_CONTROL || kind == EV_PICKUP_ATTACK) ? 2 : 1;
+          if (mat == MAT_WATER) {
+            cell = packCell(MAT_WATER, 235, shade, aux6, wFlag); break;
+          } else if (mat == MAT_STONE_TILE) {
+            cell = packCell(MAT_STONE_TILE, 210, shade, aux6, wFlag); break;
+          }
         }
       } else if (kind == EV_NPC_DEATH) {
+        // Clean meadow: ONLY light wind-swept ash & armor flecks (zero fire, zero black scorch!)
         vec2 bDir = uEmitMeta[i].xy;
         vec2 blastCenter = curP + bDir * (r * 0.24);
-        float splatD = organicBlastNormD(arenaPos, blastCenter, bDir, r * 1.32);
-        if (splatD < 1.20 && mat != MAT_WATER && mat != MAT_RUNE) {
-          float falloff = clamp(1.0 - splatD * 0.80, 0.0, 1.0);
+        float splatD = organicBlastNormD(arenaPos, blastCenter, bDir, r * 1.18);
+        if (splatD < 1.12 && mat != MAT_WATER && mat != MAT_RUNE && mat != MAT_BUSH) {
+          float falloff = clamp(1.0 - splatD * 0.84, 0.0, 1.0);
           float grainMask = valueNoise(arenaPos * 0.34 + curP * 0.17);
-          if (rnd < 0.48 * falloff && grainMask > 0.30) {
-            cell = packCell(MAT_ASH, 0, int(56.0 + 115.0 * rnd), aux6, 0); break;
-          } else if (rnd < 0.70 * falloff && grainMask > 0.46) {
-            int isCrimson = (rnd < 0.58 * falloff) ? 60 : 10;
-            cell = packCell(MAT_ARMOR_SHARD, int(110.0 + 70.0 * rnd), int(120.0 + 110.0 * rnd), isCrimson, 0); break;
-          } else if (mat != MAT_STONE_TILE && splatD < 0.72 && rnd < 0.80 * falloff) {
-            cell = packCell(MAT_FIRE, int(165.0 + 85.0 * rnd), shade, aux6, 1); break;
-          } else if (mat != MAT_STONE_TILE && splatD < 0.44 && rnd < 0.88 * falloff) {
-            cell = packCell(MAT_SCORCH, 130, int(36.0 + 42.0 * rnd), aux6, 0); break;
+          if (rnd < 0.22 * falloff && grainMask > 0.38) {
+            cell = packCell(MAT_ASH, 0, int(68.0 + 108.0 * rnd), aux6, 0); break;
+          } else if (rnd < 0.35 * falloff && grainMask > 0.54) {
+            int isCrimson = (rnd < 0.55 * falloff) ? 60 : 10;
+            cell = packCell(MAT_ARMOR_SHARD, int(24.0 + 28.0 * rnd), int(125.0 + 105.0 * rnd), isCrimson, 0); break;
+          }
+        }
+      } else if (kind == EV_RAIN_FALL) {
+        float pLarge = fbm(arenaPos * 0.028 + vec2(3.7, 8.1));
+        float pMed   = valueNoise(arenaPos * 0.082 + vec2(11.4, 2.3));
+        float pField = pLarge * 0.68 + pMed * 0.32;
+        float edgeFade = smoothstep(1.06, 0.32, normD);
+        float puddleThresh = mix(0.74, 0.56, edgeFade);
+        if (pField > puddleThresh) {
+          float depth01 = clamp((pField - puddleThresh) / 0.28, 0.0, 1.0) * edgeFade;
+          int targetHeat = int(clamp(140.0 + depth01 * 108.0, 128.0, 248.0));
+          int depthAux   = int(clamp(10.0 + depth01 * 42.0, 8.0, 54.0));
+          if (mat == MAT_WATER) {
+            int nextFlg = (flags == 2) ? 2 : 3;
+            cell = packCell(MAT_WATER, max(heat, targetHeat), shade, max(aux6, depthAux), nextFlg); break;
+          } else if (rnd < (0.28 + 0.45 * depth01)) {
+            cell = packCell(MAT_WATER, targetHeat, shade, depthAux, 3); break;
+          }
+        }
+      } else if (kind == EV_WATER_TRAIL) {
+        float edgeN = valueNoise(arenaPos * 0.22 + vec2(3.1, 7.7));
+        float trailR = 0.44 + 0.24 * edgeN;
+        if (normD < trailR && mat != MAT_RUNE && edgeN > 0.46 && rnd < 0.34) {
+          cell = packCell(MAT_WATER, int(125.0 + 45.0 * edgeN), shade, int(14.0 + 18.0 * edgeN), 3); break;
+        }
+      } else if (kind == EV_SHORT_CIRCUIT) {
+        float splatD = organicBlastNormD(arenaPos, curP, uEmitMeta[i].xy, r * 1.16);
+        if (splatD < 1.18) {
+          float falloff = clamp(1.0 - splatD * 0.80, 0.0, 1.0);
+          if (mat == MAT_WATER) {
+            cell = packCell(MAT_WATER, 255, shade, aux6, 2); break;
+          }
+          float grainMask = valueNoise(arenaPos * 0.34 + curP * 0.17);
+          if (splatD < 0.42 && rnd < 0.52 * falloff + 0.10) {
+            cell = packCell(MAT_SCORCH, int(85.0 * falloff), int(18.0 + 26.0 * rnd), aux6, 0); break;
+          } else if (rnd < 0.36 * falloff && grainMask > 0.34) {
+            cell = packCell(MAT_ASH, 0, int(26.0 + 55.0 * rnd), aux6, 0); break;
+          } else if (rnd < 0.48 * falloff && grainMask > 0.52) {
+            int isAccent = (rnd < 0.65 * falloff) ? 60 : 10;
+            cell = packCell(MAT_ARMOR_SHARD, int(24.0 + 30.0 * rnd), int(135.0 + 100.0 * rnd), isAccent, 0); break;
           }
         }
       } else if (kind == EV_LOL_FLASH) {
         float fd = min(length(arenaPos - prevP), length(arenaPos - curP));
-        if (fd < r * 0.88 && rnd < 0.48) {
-          cell = (mat == MAT_WATER) ? packCell(MAT_WATER, 225, shade, aux6, 1)
-                                    : packCell(MAT_EMBER, int(215.0 + 40.0 * rnd), 250, 63, 1);
-          break;
+        if (fd < r * 0.88) {
+          if (mat == MAT_WATER) { cell = packCell(MAT_WATER, 225, shade, aux6, 1); break; }
+          if (mat == MAT_STONE_TILE) { cell = packCell(MAT_STONE_TILE, 210, shade, aux6, 1); break; }
         }
       } else if (kind == EV_FLASH_ORIGIN || kind == EV_FLASH_DEST) {
         vec2 fp = (kind == EV_FLASH_ORIGIN) ? prevP : curP;
         float fd = length(arenaPos - fp);
-        if (fd < r * 0.92 && abs(fd - r * 0.55) < r * 0.34 && rnd < 0.45) {
-          cell = (mat == MAT_WATER) ? packCell(MAT_WATER, 240, shade, aux6, 1)
-                                    : packCell(MAT_EMBER, int(200.0 + 55.0 * rnd), int(200.0 + 55.0 * rnd), 63, 1);
-          break;
-        }
-      } else if (kind == EV_FOOTSTEP) {
-        if (normD < 0.85 && mat == MAT_GRASS && rnd < 0.22) {
-          cell = packCell(MAT_DIRT, 0, int(90.0 + 55.0 * rnd), aux6, 0); break;
+        if (fd < r * 0.92 && abs(fd - r * 0.55) < r * 0.34) {
+          if (mat == MAT_WATER) { cell = packCell(MAT_WATER, 240, shade, aux6, 1); break; }
+          if (mat == MAT_STONE_TILE) { cell = packCell(MAT_STONE_TILE, 215, shade, aux6, 1); break; }
         }
       }
     }
   }
 
-  // Re-unpack after emitters
   mat   = cellMat(cell);
   heat  = cellHeat(cell);
   shade = cellShade(cell);
   aux6  = cellAux6(cell);
   flags = cellFlags(cell);
 
-  // --- 2. Neighborhood scan (4 cardinal + NW upstream) ---
+  // --- 2. Neighborhood scan ---
   vec4 nW  = readCell(coord + ivec2(-1,  0));
   vec4 nE  = readCell(coord + ivec2( 1,  0));
   vec4 nN  = readCell(coord + ivec2( 0, -1));
@@ -1868,41 +2391,35 @@ void main() {
   int mW = cellMat(nW), mE = cellMat(nE), mN = cellMat(nN), mS = cellMat(nS), mNW = cellMat(nNW);
   bool touchesWater = (mW == MAT_WATER || mE == MAT_WATER || mN == MAT_WATER || mS == MAT_WATER);
 
-  int maxFireHeat = 0;
-  if (mW == MAT_FIRE) maxFireHeat = max(maxFireHeat, cellHeat(nW));
-  if (mE == MAT_FIRE) maxFireHeat = max(maxFireHeat, cellHeat(nE));
-  if (mN == MAT_FIRE) maxFireHeat = max(maxFireHeat, cellHeat(nN));
-  if (mS == MAT_FIRE) maxFireHeat = max(maxFireHeat, cellHeat(nS));
-
   int maxElecHeat = 0;
   if (mW == MAT_WATER && cellFlags(nW) == 2) maxElecHeat = max(maxElecHeat, cellHeat(nW));
   if (mE == MAT_WATER && cellFlags(nE) == 2) maxElecHeat = max(maxElecHeat, cellHeat(nE));
   if (mN == MAT_WATER && cellFlags(nN) == 2) maxElecHeat = max(maxElecHeat, cellHeat(nN));
   if (mS == MAT_WATER && cellFlags(nS) == 2) maxElecHeat = max(maxElecHeat, cellHeat(nS));
 
-  // --- 3. Cell Evolution ---
+  // --- 3. Cell Evolution (ZERO fire spread onto flora!) ---
   if (mat == MAT_FIRE) {
-    if (touchesWater) {
-      cell = packCell(MAT_ASH, 40, 70, aux6, 0);
-    } else {
-      int cool = int(max(1.0, (4.2 + 7.5 * rnd) * dtScale));
-      if (heat <= cool) cell = packCell(MAT_EMBER, int(160.0 + 75.0 * rnd), shade, aux6, 0);
-      else              cell = packCell(MAT_FIRE, heat - cool, shade, aux6, flags);
-    }
+    int cool = int(max(1.0, (4.2 + 5.2 * rnd) * dtScale));
+    cell = (touchesWater || heat <= cool) ? packCell(MAT_ASH, 0, int(58.0 + 55.0 * rnd), aux6, 0)
+                                          : packCell(MAT_FIRE, heat - cool, shade, aux6, flags);
   } else if (mat == MAT_EMBER) {
-    if (touchesWater) {
-      cell = packCell(MAT_ASH, 20, 60, aux6, 0);
-    } else {
-      int cool = int(max(1.0, (2.4 + 4.0 * rnd) * dtScale));
-      if (heat <= cool) cell = packCell(MAT_ASH, 0, int(45.0 + 45.0 * rnd), aux6, 0);
-      else              cell = packCell(MAT_EMBER, heat - cool, shade, aux6, flags);
-    }
+    int cool = int(max(1.0, (3.6 + 4.4 * rnd) * dtScale));
+    cell = (touchesWater || heat <= cool) ? packCell(MAT_ASH, 0, int(52.0 + 50.0 * rnd), aux6, 0)
+                                          : packCell(MAT_EMBER, heat - cool, shade, aux6, flags);
   } else if (mat == MAT_WATER) {
     if (maxElecHeat > 28 && heat < maxElecHeat - 10) {
       cell = packCell(MAT_WATER, maxElecHeat - 10, shade, aux6, 2);
     } else if (flags == 2) {
       int cool = int(max(1.0, 9.0 * dtScale));
-      cell = (heat <= cool) ? packCell(MAT_WATER, 0, shade, aux6, 0) : packCell(MAT_WATER, heat - cool, shade, aux6, 2);
+      if (heat <= cool) {
+        cell = (uGameMode == 1) ? packCell(MAT_WATER, 95, shade, aux6, 3) : packCell(MAT_WATER, 0, shade, aux6, 0);
+      } else {
+        cell = packCell(MAT_WATER, heat - cool, shade, aux6, 2);
+      }
+    } else if (flags == 3) {
+      int cool = int(max(1.0, 2.65 * dtScale));
+      int nh = max(0, heat - cool);
+      cell = packCell(MAT_WATER, nh, shade, aux6, 3);
     } else {
       int cool = int(max(1.0, 3.2 * dtScale));
       int nh = max(0, heat - cool);
@@ -1920,32 +2437,36 @@ void main() {
     int cool = int(max(1.0, 3.0 * dtScale));
     int nh = max(64, heat - cool);
     cell = packCell(MAT_RUNE, nh, shade, aux6, (nh > 70) ? flags : 0);
-  } else if (mat == MAT_SCORCH && heat > 1 && rnd < 0.35 * dtScale) {
-    cell = packCell(MAT_SCORCH, heat - 1, shade, aux6, 0);
-  } else if (isFlammable(mat) && maxFireHeat > 95) {
-    float chance = (mat == MAT_BUSH ? 0.24 : (mat == MAT_MOSS ? 0.09 : 0.065)) * dtScale;
-    if (rnd < chance) {
-      cell = packCell(MAT_FIRE, int((mat == MAT_BUSH ? 185.0 : 155.0) + 65.0 * rnd), shade, aux6, 1);
-    }
+  } else if (mat == MAT_SCORCH && heat > 0) {
+    int cool = int(max(1.0, 3.2 * dtScale));
+    cell = packCell(MAT_SCORCH, max(0, heat - cool), shade, aux6, 0);
+  } else if (mat == MAT_ARMOR_SHARD && heat > 0) {
+    int cool = int(max(1.0, 5.2 * dtScale));
+    cell = packCell(MAT_ARMOR_SHARD, max(0, heat - cool), shade, aux6, 0);
   }
 
-  // --- 3b. Fluid-coupled Ash & Shard Scattering (footstep kicks & blast wakes!) ---
+  // --- 3b. Gentle rolling breeze carries loose post-kill flecks downwind ---
+  float gustNoise = valueNoise(arenaPos * 0.008 + vec2(-uTime * 0.16, uTime * 0.07));
+  float gustWave  = 0.5 + 0.5 * sin(arenaPos.x * 0.011 + arenaPos.y * 0.0055 - uTime * 1.15 + gustNoise * 4.2);
+  float breezeStrength = smoothstep(0.38, 0.90, gustWave);
+  vec2 breezeDir = normalize(vec2(0.90, 0.30 + 0.22 * sin(uTime * 0.32 + arenaPos.y * 0.007)));
   {
     vec2 fVel = (texture(uVelTex, vUv).rg - 0.5) * 84.0;
-    float fSpd = length(fVel);
-    if (fSpd > 1.85 && !isAnchored(cellMat(cell))) {
+    vec2 effVel = fVel + breezeDir * (1.25 + breezeStrength * 2.65);
+    float effSpd = length(effVel);
+    if (effSpd > 1.10 && !isAnchored(cellMat(cell))) {
       ivec2 stepDir = ivec2(
-        (abs(fVel.x) > abs(fVel.y) * 0.45) ? (fVel.x > 0.0 ? 1 : -1) : 0,
-        (abs(fVel.y) > abs(fVel.x) * 0.45) ? (fVel.y > 0.0 ? 1 : -1) : 0
+        (abs(effVel.x) > abs(effVel.y) * 0.45) ? (effVel.x > 0.0 ? 1 : -1) : 0,
+        (abs(effVel.y) > abs(effVel.x) * 0.45) ? (effVel.y > 0.0 ? 1 : -1) : 0
       );
       if (stepDir != ivec2(0)) {
-        float advProb = clamp((fSpd - 1.65) * 0.11 * dtScale, 0.0, 0.72);
+        float advProb = clamp((effSpd - 0.95) * 0.145 * dtScale, 0.0, 0.72);
         vec4 upwind = readCell(coord - stepDir);
         int upMat = cellMat(upwind);
         int curMat = cellMat(cell);
         if (isLoose(upMat) && !isLoose(curMat) && rnd < advProb) {
           cell = upwind;
-        } else if (isLoose(curMat) && !isAnchored(cellMat(readCell(coord + stepDir))) && rnd < advProb * 0.78) {
+        } else if (isLoose(curMat) && !isAnchored(cellMat(readCell(coord + stepDir))) && rnd < advProb * 0.80) {
           vec4 baseC = texelFetch(uGroundBaseTex, coord, 0);
           if (cellMat(baseC) != MAT_WATER) cell = baseC;
         }
@@ -1953,37 +2474,45 @@ void main() {
     }
   }
 
-  // --- 4. Progressive Downstream Waterfall Refill (never random-regrows MAT_WATER!) ---
+  // --- 4. Mode A Waterfall Refill / Mode B Puddle Evaporation / Per-Pixel Breeze Cleanup ---
   mat = cellMat(cell);
   heat = cellHeat(cell);
-  if (mat != MAT_WATER && mat != MAT_FIRE) {
-    vec4 baseCell = texelFetch(uGroundBaseTex, coord, 0);
-    if (cellMat(baseCell) == MAT_WATER) {
-      vec2 dFall = arenaPos - vec2(238.0, 74.0);
-      bool inFallsPlunge = (dot(dFall, dFall) < 32.0 * 32.0);
-      bool hasUpstream = (mW == MAT_WATER || mN == MAT_WATER || mNW == MAT_WATER);
-      vec2 dUpper = (arenaPos - vec2(268.0, 96.0)) / vec2(68.0, 36.0);
-      vec2 dLower = (arenaPos - vec2(692.0, 404.0)) / vec2(80.0, 42.0);
-      bool inPoolBasin = (dot(dUpper, dUpper) < 1.0) || (dot(dLower, dLower) < 1.0);
+  flags = cellFlags(cell);
+  vec4 baseCell = texelFetch(uGroundBaseTex, coord, 0);
 
-      if (inFallsPlunge && heat < 165) {
-        if (rnd2 < clamp(0.55 * dtScale, 0.12, 0.88)) {
-          cell = packCell(MAT_WATER, 138, cellShade(baseCell), cellAux6(baseCell), 1);
-        }
-      } else if (heat < 110) {
-        float refillProb = hasUpstream
-          ? clamp(0.62 * dtScale, 0.12, 0.86)
-          : ((inPoolBasin && touchesWater) ? clamp(0.28 * dtScale, 0.05, 0.48) : 0.0);
-        if (refillProb > 0.0 && rnd2 < refillProb) {
-          cell = packCell(MAT_WATER, 128, cellShade(baseCell), cellAux6(baseCell), 1);
-        }
+  if (uGameMode == 1 && mat == MAT_WATER && flags == 3 && heat == 0) {
+    cell = baseCell;
+  } else if (uGameMode == 0 && mat != MAT_WATER && mat != MAT_FIRE && cellMat(baseCell) == MAT_WATER) {
+    vec2 dFall = arenaPos - vec2(238.0, 74.0);
+    bool inFallsPlunge = (dot(dFall, dFall) < 32.0 * 32.0);
+    bool hasUpstream = (mW == MAT_WATER || mN == MAT_WATER || mNW == MAT_WATER);
+    vec2 dUpper = (arenaPos - vec2(268.0, 96.0)) / vec2(68.0, 36.0);
+    vec2 dLower = (arenaPos - vec2(692.0, 404.0)) / vec2(80.0, 42.0);
+    bool inPoolBasin = (dot(dUpper, dUpper) < 1.0) || (dot(dLower, dLower) < 1.0);
+
+    if (inFallsPlunge && heat < 165) {
+      if (rnd2 < clamp(0.55 * dtScale, 0.12, 0.88)) {
+        cell = packCell(MAT_WATER, 138, cellShade(baseCell), cellAux6(baseCell), 1);
       }
-    } else if (mat != MAT_EMBER && heat < 24) {
-      bool isDebris = (mat == MAT_ASH || mat == MAT_ARMOR_SHARD);
-      float healRate = isDebris ? 0.014 : 0.055;
-      if (fract(rnd * 61.7 + rnd2 * 19.3) < uDt * healRate) {
-        cell = baseCell;
+    } else if (heat < 110) {
+      float refillProb = hasUpstream
+        ? clamp(0.62 * dtScale, 0.12, 0.86)
+        : ((inPoolBasin && touchesWater) ? clamp(0.28 * dtScale, 0.05, 0.48) : 0.0);
+      if (refillProb > 0.0 && rnd2 < refillProb) {
+        cell = packCell(MAT_WATER, 128, cellShade(baseCell), cellAux6(baseCell), 1);
       }
+    }
+  } else if (mat != MAT_WATER && mat != MAT_FIRE && mat != MAT_EMBER && cellMat(baseCell) != MAT_WATER && cellMat(baseCell) != mat) {
+    float rate = 0.0;
+    if ((mat == MAT_ASH || mat == MAT_ARMOR_SHARD || mat == MAT_AMBER) && heat < 65) {
+      rate = 0.45 + 0.85 * breezeStrength;
+    } else if (mat == MAT_SCORCH && heat < 35) {
+      rate = 0.36 + 0.42 * breezeStrength;
+    } else if (mat == MAT_DIRT) {
+      rate = 0.28 + 0.24 * breezeStrength;
+    }
+    if (rate > 0.0 && fract(rnd * 61.7 + rnd2 * 19.3) < uDt * rate) {
+      cell = baseCell;
     }
   }
 
@@ -2002,6 +2531,7 @@ in vec2 vUv;
 out vec4 outHdr;
 
 uniform sampler2D uSandTex;
+uniform sampler2D uGroundBaseTex;
 uniform sampler2D uLightTex;
 uniform sampler2D uVelTex;
 uniform sampler2D uDyeTex;
@@ -2009,6 +2539,7 @@ uniform sampler2D uDyeTex;
 uniform ivec2 uSandDim;
 uniform float uTime;
 uniform float uHdrEncodeScale;
+uniform int uGameMode;
 
 uniform vec2 uShakeUv;
 uniform vec2 uCursorPos;
@@ -2090,13 +2621,23 @@ float evalVoxelSingle(vec2 p, bool checkFalls, int nearCol, int nearTree, out in
 
   if (checkFalls) {
     vec2 vpF = floor(p / 2.2) * 2.2 + 1.1;
-    float isFalls = 0.0;
-    float fh = evalWaterfallOutcropH(vpF, isFalls);
-    if (fh > bestH) {
-      float streamCX = evalWaterfallStreamX(vpF.y);
-      bestH = fh;
-      vKind = 1;
-      vInfo = vec4(isFalls, (vpF.x - streamCX) / 18.5, (vpF.y - kWaterfallOrigin.y) / 40.0, 0.0);
+    if (uGameMode == 1) {
+      float partType = 0.0;
+      float sh = evalSubstationBankH(vpF, partType);
+      if (sh > bestH) {
+        bestH = sh;
+        vKind = 1;
+        vInfo = vec4(partType, (vpF.x - 220.0) / 84.0, (vpF.y - 12.0) / 48.0, 0.0);
+      }
+    } else {
+      float isFalls = 0.0;
+      float fh = evalWaterfallOutcropH(vpF, isFalls);
+      if (fh > bestH) {
+        float streamCX = evalWaterfallStreamX(vpF.y);
+        bestH = fh;
+        vKind = 1;
+        vInfo = vec4(isFalls, (vpF.x - streamCX) / 18.5, (vpF.y - kWaterfallOrigin.y) / 40.0, 0.0);
+      }
     }
   }
 
@@ -2128,20 +2669,37 @@ float evalVoxelSingle(vec2 p, bool checkFalls, int nearCol, int nearTree, out in
   if (nearTree >= 0) {
     vec2 vpT = floor(p / 2.6) * 2.6 + 1.3;
     vec2 dp = vpT - kGladeTreePos[nearTree];
-    float rSq = dot(dp, dp);
-    if (rSq < 42.0 * 42.0) {
-      float r = sqrt(rSq);
-      float ang = atan(dp.y, dp.x);
-      float lobes = 1.0 + 0.14 * sin(ang * 5.0 + float(nearTree) * 1.7) + 0.08 * cos(ang * 8.0 - float(nearTree));
-      float tr = r / lobes;
-      if (tr < 35.0) {
-        float lump = hashFloat(uvec3(uvec2(ivec2(floor(vpT / 7.5)) + 400), uint(nearTree)));
-        float dome = sqrt(max(0.0, 1.0 - (tr * tr) / (35.0 * 35.0)));
-        float treeH = 14.0 + floor((dome * 30.0 + lump * 6.0) / 2.5) * 2.5;
-        if (treeH > bestH) {
-          bestH = treeH;
-          vKind = 2;
-          vInfo = vec4(tr / 35.0, float(nearTree), ang, 0.0);
+    if (uGameMode == 1) {
+      vec2 ad = abs(dp);
+      if (ad.x < 24.0 && ad.y < 24.0) {
+        float boxR = max(ad.x, ad.y);
+        if (boxR < 22.0) {
+          float towerH = (boxR < 9.5) ? 44.0 : ((boxR < 15.5) ? 26.0 : 10.0);
+          if (ad.y < 3.6 && ad.x < 21.0) towerH = max(towerH, 36.0);
+          if (towerH > bestH) {
+            bestH = towerH;
+            vKind = 2;
+            bool isInsTip = (ad.y < 3.2 && ad.x > 16.5 && ad.x < 20.5) || (boxR < 3.2);
+            vInfo = vec4(boxR / 22.0, float(nearTree), atan(dp.y, dp.x), isInsTip ? 1.0 : 0.0);
+          }
+        }
+      }
+    } else {
+      float rSq = dot(dp, dp);
+      if (rSq < 42.0 * 42.0) {
+        float r = sqrt(rSq);
+        float ang = atan(dp.y, dp.x);
+        float lobes = 1.0 + 0.14 * sin(ang * 5.0 + float(nearTree) * 1.7) + 0.08 * cos(ang * 8.0 - float(nearTree));
+        float tr = r / lobes;
+        if (tr < 35.0) {
+          float lump = hashFloat(uvec3(uvec2(ivec2(floor(vpT / 7.5)) + 400), uint(nearTree)));
+          float dome = sqrt(max(0.0, 1.0 - (tr * tr) / (35.0 * 35.0)));
+          float treeH = 14.0 + floor((dome * 30.0 + lump * 6.0) / 2.5) * 2.5;
+          if (treeH > bestH) {
+            bestH = treeH;
+            vKind = 2;
+            vInfo = vec4(tr / 35.0, float(nearTree), ang, 0.0);
+          }
         }
       }
     }
@@ -2158,6 +2716,88 @@ vec3 shadeTerrainCell(ivec2 sandCoord, vec4 cell, vec2 arenaPos, vec2 fluidUv, o
   int flg    = cellFlags(cell);
   emissive = 0.0;
   pureEmissiveCol = vec3(0.0);
+
+  if (uGameMode == 1) {
+    if (mat == MAT_DIRT) {
+      return mix(vec3(0.030, 0.036, 0.046), vec3(0.115, 0.128, 0.145), sh * 0.82 + aux * 0.18);
+    }
+    if (mat == MAT_GRASS) {
+      return mix(vec3(0.024, 0.030, 0.040), vec3(0.085, 0.098, 0.114), sh);
+    }
+    if (mat == MAT_STONE_TILE) {
+      if (auxRaw >= 52) return vec3(0.62, 0.44, 0.04) * (0.76 + 0.24 * sh);
+      if (auxRaw <= 6)  return vec3(0.022, 0.026, 0.034);
+      vec3 col = mix(vec3(0.048, 0.058, 0.072), vec3(0.155, 0.175, 0.200), sh);
+      if (heat > 0.05) {
+        pureEmissiveCol = vec3(0.18, 0.82, 1.35) * heat * 0.65;
+        emissive = heat * 0.50;
+      }
+      return col;
+    }
+    if (mat == MAT_RUNE) {
+      float pulse = 0.28 + 0.12 * sin(uTime * 4.5 + aux * 12.56);
+      float surge = clamp((heat - 0.25) / 0.75, 0.0, 1.0);
+      float ev = max(uChaosRingAlpha, max(uReviveAlpha, uHeartGrabAlpha));
+      float glow = clamp(pulse + surge * 1.45 + ev * 1.10, 0.22, 2.0);
+      vec3 busCol = (flg == 2 || surge > 0.25)
+        ? vec3(0.22, 1.15, 2.05)
+        : mix(vec3(0.10, 0.68, 0.95), vec3(1.10, 0.76, 0.16), 0.22 + 0.22 * sin(uTime * 3.0 + aux * 6.28));
+      pureEmissiveCol = busCol * glow;
+      emissive = glow * 0.85;
+      return vec3(0.08, 0.16, 0.22);
+    }
+    if (mat == MAT_SHORE) return mix(vec3(0.018, 0.022, 0.030), vec3(0.14, 0.16, 0.19), sh);
+    if (mat == MAT_BUSH)  return (auxRaw >= 52) ? vec3(0.55, 0.38, 0.04) : mix(vec3(0.035, 0.042, 0.055), vec3(0.14, 0.16, 0.19), sh);
+    if (mat == MAT_CLIFF) return mix(vec3(0.055, 0.065, 0.080), vec3(0.16, 0.18, 0.21), sh);
+    if (mat == MAT_WATER) {
+      vec4 baseC = texelFetch(uGroundBaseTex, sandCoord, 0);
+      int bMat = cellMat(baseC);
+      float bSh = float(cellShade(baseC)) / 255.0;
+      int bAuxR = cellAux6(baseC);
+      float bAux = float(bAuxR) / 63.0;
+      vec3 dryCol = mix(vec3(0.030, 0.036, 0.046), vec3(0.115, 0.128, 0.145), bSh * 0.82 + bAux * 0.18);
+      if (bMat == MAT_GRASS) dryCol = mix(vec3(0.024, 0.030, 0.040), vec3(0.085, 0.098, 0.114), bSh);
+      else if (bMat == MAT_STONE_TILE) {
+        dryCol = (bAuxR >= 52) ? (vec3(0.62, 0.44, 0.04) * (0.76 + 0.24 * bSh))
+               : ((bAuxR <= 6) ? vec3(0.022, 0.026, 0.034) : mix(vec3(0.048, 0.058, 0.072), vec3(0.155, 0.175, 0.200), bSh));
+      } else if (bMat == MAT_SHORE) {
+        dryCol = mix(vec3(0.018, 0.022, 0.030), vec3(0.14, 0.16, 0.19), bSh);
+      }
+
+      float wetness = (flg == 2) ? clamp(0.35 + heat * 0.65, 0.0, 1.0) : smoothstep(0.0, 0.58, heat);
+      float puddleBlend = clamp(wetness * (0.42 + 0.48 * aux), 0.0, 0.84);
+      vec2 fVel = decodeVel(texture(uVelTex, fluidUv).rg);
+      vec2 g = clamp(fVel * 0.09, vec2(-2.0), vec2(2.0));
+      float ca = smoothstep(0.78, 0.98, evalCaustic(arenaPos * 0.24 + g * 1.4, uTime * 2.2));
+      vec3 dampFloor = dryCol * mix(1.0, 0.48, wetness);
+      vec3 puddleCol = mix(vec3(0.024, 0.052, 0.082), vec3(0.078, 0.165, 0.235), 0.30 + 0.60 * aux) + vec3(0.14, 0.38, 0.54) * ca * 0.62;
+      vec3 col = mix(dampFloor, puddleCol, puddleBlend);
+
+      if (flg == 2 && heat > 0.08) {
+        float tick = floor(uTime * 20.0);
+        float nArc1 = abs(valueNoise(arenaPos * 0.16 + vec2(tick * 3.7, -tick * 2.3)) - 0.5);
+        float nArc2 = abs(valueNoise(arenaPos * 0.34 + vec2(-tick * 5.1, tick * 4.3)) - 0.5);
+        float bolt = smoothstep(0.055, 0.006, nArc1) * 0.90 + smoothstep(0.042, 0.004, nArc2) * 0.55;
+        vec3 elec = mix(vec3(0.14, 0.95, 1.80), vec3(1.50, 2.40, 3.00), clamp(bolt, 0.0, 1.0));
+        pureEmissiveCol = elec * (0.06 + bolt * 1.45) * heat;
+        emissive = (0.10 + bolt * 1.10) * heat;
+        col = mix(col, vec3(0.06, 0.24, 0.42), heat * 0.35);
+      }
+      return col;
+    }
+    if (mat == MAT_SCORCH) {
+      vec3 base = mix(vec3(0.008, 0.009, 0.012), vec3(0.028, 0.028, 0.032), sh);
+      if (heat > 0.12) {
+        pureEmissiveCol = mix(vec3(0.95, 0.38, 0.06), vec3(0.24, 0.95, 1.55), step(0.55, sh)) * heat * 0.45;
+        emissive = heat * 0.32;
+      }
+      return base;
+    }
+    if (mat == MAT_ASH) return mix(vec3(0.014, 0.016, 0.020), vec3(0.065, 0.068, 0.074), sh);
+    if (mat == MAT_ARMOR_SHARD) {
+      return (auxRaw > 32) ? vec3(0.75, 0.52, 0.06) * (0.65 + 0.35 * sh) : vec3(0.45, 0.52, 0.62) * (0.65 + 0.35 * sh);
+    }
+  }
 
   if (mat == MAT_GRASS) {
     if (auxRaw >= 62) return vec3(0.46, 0.44, 0.34);
@@ -2415,7 +3055,23 @@ void main() {
     float vEmMask = 0.0;
 
     if (hitKind == 1) {
-      if (hitInfo.x > 1.5) {
+      if (uGameMode == 1) {
+        if (hitInfo.x > 1.5) {
+          float rib = 0.68 + 0.32 * sin(hitZ * 1.8);
+          float pulse = 0.72 + 0.28 * sin(uTime * 11.0 + hitArena.x * 0.15);
+          vAlbedo = mix(vec3(0.09, 0.22, 0.30), vec3(0.22, 0.52, 0.66), rib);
+          if (hitZ > 31.0) {
+            vEmissiveCol = vec3(0.28, 1.25, 2.20) * pulse * 0.75;
+            vEmMask = 0.68;
+          }
+        } else if (hitInfo.x > 0.5) {
+          vAlbedo = mix(vec3(0.04, 0.055, 0.075), vec3(0.14, 0.165, 0.20), grain);
+        } else {
+          vAlbedo = hitTopFace
+            ? mix(vec3(0.10, 0.12, 0.145), vec3(0.22, 0.25, 0.29), grain)
+            : mix(vec3(0.06, 0.075, 0.095), vec3(0.16, 0.185, 0.22), clamp(hitZ / 26.0, 0.0, 1.0));
+        }
+      } else if (hitInfo.x > 1.5) {
         float uFall = hitInfo.y;
         vec2 flowP = hitArena + vec2(0.0, -uTime * 28.0);
         float ca = smoothstep(0.70, 0.96, evalCaustic(flowP * 0.22, uTime * 1.4));
@@ -2449,15 +3105,34 @@ void main() {
         vAlbedo = mix(vAlbedo, vec3(0.038, 0.130, 0.048), ivyMask * 0.75);
       }
     } else if (hitKind == 2) {
-      float radial = hitInfo.x;
-      float ang = hitInfo.z;
-      if (hitZ < 16.0 && radial < 0.38) {
-        vAlbedo = mix(vec3(0.085, 0.056, 0.034), vec3(0.155, 0.102, 0.062), grain);
+      if (uGameMode == 1) {
+        float lattice = step(0.38, abs(sin((hitArena.x - hitArena.y) * 0.52))) *
+                        step(0.38, abs(sin((hitArena.x + hitArena.y) * 0.52)));
+        if (hitZ < 10.5) {
+          bool haz = (hitZ > 7.0 && !hitTopFace);
+          float st = step(0.5, fract((hitArena.x + hitArena.y) * 0.14));
+          vAlbedo = haz ? ((st > 0.5) ? vec3(0.60, 0.44, 0.05) : vec3(0.03, 0.035, 0.045))
+                        : mix(vec3(0.06, 0.07, 0.085), vec3(0.14, 0.16, 0.18), grain);
+        } else {
+          vAlbedo = mix(vec3(0.042, 0.055, 0.075), vec3(0.18, 0.22, 0.28), lattice * 0.72 + (hitTopFace ? 0.24 : 0.0));
+        }
+        if (hitInfo.w > 0.5 && hitZ > 32.0) {
+          float blink = 0.75 + 0.25 * sin(uTime * 12.0 + hitInfo.y * 1.7);
+          vec3 beacon = (mod(hitInfo.y, 2.0) < 0.5) ? vec3(0.24, 1.15, 2.05) : vec3(1.85, 0.72, 0.12);
+          vEmissiveCol = beacon * blink;
+          vEmMask = 0.72;
+        }
       } else {
-        float keySide = clamp(0.55 - 0.50 * (radial * dot(vec2(cos(ang), sin(ang)), -kToKeyLight)), 0.0, 1.0);
-        float crownH = smoothstep(12.0, 44.0, hitZ);
-        vAlbedo = mix(vec3(0.012, 0.048, 0.036), mix(vec3(0.038, 0.128, 0.064), vec3(0.108, 0.225, 0.078), keySide * crownH),
-                      (hitTopFace ? 0.92 : 0.38) * (0.65 + 0.35 * grain));
+        float radial = hitInfo.x;
+        float ang = hitInfo.z;
+        if (hitZ < 16.0 && radial < 0.38) {
+          vAlbedo = mix(vec3(0.085, 0.056, 0.034), vec3(0.155, 0.102, 0.062), grain);
+        } else {
+          float keySide = clamp(0.55 - 0.50 * (radial * dot(vec2(cos(ang), sin(ang)), -kToKeyLight)), 0.0, 1.0);
+          float crownH = smoothstep(12.0, 44.0, hitZ);
+          vAlbedo = mix(vec3(0.012, 0.048, 0.036), mix(vec3(0.038, 0.128, 0.064), vec3(0.108, 0.225, 0.078), keySide * crownH),
+                        (hitTopFace ? 0.92 : 0.38) * (0.65 + 0.35 * grain));
+        }
       }
     } else if (hitKind == 4) {
       float flute = hitInfo.w;
@@ -2487,8 +3162,10 @@ void main() {
 
     ivec2 sandCoord = rawCoord;
     vec4 cell = rawCell;
-    if (rawMat == MAT_GRASS || rawMat == MAT_BUSH || rawMat == MAT_MOSS) {
-      vec2 bend = clamp(decodeVel(texture(uVelTex, fluidUv).rg) * 0.20, vec2(-3.5), vec2(3.5));
+    float grassBendMag = 0.0;
+    if (uGameMode == 0 && (rawMat == MAT_GRASS || rawMat == MAT_BUSH || rawMat == MAT_MOSS)) {
+      vec2 bend = clamp(decodeVel(texture(uVelTex, fluidUv).rg) * 0.24, vec2(-4.2), vec2(4.2));
+      grassBendMag = length(bend);
       ivec2 bCoord = clamp(ivec2((groundArena - bend) / vec2(kArenaW, kArenaH) * vec2(uSandDim)), ivec2(0), uSandDim - ivec2(1));
       vec4 bCell = texelFetch(uSandTex, bCoord, 0);
       int bm = cellMat(bCell);
@@ -2501,6 +3178,9 @@ void main() {
     float matEmissive = 0.0;
     vec3 pureEmCol = vec3(0.0);
     vec3 albedo = shadeTerrainCell(sandCoord, cell, groundArena, fluidUv, matEmissive, pureEmCol);
+    if (grassBendMag > 0.35) {
+      albedo *= 1.0 + clamp((grassBendMag - 0.35) * 0.055, 0.0, 0.20);
+    }
 
     float curRank = matBevelRank(cellMat(cell));
     float upRank = matBevelRank(cellMat(texelFetch(uSandTex, clamp(sandCoord + ivec2(0, -1), ivec2(0), uSandDim - ivec2(1)), 0)));
@@ -2518,13 +3198,14 @@ void main() {
     for (int i = 0; i < 16; ++i) {
       if (i >= uCharCount) break;
       vec2 ep = uCharPos[i].xy;
-      vec2 dd = groundArena - (ep + vec2(6.0, 5.0));
-      if (abs(dd.x) < 28.0 && abs(dd.y) < 24.0) {
-        vec2 shD = vec2(dot(dd, vec2(0.78, 0.62)) / 15.5, dot(dd, vec2(-0.62, 0.78)) / 8.5);
-        float sh = smoothstep(1.12, 0.32, length(shD));
-        entShadow = min(entShadow, 1.0 - sh * 0.62);
-      }
       int cKind = int(uCharMeta[i].z + 0.5);
+      float shScale = (cKind == 8) ? clamp(uCharMeta[i].x / 13.5, 0.50, 1.05) : 1.0;
+      vec2 dd = groundArena - (ep + vec2(6.0, 5.0) * shScale);
+      if (abs(dd.x) < 28.0 && abs(dd.y) < 24.0) {
+        vec2 shD = vec2(dot(dd, vec2(0.78, 0.62)) / (15.5 * shScale), dot(dd, vec2(-0.62, 0.78)) / (8.5 * shScale));
+        float sh = smoothstep(1.12, 0.32, length(shD));
+        entShadow = min(entShadow, 1.0 - sh * ((cKind == 8) ? 0.52 : 0.62));
+      }
       int cFlags = int(uCharMeta[i].w + 0.5);
       if (cKind == 1 && (cFlags & 256) != 0) {
         float dw = length(groundArena - ep);
@@ -2538,8 +3219,11 @@ void main() {
     }
 
     float gladePool = exp(-dot((fluidUv - vec2(0.5)) * vec2(1.15, 1.10), (fluidUv - vec2(0.5)) * vec2(1.15, 1.10)));
-    vec3 brazierL = kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.92;
-    vec3 baseLight = (kSkyFillCol * (0.95 + 0.35 * gladePool) * sL.a + kKeyLightCol * sunVis * (0.65 + 0.35 * gladePool) + brazierL) * entShadow;
+    vec3 brazierL = (uGameMode == 1)
+      ? (vec3(0.32, 1.05, 2.05) * sL.g * flickA + vec3(1.80, 0.92, 0.18) * sL.b * flickB) * 0.85
+      : (kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.92);
+    vec3 keyCol = (uGameMode == 1) ? vec3(0.72, 0.84, 0.98) : kKeyLightCol;
+    vec3 baseLight = (kSkyFillCol * (0.95 + 0.35 * gladePool) * sL.a + keyCol * sunVis * (0.65 + 0.35 * gladePool) + brazierL) * entShadow;
 
     float fluidEdge = smoothstep(0.0, 22.0, min(min(groundArena.x, kArenaW - groundArena.x),
                                                 min(groundArena.y, kArenaH - groundArena.y)));
@@ -2681,26 +3365,33 @@ void main() {
                         max(-groundArena.y, groundArena.y - kArenaH));
     float fadeWoods = exp(-distOut / 95.0);
 
-    float gust = 0.5 + 0.5 * sin(groundArena.x * 0.022 + groundArena.y * 0.032 - uTime * 1.35);
-    vec3 outAlb = mix(vec3(0.016, 0.068, 0.046), vec3(0.046, 0.145, 0.072), smoothstep(0.10, 0.85, shOut));
-    outAlb = mix(outAlb, vec3(0.095, 0.210, 0.092), smoothstep(0.62, 0.95, auxOut) * 0.45);
-    outAlb *= (0.90 + 0.18 * gust * shOut);
+    vec3 outAlb;
+    if (uGameMode == 1) {
+      vec2 slabF = fract(groundArena / 36.0);
+      bool joint = (slabF.x < 0.038 || slabF.y < 0.038);
+      outAlb = mix(vec3(0.022, 0.028, 0.038), vec3(0.088, 0.098, 0.114), joint ? 0.12 : (shOut * 0.82));
+    } else {
+      float gust = 0.5 + 0.5 * sin(groundArena.x * 0.022 + groundArena.y * 0.032 - uTime * 1.35);
+      outAlb = mix(vec3(0.016, 0.068, 0.046), vec3(0.046, 0.145, 0.072), smoothstep(0.10, 0.85, shOut));
+      outAlb = mix(outAlb, vec3(0.095, 0.210, 0.092), smoothstep(0.62, 0.95, auxOut) * 0.45);
+      outAlb *= (0.90 + 0.18 * gust * shOut);
 
-    float wN = abs((groundArena.x - 492.0) + (nBig - 0.5) * 52.0);
-    float wS = abs((groundArena.x - 476.0) + (nBig - 0.5) * 48.0);
-    float wW = abs((groundArena.y - 274.0) + (nBig - 0.5) * 44.0);
-    float wE = abs((groundArena.y - 266.0) + (nBig - 0.5) * 46.0);
-    float pN = (groundArena.y < kSanctuaryCenter.y) ? wN : 999.0;
-    float pS = (groundArena.y > kSanctuaryCenter.y) ? wS : 999.0;
-    float pW = (groundArena.x < kSanctuaryCenter.x) ? wW : 999.0;
-    float pE = (groundArena.x > kSanctuaryCenter.x) ? wE : 999.0;
-    float pAny = min(min(pN, pS), min(pW, pE));
-    float pathW = 28.0 + (nMid - 0.5) * 16.0;
-    if (pAny < pathW) {
-      float edge = clamp(pAny / pathW, 0.0, 1.0);
-      float dSh = clamp(0.34 + 0.40 * (1.0 - edge) + 0.22 * grain, 0.0, 1.0);
-      float dAux = clamp(0.26 + 0.65 * nFine, 0.0, 1.0);
-      outAlb = mix(vec3(0.052, 0.042, 0.034), vec3(0.165, 0.122, 0.082), dSh * 0.84 + dAux * 0.16);
+      float wN = abs((groundArena.x - 492.0) + (nBig - 0.5) * 52.0);
+      float wS = abs((groundArena.x - 476.0) + (nBig - 0.5) * 48.0);
+      float wW = abs((groundArena.y - 274.0) + (nBig - 0.5) * 44.0);
+      float wE = abs((groundArena.y - 266.0) + (nBig - 0.5) * 46.0);
+      float pN = (groundArena.y < kSanctuaryCenter.y) ? wN : 999.0;
+      float pS = (groundArena.y > kSanctuaryCenter.y) ? wS : 999.0;
+      float pW = (groundArena.x < kSanctuaryCenter.x) ? wW : 999.0;
+      float pE = (groundArena.x > kSanctuaryCenter.x) ? wE : 999.0;
+      float pAny = min(min(pN, pS), min(pW, pE));
+      float pathW = 28.0 + (nMid - 0.5) * 16.0;
+      if (pAny < pathW) {
+        float edge = clamp(pAny / pathW, 0.0, 1.0);
+        float dSh = clamp(0.34 + 0.40 * (1.0 - edge) + 0.22 * grain, 0.0, 1.0);
+        float dAux = clamp(0.26 + 0.65 * nFine, 0.0, 1.0);
+        outAlb = mix(vec3(0.052, 0.042, 0.034), vec3(0.165, 0.122, 0.082), dSh * 0.84 + dAux * 0.16);
+      }
     }
 
     vec2 guv = clamp(groundArena / vec2(kArenaW, kArenaH), vec2(0.0), vec2(1.0));
@@ -2787,14 +3478,23 @@ const float kCamLiftZ  = 0.92;
 
 void main() {
   int kind = int(uEntMeta.z + 0.5);
+  int flags = int(uEntMeta.w + 0.5);
   vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? 0.0 : 1.0);
-  float halfX = (kind == 6) ? 18.5 : 34.5;
-  float minZ  = (kind == 6) ? -4.5 : -6.5;
-  float maxZ  = (kind == 6) ? 36.5 : 50.5;
+  float halfX = (kind == 6) ? 18.5 : ((kind == 8) ? (uEntMeta.x + 3.5) : 34.5);
+  float minZ  = (kind == 6) ? -4.5 : ((kind == 8) ? -(uEntMeta.x + 3.5) : -6.5);
+  float maxZ  = (kind == 6) ? 38.5 : ((kind == 8) ?  (uEntMeta.x + 3.5) : 50.5);
   float lx = corner.x * halfX;
   float lz = mix(minZ, maxZ, corner.y);
 
-  float baseZ = (kind == 5) ? (6.0 + sin(uTime * 5.2) * 3.8) : 0.0;
+  float baseZ = 0.0;
+  if (kind == 5) {
+    baseZ = 6.0 + sin(uTime * 5.2) * 3.8;
+  } else if (kind == 8) {
+    int pk = (flags >> 2) & 15;
+    bool isCoin = (pk == 1);
+    float seed = uEntPosFace.w;
+    baseZ = (isCoin ? 11.5 : 17.5) + sin(uTime * (isCoin ? 5.2 : 3.6) + seed * 1.37) * (isCoin ? 2.4 : 3.6);
+  }
   float u = uEntPosFace.x / kArenaW;
   float v = uEntPosFace.y / kArenaH;
   float d = mix(kCamD0, kCamD1, clamp(v, -0.35, 1.35));
@@ -2828,6 +3528,9 @@ uniform vec2 uSimDim;
 uniform float uTime;
 uniform float uHdrEncodeScale;
 uniform float uFlashPoseAlpha;
+uniform float uAtlasHeight;
+uniform float uSlowActive;
+uniform int uGameMode;
 
 uniform vec4 uEntPosFace;
 uniform vec4 uEntMeta;
@@ -2865,13 +3568,57 @@ vec3 fireColour(float t) {
 }
 vec2 decodeVel(vec2 rg) { return (rg - 0.5) * 84.0; }
 
+void pickupOrbPalette(int flags, out vec3 primary, out vec3 coreCol, out vec3 rimCol) {
+  int grp = flags & 3;
+  int pk  = (flags >> 2) & 15;
+  if (grp == 0) {
+    primary = vec3(1.88, 1.32, 0.14);
+    coreCol = vec3(2.90, 2.58, 1.55);
+    rimCol  = vec3(2.45, 1.92, 0.36);
+  } else if (grp == 1) {
+    if (pk == 3) {
+      primary = vec3(0.18, 1.62, 2.45);
+      coreCol = vec3(2.15, 2.90, 3.20);
+      rimCol  = vec3(0.55, 2.15, 2.85);
+    } else if (pk == 6) {
+      primary = vec3(2.25, 0.24, 0.28);
+      coreCol = vec3(3.05, 1.95, 1.15);
+      rimCol  = vec3(2.55, 0.62, 0.30);
+    } else {
+      primary = vec3(2.15, 0.72, 0.10);
+      coreCol = vec3(3.05, 2.48, 1.20);
+      rimCol  = vec3(2.45, 1.28, 0.26);
+    }
+  } else if (grp == 2) {
+    if (pk == 8) {
+      primary = vec3(0.75, 1.72, 2.38);
+      coreCol = vec3(2.80, 2.96, 3.20);
+      rimCol  = vec3(1.65, 2.42, 2.92);
+    } else {
+      primary = vec3(0.24, 1.52, 2.48);
+      coreCol = vec3(2.30, 2.86, 3.20);
+      rimCol  = vec3(0.82, 2.22, 2.95);
+    }
+  } else {
+    if (pk == 9) {
+      primary = vec3(1.48, 0.46, 2.42);
+      coreCol = vec3(2.68, 2.32, 3.12);
+      rimCol  = vec3(0.36, 2.35, 1.38);
+    } else {
+      primary = vec3(0.20, 1.95, 0.92);
+      coreCol = vec3(2.10, 3.00, 2.22);
+      rimCol  = vec3(0.68, 2.48, 1.48);
+    }
+  }
+}
+
 vec2 atlasUvAA(ivec2 cell, vec2 localTexel, float invD) {
   float w = kArenaW / (uSimDim.x * invD) * 0.85;
   vec2 fl = floor(localTexel + 0.5);
   vec2 fr = fract(localTexel + 0.5);
   fr = smoothstep(vec2(0.5 - 0.5 * w), vec2(0.5 + 0.5 * w), fr);
   vec2 pix = clamp(fl + fr - 0.5, vec2(0.5), vec2(63.5));
-  return (vec2(cell * 64) + pix) / vec2(1024.0, 512.0);
+  return (vec2(cell * 64) + pix) / vec2(1024.0, max(uAtlasHeight, 256.0));
 }
 
 void main() {
@@ -2883,23 +3630,94 @@ void main() {
   float lx = vLocalXZ.x;
   float lz = vLocalXZ.y;
 
+  // --- Floating 2.5D Volumetric Pickup Orb (kind == 8, shared in Classic & Cortocircuito!) ---
+  if (kind == 8) {
+    float remain = facing.x - animPhase;
+    if (remain < 3.0 && sin(uTime * 22.0) < -0.25) discard;
+    int pk = (flags >> 2) & 15;
+    bool isCoin = (pk == 1);
+    bool isJackpot = (pk == 2);
+    float seed = facing.y;
+    float rad = max(uEntMeta.x, 4.0);
+    vec2 d = vec2(lx, -lz);
+    float rSq = dot(d, d);
+    if (rSq > (rad + 1.5) * (rad + 1.5)) discard;
+    float r = sqrt(rSq);
+    float rNorm = r / rad;
+    float sphereAlpha = smoothstep(1.03, 0.85, rNorm);
+    if (sphereAlpha < 0.15) discard;
+
+    vec3 primary, coreCol, rimCol;
+    pickupOrbPalette(flags, primary, coreCol, rimCol);
+
+    float nz = sqrt(max(0.0, 1.0 - min(rNorm * rNorm, 0.999)));
+    vec3 N = normalize(vec3(d.x / rad, -d.y / rad, nz));
+    float ang = atan(d.y, d.x);
+    float swirl = valueNoise(vec2(ang * 2.5 + uTime * 2.8 + seed, rNorm * 4.5 - uTime * 2.2)) * 0.60
+                + valueNoise(vec2(d.x * 0.24 - uTime * 1.8, d.y * 0.24 + uTime * 1.5)) * 0.40;
+    float pulse = 0.88 + 0.16 * sin(uTime * 5.5 + seed * 2.1);
+
+    float coreGlow = exp(-(rNorm * rNorm) * (isCoin ? 2.6 : 3.4)) * (0.72 + 0.45 * swirl);
+    float fresnel  = pow(1.0 - nz, 2.35);
+    float spec     = pow(max(dot(N, normalize(vec3(-0.46, 0.56, 0.68))), 0.0), 26.0);
+    float darkEdge = smoothstep(0.76, 1.00, rNorm) * 0.45;
+
+    vec3 shellBase = mix(vec3(0.025, 0.035, 0.055), primary * 0.42, 0.35 + 0.65 * swirl);
+    vec3 col = shellBase * (1.0 - darkEdge)
+             + primary * (0.45 + 0.72 * swirl) * (0.45 + 0.55 * nz) * pulse
+             + coreCol * coreGlow * 0.92
+             + rimCol  * fresnel * 1.35
+             + vec3(2.85, 2.90, 2.95) * spec * 1.25;
+
+    if (isJackpot) {
+      float rot = uTime * 1.8;
+      float cr = cos(rot), sr = sin(rot);
+      vec2 rd = vec2(d.x * cr - d.y * sr, d.x * sr + d.y * cr);
+      float star = exp(-abs(rd.y) * 0.85) * exp(-abs(rd.x) * 0.16)
+                 + exp(-abs(rd.x) * 0.85) * exp(-abs(rd.y) * 0.16);
+      col += coreCol * star * 0.95 * nz;
+    }
+
+    float orbEm = clamp(0.45 + coreGlow * 0.65 + fresnel * 0.55 + spec * 0.4, 0.0, 1.0);
+    outHdr = vec4(max(col, vec3(0.0)) * uHdrEncodeScale, orbEm);
+    return;
+  }
+
   if (kind == 6) {
     vec4 outC = vec4(0.0);
     float bEm = 0.0;
     vec2 tLoc = vec2(lx / 0.85 + 32.0, lz / 0.85 + 8.0);
-    if (tLoc.x >= 1.0 && tLoc.x <= 63.0 && tLoc.y >= 1.0 && tLoc.y <= 34.0) {
-      vec2 uv = atlasUvAA(ivec2(8, 6), tLoc, vInvD);
+    int bCol = (uGameMode == 1) ? 9 : 8;
+    float maxY = (uGameMode == 1) ? 48.0 : 34.0;
+    if (tLoc.x >= 1.0 && tLoc.x <= 63.0 && tLoc.y >= 1.0 && tLoc.y <= maxY) {
+      vec2 uv = atlasUvAA(ivec2(bCol, 6), tLoc, vInvD);
       vec4 sA = textureLod(uSpriteAlbedo, uv, 0.0);
       if (sA.a > 0.35) {
         vec4 sN = textureLod(uSpriteNormal, uv, 0.0);
         sA.rgb *= sA.rgb;
         vec3 nrm = normalize(vec3(sN.xy * 2.0 - 1.0, 0.6));
         float key = 0.55 + 0.45 * clamp(dot(nrm, normalize(vec3(-0.6, 0.6, 0.5))), 0.0, 1.0);
-        outC = vec4(sA.rgb * (kSkyFillCol + kBrazierCol * 0.45 * key) + sA.rgb * sN.z * 1.4, sA.a);
+        vec3 accent = (uGameMode == 1) ? vec3(0.32, 1.10, 2.05) : kBrazierCol;
+        outC = vec4(sA.rgb * (kSkyFillCol + accent * 0.45 * key) + sA.rgb * sN.z * 1.45, sA.a);
         bEm = sN.z;
       }
     }
-    if (lz >= 10.0 && lz <= 31.0 && abs(lx) < 11.0) {
+    if (uGameMode == 1) {
+      // Crackling Tesla corona sparks above the terminal sphere
+      if (lz >= 23.0 && lz <= 36.0 && abs(lx) < 12.0) {
+        vec2 dp = vec2(lx, lz - 28.5);
+        float r = length(dp);
+        float ang = atan(dp.y, dp.x);
+        float tick = floor(uTime * 18.0 + float(flags) * 3.0);
+        float nArc = abs(valueNoise(vec2(ang * 3.5 + tick * 2.1, r * 0.35)) - 0.5);
+        float bolt = smoothstep(0.055, 0.008, nArc) * smoothstep(11.0, 3.0, r) * step(2.2, r);
+        if (bolt > 0.12) {
+          vec3 ac = ((flags & 1) == 0) ? vec3(0.35, 1.65, 3.05) : vec3(2.45, 1.45, 0.25);
+          outC = vec4(ac * (0.85 + bolt * 1.25), 1.0);
+          bEm = 1.0;
+        }
+      }
+    } else if (lz >= 10.0 && lz <= 31.0 && abs(lx) < 11.0) {
       float px = floor(lx / 1.35 + 0.5) * 1.35;
       float pz = floor((lz - 12.0) / 1.35 + 0.5) * 1.35;
       float h = pz / 16.5;
@@ -3023,7 +3841,16 @@ void main() {
   } else {
     int variant = flags & 3;
     if (variant > 2) variant = 0;
-    cell = ivec2(runFr + (isBackFacing ? 8 : 0), 3 + variant);
+    if (uGameMode == 1) {
+      if (isDying && deathT < 0.74) {
+        int xFr = int(floor(deathT * 24.0)) & 7;
+        cell = ivec2(xFr + (isBackFacing ? 8 : 0), 3);
+      } else {
+        cell = ivec2(runFr + (isBackFacing ? 8 : 0), variant);
+      }
+    } else {
+      cell = ivec2(runFr + (isBackFacing ? 8 : 0), 3 + variant);
+    }
   }
 
   if (isHero && !isBackFacing) {
@@ -3049,7 +3876,7 @@ void main() {
     }
   }
 
-  bool spearBehind = (!isHero && facing.y < -0.35);
+  bool spearBehind = (!isHero && uGameMode == 0 && facing.y < -0.35);
   if (spearBehind) {
     vec2 spDir = normalize(vec2(abs(facing.x) + 0.40, -facing.y * 0.48));
     vec2 spP = vec2(ftx - 3.0, tz - 17.5);
@@ -3085,7 +3912,7 @@ void main() {
     }
   }
 
-  if (!isHero && !spearBehind) {
+  if (!isHero && uGameMode == 0 && !spearBehind) {
     vec2 spDir = normalize(vec2(abs(facing.x) + 0.42, -facing.y * 0.48));
     vec2 spP = vec2(ftx - 3.5, tz - 17.5);
     float along = dot(spP, spDir);
@@ -3131,20 +3958,39 @@ void main() {
     vec2 torsoRel = vec2(tx, tz - 19.0);
     float coreBias = 1.0 - clamp(length(torsoRel) / 24.0, 0.0, 1.0);
     float burnN = valueNoise(vec2(ftx + 32.0, tz + 8.0) * 0.30 + vec2(seedF * 5.7, 2.3)) * 0.66 + coreBias * 0.34;
-    float dissolve = smoothstep(0.24, 0.90, deathT);
-    if (burnN < dissolve) {
-      alb = vec4(0.0);
+    if (uGameMode == 1) {
+      if (deathT < 0.74) {
+        // High-contrast electric X-ray internal circuits strobe!
+        float boost = (mod(floor(deathT * 24.0), 2.0) < 0.5) ? 1.75 : 1.50;
+        alb.rgb *= boost;
+        emMask = max(emMask, 0.85);
+        matTag = 1.0;
+      } else {
+        float dis = smoothstep(0.74, 0.98, deathT);
+        if (burnN < dis) {
+          alb = vec4(0.0);
+        } else {
+          alb.rgb = mix(vec3(0.02, 0.025, 0.035), vec3(0.32, 1.55, 2.65), 1.0 - smoothstep(0.0, 0.25, burnN - dis));
+          emMask = max(emMask, 0.75);
+          matTag = 1.0;
+        }
+      }
     } else {
-      float hitFlash = smoothstep(0.30, 0.0, deathT);
-      float edgeBand = 1.0 - smoothstep(0.0, 0.28, burnN - dissolve);
-      float charAmt = smoothstep(0.18, 0.68, deathT);
-      vec3 charred = mix(alb.rgb, vec3(0.025, 0.018, 0.020), charAmt * 0.82);
-      vec3 edgeFire = fireColour(clamp(0.45 + 0.55 * edgeBand, 0.0, 1.0)) * (1.55 + 0.85 * edgeBand);
-      vec3 col = mix(charred, edgeFire, edgeBand * smoothstep(0.14, 0.36, deathT));
-      col = mix(col, vec3(2.85, 2.25, 1.25), hitFlash * 0.92);
-      alb.rgb = col;
-      emMask = max(emMask, max(hitFlash, edgeBand * smoothstep(0.14, 0.36, deathT)));
-      if (hitFlash > 0.25 || edgeBand > 0.35) matTag = 1.0;
+      float dissolve = smoothstep(0.24, 0.90, deathT);
+      if (burnN < dissolve) {
+        alb = vec4(0.0);
+      } else {
+        float hitFlash = smoothstep(0.30, 0.0, deathT);
+        float edgeBand = 1.0 - smoothstep(0.0, 0.28, burnN - dissolve);
+        float charAmt = smoothstep(0.18, 0.68, deathT);
+        vec3 charred = mix(alb.rgb, vec3(0.025, 0.018, 0.020), charAmt * 0.82);
+        vec3 edgeFire = fireColour(clamp(0.45 + 0.55 * edgeBand, 0.0, 1.0)) * (1.55 + 0.85 * edgeBand);
+        vec3 col = mix(charred, edgeFire, edgeBand * smoothstep(0.14, 0.36, deathT));
+        col = mix(col, vec3(2.85, 2.25, 1.25), hitFlash * 0.92);
+        alb.rgb = col;
+        emMask = max(emMask, max(hitFlash, edgeBand * smoothstep(0.14, 0.36, deathT)));
+        if (hitFlash > 0.25 || edgeBand > 0.35) matTag = 1.0;
+      }
     }
   }
 
@@ -3170,7 +4016,9 @@ void main() {
   vec3 dynDir3 = normalize(vec3(uEntDomDir.x, -uEntDomDir.y, 0.45));
   float dynDot = 0.35 + 0.65 * max(dot(nrm, dynDir3), 0.0);
 
-  vec3 brazierL = kBrazierCol * (staticLight.g * flickA + staticLight.b * flickB) * 0.65;
+  vec3 brazierL = (uGameMode == 1)
+    ? (vec3(0.32, 1.05, 2.05) * staticLight.g * flickA + vec3(1.80, 0.92, 0.18) * staticLight.b * flickB) * 0.65
+    : (kBrazierCol * (staticLight.g * flickA + staticLight.b * flickB) * 0.65);
   vec3 ambL = kSkyFillCol * 1.40 + kKeyLightCol * celKey * mix(0.38, 0.84, staticLight.r) + brazierL;
   vec3 totalL = clamp(ambL, vec3(0.32), vec3(1.06)) + min(uEntDynLight * 0.38 * dynDot, vec3(0.75));
 
@@ -3182,8 +4030,13 @@ void main() {
   }
 
   float rimMask = smoothstep(0.50, 0.96, 1.0 - nrm.z) * smoothstep(-0.15, 0.65, nrm.y - nrm.x * 0.45);
-  vec3 rimCol = isHero ? vec3(0.36, 0.72, 1.00) : vec3(0.95, 0.42, 0.16);
-  vec3 lit = alb.rgb * totalL + specCol + rimCol * rimMask * 0.38 + alb.rgb * emMask * 1.65;
+  vec3 rimCol = isHero ? vec3(0.36, 0.72, 1.00)
+                       : ((uSlowActive > 0.5) ? vec3(0.42, 1.35, 2.15)
+                          : ((uGameMode == 1) ? vec3(0.38, 0.96, 1.25) : vec3(0.95, 0.42, 0.16)));
+  vec3 lit = alb.rgb * totalL + specCol + rimCol * rimMask * ((uSlowActive > 0.5 && !isHero) ? 0.68 : 0.38) + alb.rgb * emMask * 1.65;
+  if (!isHero && uSlowActive > 0.5) {
+    lit = mix(lit, vec3(0.32, 0.78, 1.15), 0.18);
+  }
   float outEm = emMask;
 
   if (isHero && (flags & 2) != 0) {
@@ -3200,8 +4053,11 @@ void main() {
 // ============================================================================
 export const VFX_QUAD_VS = `#version 300 es
 precision highp float;
+precision highp int;
 
+uniform int uVfxKind;
 uniform vec4 uVfxPosZRad;
+uniform vec4 uVfxParam;
 uniform vec2 uShakeUv;
 
 out vec2 vLocalPx;
@@ -3215,20 +4071,45 @@ const float kCamBotY   = 0.94;
 const float kCamScaleX = 1.00;
 const float kCamLiftZ  = 0.92;
 
-void main() {
-  vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
-  vec2 dPx = corner * uVfxPosZRad.w;
-
-  float u = uVfxPosZRad.x / kArenaW;
-  float v = uVfxPosZRad.y / kArenaH;
+vec2 projArena(vec2 pos, float z, out float invD) {
+  float u = pos.x / kArenaW;
+  float v = pos.y / kArenaH;
   float d = mix(kCamD0, kCamD1, clamp(v, -0.35, 1.35));
-  float invD = 1.0 / max(d, 0.25);
+  invD = 1.0 / max(d, 0.25);
   float cx = 0.5 + (u - 0.5) * (kCamScaleX * invD);
   float tNorm = (v * kCamD1) * invD;
-  float cy = mix(kCamTopY, kCamBotY, tNorm) - (uVfxPosZRad.z / kArenaH) * (kCamLiftZ * invD);
+  float cy = mix(kCamTopY, kCamBotY, tNorm) - (z / kArenaH) * (kCamLiftZ * invD);
+  return vec2(cx, cy);
+}
 
-  float sx = cx + (dPx.x * kCamScaleX * invD) / kArenaW - uShakeUv.x;
-  float sy = cy + (dPx.y * kCamLiftZ  * invD) / kArenaH - uShakeUv.y;
+void main() {
+  vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
+
+  if (uVfxKind == 7) {
+    // High-voltage chain lightning arc ribbon from uVfxPosZRad.xy -> uVfxParam.xy!
+    float inv0, inv1;
+    vec2 u0 = projArena(uVfxPosZRad.xy, 16.0, inv0);
+    vec2 u1 = projArena(uVfxParam.xy,   16.0, inv1);
+    vec2 seg = u1 - u0;
+    float segLen = max(length(seg), 1e-4);
+    vec2 dir = seg / segLen;
+    vec2 perp = vec2(-dir.y, dir.x);
+    float t = corner.x * 0.5 + 0.5;
+    float padW = 0.022;
+    vec2 suv = mix(u0, u1, t) + perp * (corner.y * padW) - uShakeUv;
+    gl_Position = vec4(suv.x * 2.0 - 1.0, (1.0 - suv.y) * 2.0 - 1.0, 0.0, 1.0);
+    vLocalPx = vec2(t, corner.y);
+    return;
+  }
+
+  float invD;
+  vec2 cUv = projArena(uVfxPosZRad.xy, uVfxPosZRad.z, invD);
+  vec2 dPx = (uVfxKind == 6)
+    ? vec2(corner.x * uVfxPosZRad.w * 1.25, mix(-280.0, uVfxPosZRad.w * 0.72, corner.y * 0.5 + 0.5))
+    : (corner * uVfxPosZRad.w);
+
+  float sx = cUv.x + (dPx.x * kCamScaleX * invD) / kArenaW - uShakeUv.x;
+  float sy = cUv.y + (dPx.y * kCamLiftZ  * invD) / kArenaH - uShakeUv.y;
   gl_Position = vec4(sx * 2.0 - 1.0, (1.0 - sy) * 2.0 - 1.0, 0.0, 1.0);
   vLocalPx = dPx;
 }
@@ -3241,9 +4122,27 @@ in vec2 vLocalPx;
 out vec4 outHdr;
 
 uniform int uVfxKind;
+uniform vec4 uVfxPosZRad;
 uniform vec4 uVfxParam;
 uniform float uTime;
 uniform float uHdrEncodeScale;
+
+uint pcgHash(uint v) {
+  uint state = v * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+float hash21(vec2 p) {
+  uvec2 q = uvec2(ivec2(floor(p)) + 32768);
+  return float(pcgHash(q.x ^ pcgHash(q.y))) / 4294967296.0;
+}
+float valueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+             mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
 
 vec3 fireColour(float t) {
   t = clamp(t, 0.0, 1.0);
@@ -3252,56 +4151,102 @@ vec3 fireColour(float t) {
   return mix(vec3(1.45, 0.92, 0.22), vec3(1.90, 1.65, 0.95), (t - 0.78) / 0.22);
 }
 
+vec3 pickupBlastGradient(int grp, float temp) {
+  float t = clamp(temp, 0.0, 1.0);
+  if (grp == 0) {
+    vec3 c0 = vec3(0.95, 0.36, 0.04), c1 = vec3(2.25, 1.58, 0.18), c2 = vec3(3.10, 2.88, 1.95);
+    return (t < 0.55) ? mix(c0, c1, t / 0.55) : mix(c1, c2, (t - 0.55) / 0.45);
+  } else if (grp == 1) {
+    vec3 c0 = vec3(1.45, 0.14, 0.06), c1 = vec3(2.55, 0.78, 0.14), c2 = vec3(3.15, 2.65, 1.65);
+    return (t < 0.55) ? mix(c0, c1, t / 0.55) : mix(c1, c2, (t - 0.55) / 0.45);
+  } else if (grp == 2) {
+    vec3 c0 = vec3(0.14, 0.42, 1.55), c1 = vec3(0.42, 1.85, 2.75), c2 = vec3(2.75, 3.05, 3.25);
+    return (t < 0.55) ? mix(c0, c1, t / 0.55) : mix(c1, c2, (t - 0.55) / 0.45);
+  } else {
+    vec3 c0 = vec3(0.92, 0.24, 1.75), c1 = vec3(0.28, 2.15, 1.22), c2 = vec3(2.55, 3.08, 2.65);
+    return (t < 0.55) ? mix(c0, c1, t / 0.55) : mix(c1, c2, (t - 0.55) / 0.45);
+  }
+}
+
+void pickupOrbPalette(int flags, out vec3 primary, out vec3 rimCol) {
+  int grp = flags & 3;
+  int pk  = (flags >> 2) & 15;
+  if (grp == 0) { primary = vec3(1.88, 1.32, 0.14); rimCol = vec3(2.45, 1.92, 0.36); }
+  else if (grp == 1) {
+    if (pk == 3)      { primary = vec3(0.18, 1.62, 2.45); rimCol = vec3(0.55, 2.15, 2.85); }
+    else if (pk == 6) { primary = vec3(2.25, 0.24, 0.28); rimCol = vec3(2.55, 0.62, 0.30); }
+    else              { primary = vec3(2.15, 0.72, 0.10); rimCol = vec3(2.45, 1.28, 0.26); }
+  } else if (grp == 2) {
+    if (pk == 8) { primary = vec3(0.75, 1.72, 2.38); rimCol = vec3(1.65, 2.42, 2.92); }
+    else         { primary = vec3(0.24, 1.52, 2.48); rimCol = vec3(0.82, 2.22, 2.95); }
+  } else {
+    if (pk == 9) { primary = vec3(1.48, 0.46, 2.42); rimCol = vec3(0.36, 2.35, 1.38); }
+    else         { primary = vec3(0.20, 1.95, 0.92); rimCol = vec3(0.68, 2.48, 1.48); }
+  }
+}
+
 void main() {
   vec3 addCol = vec3(0.0);
   float addBloom = 0.0;
 
   if (uVfxKind == 0) {
+    // Q Skillshot Comet: 0 = Classic Fireball, 1 = Mode B Aqua Water Bolt, 2 = Electric Cyan Bounce Q
     vec2 f = normalize(vec2(uVfxParam.x, uVfxParam.y * 0.72) + vec2(1e-5, 0.0));
     vec2 r = vec2(-f.y, f.x);
     vec2 lp = vec2(dot(vLocalPx, f), dot(vLocalPx, r));
     float pRad = uVfxParam.z;
+    int style = int(uVfxParam.w + 0.5);
     float stretch = (lp.x < 0.0) ? 0.42 : 1.05;
     float d = length(vec2(lp.x * stretch, lp.y));
     if (d >= pRad * 2.4) discard;
     float outer = exp(-(d * d) / (pRad * pRad * 1.05));
     float mid   = smoothstep(pRad * 1.20, pRad * 0.25, d);
     float core  = smoothstep(pRad * 0.65, 0.0, d);
-    addCol = vec3(1.5, 0.32, 0.03) * outer * 1.30 + vec3(2.1, 0.95, 0.16) * mid * 0.92 + vec3(2.4, 2.1, 1.25) * core;
+    if (style == 1) {
+      addCol = vec3(0.14, 0.95, 1.85) * outer * 1.25 + vec3(0.45, 1.75, 2.50) * mid * 0.92 + vec3(2.25, 2.75, 3.05) * core;
+    } else if (style == 2) {
+      addCol = vec3(0.20, 1.35, 2.45) * outer * 1.30 + vec3(0.65, 2.10, 2.95) * mid * 0.95 + vec3(2.55, 2.90, 3.20) * core;
+    } else {
+      addCol = vec3(1.5, 0.32, 0.03) * outer * 1.30 + vec3(2.1, 0.95, 0.16) * mid * 0.92 + vec3(2.4, 2.1, 1.25) * core;
+    }
     addBloom = clamp(outer + mid, 0.0, 1.0);
   } else if (uVfxKind == 1) {
-    // Punchy Desktop-grade 3-stage impact flash, shock-ring & fiery detonation!
+    // Dying Enemy 3-Stage Impact Flash & Climax Detonation (Classic fiery OR Mode B electric pop!)
     float deathT = uVfxParam.x;
-    float seedF = uVfxParam.y;
+    float seedF  = uVfxParam.y;
+    bool electro = (uVfxParam.z > 0.5);
     float rSq = dot(vLocalPx, vLocalPx);
     if (rSq >= 38.0 * 38.0) discard;
     float rD = sqrt(rSq);
     if (deathT < 0.42) {
       float p1 = deathT / 0.42;
-      float ringR = mix(3.5, 25.0, sqrt(p1));
+      float ringR = mix(3.5, electro ? 20.0 : 25.0, sqrt(p1));
       float ring = smoothstep(3.4, 0.0, abs(rD - ringR)) * (1.0 - p1);
       float innerRing = smoothstep(2.4, 0.0, abs(rD - ringR * 0.56)) * (1.0 - p1) * 0.72;
       float core = exp(-rSq / 68.0) * pow(1.0 - p1, 0.85);
-      // Sharp white-gold kinetic hit-cross on collision impact!
       float crossH = exp(-abs(vLocalPx.y) * 0.72) * exp(-abs(vLocalPx.x) * 0.12);
       float crossV = exp(-abs(vLocalPx.x) * 0.72) * exp(-abs(vLocalPx.y) * 0.12);
       float hitStar = (crossH + crossV) * smoothstep(0.55, 0.0, p1) * 0.95;
-      vec3 impC = mix(vec3(2.6, 0.96, 0.16), vec3(3.4, 2.95, 1.95), clamp(core + hitStar * 0.65, 0.0, 1.0));
+      vec3 impC = electro
+        ? mix(vec3(0.24, 1.55, 2.95), vec3(2.85, 3.20, 3.55), clamp(core + hitStar * 0.65, 0.0, 1.0))
+        : mix(vec3(2.6, 0.96, 0.16), vec3(3.4, 2.95, 1.95), clamp(core + hitStar * 0.65, 0.0, 1.0));
       addCol += impC * (ring * 1.45 + innerRing + core * 1.65 + hitStar * 1.35);
       addBloom = max(addBloom, clamp(ring + core + hitStar, 0.0, 1.0));
     }
-    if (deathT > 0.45) {
-      float p3 = clamp((deathT - 0.45) / 0.55, 0.0, 1.0);
+    if (deathT > (electro ? 0.66 : 0.45)) {
+      float p3 = clamp((deathT - (electro ? 0.66 : 0.45)) / (electro ? 0.34 : 0.55), 0.0, 1.0);
       float ang = atan(vLocalPx.y, vLocalPx.x);
       float wob = 0.80 + 0.22 * sin(ang * 4.0 + seedF) + 0.14 * cos(ang * 6.0 - seedF * 1.7);
-      float blastR = mix(5.5, 33.0, pow(p3, 0.58)) * wob;
+      float blastR = mix(5.5, electro ? 24.0 : 33.0, pow(p3, 0.58)) * wob;
       float normR = rD / max(blastR, 1.0);
       if (normR < 1.15) {
         float env = sin(p3 * 3.14159265);
         float coreF = exp(-(normR * normR) * 2.5) * env;
         float shock = smoothstep(0.28, 0.0, abs(normR - 0.86)) * (1.0 - p3);
         float temp = clamp((1.0 - normR * 0.80) * (1.20 - p3 * 0.50), 0.0, 1.0);
-        vec3 fCol = fireColour(temp) * (1.70 + 0.95 * coreF);
+        vec3 fCol = electro
+          ? mix(vec3(0.20, 1.25, 2.45), vec3(2.65, 3.10, 3.45), temp) * (1.55 + 0.85 * coreF)
+          : fireColour(temp) * (1.70 + 0.95 * coreF);
         addCol += fCol * (coreF * 1.45 + shock * 1.25);
         addBloom = max(addBloom, clamp((coreF + shock) * 1.0, 0.0, 1.0));
       }
@@ -3326,16 +4271,134 @@ void main() {
     vec3 flashCol = mix(vec3(2.45, 1.92, 0.28), vec3(3.10, 3.00, 2.35), clamp(core + (armH + armV) * 0.45, 0.0, 1.0));
     addCol = flashCol * flare * 0.85;
     addBloom = clamp(flare * 0.75, 0.0, 1.0);
-  } else {
+  } else if (uVfxKind == 3) {
+    // Protective Invulnerability OR Glacial Arcane Shield Dome
     float rSq = dot(vLocalPx, vLocalPx);
     if (rSq >= 28.0 * 28.0) discard;
     float rP = sqrt(rSq);
-    float blink = (uVfxParam.x < 0.85) ? (0.45 + 0.55 * step(0.0, sin(uTime * 32.0))) : 1.0;
-    float rim = smoothstep(2.6, 0.0, abs(rP - 23.0));
-    float dome = smoothstep(23.5, 5.0, rP) * 0.14;
-    vec3 shCol = mix(vec3(0.28, 1.45, 2.20), vec3(2.1, 1.75, 0.36), 0.5 + 0.5 * sin(uTime * 9.0 + atan(vLocalPx.y, vLocalPx.x) * 3.0));
-    addCol = shCol * (rim * 1.10 + dome) * blink;
+    bool isArcaneShield = (uVfxParam.y > 0.5);
+    float blink = (!isArcaneShield && uVfxParam.x < 0.85) ? (0.45 + 0.55 * step(0.0, sin(uTime * 32.0))) : 1.0;
+    float rim = smoothstep(2.6, 0.0, abs(rP - (isArcaneShield ? 21.5 : 23.0)));
+    float dome = smoothstep(23.5, 5.0, rP) * (isArcaneShield ? 0.18 : 0.14);
+    vec3 shCol = isArcaneShield
+      ? mix(vec3(0.32, 1.55, 2.45), vec3(1.95, 2.55, 2.95), 0.5 + 0.5 * sin(uTime * 7.0 + atan(vLocalPx.y, vLocalPx.x) * 4.0))
+      : mix(vec3(0.28, 1.45, 2.20), vec3(2.1, 1.75, 0.36), 0.5 + 0.5 * sin(uTime * 9.0 + atan(vLocalPx.y, vLocalPx.x) * 3.0));
+    addCol = shCol * (rim * 1.15 + dome) * blink;
     addBloom = rim * blink;
+  } else if (uVfxKind == 4) {
+    // Enemy-Death-Style Kinetic Detonation for Grabbed Floating Orbs (ZERO confetti!)
+    float p = uVfxParam.x;
+    float sc = uVfxParam.y;
+    float seedF = uVfxParam.z;
+    int grp = int(uVfxParam.w + 0.5);
+    float rSq = dot(vLocalPx, vLocalPx);
+    float maxB = 42.0 * sc;
+    if (rSq > maxB * maxB) discard;
+    float rD = sqrt(rSq);
+    if (p < 0.38) {
+      float p1 = p / 0.38;
+      float ringR = mix(4.0, 26.0 * sc, sqrt(p1));
+      float ring = smoothstep(3.4 * sc, 0.0, abs(rD - ringR)) * (1.0 - p1);
+      float core = exp(-rSq / (64.0 * sc * sc)) * (1.0 - p1);
+      vec3 impC = mix(pickupBlastGradient(grp, 0.65), pickupBlastGradient(grp, 1.0), core);
+      addCol += impC * (ring * 1.18 + core * 1.32);
+      addBloom = max(addBloom, clamp(ring + core, 0.0, 1.0));
+    }
+    if (p > 0.20) {
+      float p2 = clamp((p - 0.20) / 0.80, 0.0, 1.0);
+      float ang = atan(vLocalPx.y, vLocalPx.x);
+      float wob = 0.80 + 0.22 * sin(ang * 4.0 + seedF) + 0.14 * cos(ang * 6.0 - seedF * 1.7);
+      float blastR = mix(6.0, 34.0 * sc, pow(p2, 0.58)) * wob;
+      float normR = rD / max(blastR, 1.0);
+      if (normR < 1.15) {
+        float env = sin(p2 * 3.14159265);
+        float coreF = exp(-(normR * normR) * 2.8) * env;
+        float shock = smoothstep(0.28, 0.0, abs(normR - 0.84)) * (1.0 - p2);
+        float temp = clamp((1.0 - normR * 0.82) * (1.15 - p2 * 0.52), 0.0, 1.0);
+        vec3 bCol = pickupBlastGradient(grp, temp) * (1.28 + 0.65 * coreF);
+        addCol += bCol * (coreF * 1.10 + shock * 0.92);
+        addBloom = max(addBloom, clamp((coreF + shock) * 0.95, 0.0, 1.0));
+      }
+    }
+    if (addBloom <= 0.004 && dot(addCol, addCol) <= 1e-5) discard;
+  } else if (uVfxKind == 5) {
+    // Volumetric Floating Orb Atmospheric Halo & Tilted Orbital Ring!
+    float rad = uVfxParam.x;
+    float seed = uVfxParam.y;
+    int flags = int(uVfxParam.z + 0.5);
+    float remain = uVfxParam.w;
+    if (remain < 3.0 && sin(uTime * 22.0) < -0.25) discard;
+    int pk = (flags >> 2) & 15;
+    bool isCoin = (pk == 1);
+    float rSq = dot(vLocalPx, vLocalPx);
+    float maxH = rad * 2.6 + 8.0;
+    if (rSq > maxH * maxH) discard;
+    vec3 pCol, rCol;
+    pickupOrbPalette(flags, pCol, rCol);
+    float r = sqrt(rSq);
+    float pulse = 0.86 + 0.18 * sin(uTime * 5.2 + seed * 2.0);
+    float aura = exp(-(r * r) / (rad * rad * 2.15)) * smoothstep(maxH, rad * 0.65, r) * (isCoin ? 0.34 : 0.44) * pulse;
+    float ringAdd = 0.0;
+    if (!isCoin) {
+      float tilt = 0.34 * sin(uTime * 1.4 + seed);
+      float ct = cos(tilt), st = sin(tilt);
+      vec2 tr = vec2(vLocalPx.x * ct - vLocalPx.y * st, (vLocalPx.x * st + vLocalPx.y * ct) * 2.45);
+      float ringD = abs(length(tr) - rad * 1.48);
+      if (vLocalPx.y > 0.0 || r > rad * 0.96) {
+        float dash = 0.72 + 0.28 * sin(atan(tr.y, tr.x) * 2.0 + uTime * 4.5 + seed);
+        ringAdd = smoothstep(2.2, 0.0, ringD) * 0.65 * dash;
+      }
+    }
+    addCol = pCol * aura + rCol * ringAdd;
+    addBloom = clamp(aura * 0.85 + ringAdd * 0.90, 0.0, 1.0);
+  } else if (uVfxKind == 6) {
+    // Mode B Torrential Rainstorm Curtain (3 parallax slanted streak layers + sky flash!)
+    float phase = uVfxParam.x;
+    float seed  = uVfxParam.y;
+    float rad   = uVfxPosZRad.w;
+    float rx = vLocalPx.x;
+    float rzH = -vLocalPx.y;
+    float env = smoothstep(0.0, 0.08, phase) * smoothstep(1.0, 0.72, phase);
+    float stormW = rad * 1.22;
+    float horizMask = smoothstep(stormW * 1.05, stormW * 0.22, abs(rx + sin(rzH * 0.018 + uTime * 2.2) * 16.0));
+    float vertMask  = smoothstep(-rad * 0.65, -rad * 0.12, rzH) * smoothstep(285.0, 195.0, rzH);
+    float mask = horizMask * vertMask * env;
+    if (mask <= 0.01) discard;
+
+    vec2 sp1 = vec2(rx + rzH * 0.20, rzH + uTime * 560.0);
+    float c1F = fract(sp1.x / 9.5);
+    float c1Rnd = hash21(vec2(floor(sp1.x / 9.5), seed));
+    float y1 = fract((sp1.y + c1Rnd * 120.0) / 52.0);
+    float s1 = smoothstep(0.12, 0.02, abs(c1F - 0.5)) * smoothstep(0.0, 0.28, y1) * smoothstep(0.92, 0.45, y1) * step(0.28, c1Rnd);
+
+    vec2 sp2 = vec2(rx + rzH * 0.22 + 13.7, rzH + uTime * 450.0);
+    float c2F = fract(sp2.x / 6.2);
+    float c2Rnd = hash21(vec2(floor(sp2.x / 6.2), seed + 37.0));
+    float y2 = fract((sp2.y + c2Rnd * 95.0) / 38.0);
+    float s2 = smoothstep(0.14, 0.025, abs(c2F - 0.5)) * smoothstep(0.0, 0.30, y2) * smoothstep(0.95, 0.50, y2) * step(0.22, c2Rnd);
+
+    float skyFlash = exp(-pow((phase - 0.06) / 0.045, 2.0)) * 0.90 + exp(-pow((phase - 0.48) / 0.035, 2.0)) * 0.45;
+    float rainStrength = clamp((s1 * 0.65 + s2 * 0.42) * mask, 0.0, 0.85);
+    if (rainStrength <= 0.01) discard;
+    addCol = mix(vec3(0.46, 0.78, 1.05), vec3(1.15, 1.48, 1.85), clamp(s1 + skyFlash * 0.45, 0.0, 1.0)) * rainStrength * 0.72;
+    addBloom = rainStrength * (0.18 + 0.25 * skyFlash);
+  } else {
+    // Mode B Razor-Sharp High-Voltage Chain Lightning Arc (uVfxKind == 7)
+    float tc = clamp(vLocalPx.x, 0.0, 1.0);
+    float perpCoord = vLocalPx.y;
+    float lifeFade = clamp(1.0 - uVfxParam.z, 0.0, 1.0);
+    float seedF = uVfxParam.w;
+    float tick = floor(uTime * 32.0 + seedF);
+    float envEnd = sin(tc * 3.14159265);
+    float jitter = ((valueNoise(vec2(tc * 10.0 + tick * 2.7, seedF * 1.9)) - 0.5) * 0.68
+                  + (valueNoise(vec2(tc * 26.0 - tick * 4.3, seedF * 3.1)) - 0.5) * 0.24) * envEnd;
+    float d = abs(perpCoord - jitter);
+    float strobe = 0.75 + 0.25 * sin(uTime * 110.0 + seedF);
+    float core = smoothstep(0.11, 0.025, d) * lifeFade;
+    float halo = exp(-(d * d) / (0.18 * 0.18)) * lifeFade;
+    if (halo <= 0.02) discard;
+    addCol = mix(vec3(0.22, 1.85, 3.65), vec3(3.35, 3.80, 4.25), core) * (core * 2.15 + halo * 0.65) * strobe;
+    addBloom = clamp(core * 0.90 + halo * 0.38, 0.0, 1.0);
   }
 
   outHdr = vec4(max(addCol, vec3(0.0)) * uHdrEncodeScale, clamp(addBloom, 0.0, 1.0));

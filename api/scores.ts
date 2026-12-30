@@ -9,6 +9,7 @@ interface ScoreRecord {
   score: number;
   survivalTime: number;
   difficulty: number;
+  gameMode: number;
   kills: number;
   bestStreak: number;
   distanceKm: number;
@@ -78,11 +79,16 @@ async function ensureNeonSchema(connStr: string): Promise<void> {
       score INTEGER NOT NULL,
       survival_time DOUBLE PRECISION NOT NULL,
       difficulty INTEGER NOT NULL,
+      game_mode INTEGER NOT NULL DEFAULT 0,
       kills INTEGER NOT NULL DEFAULT 0,
       best_streak INTEGER NOT NULL DEFAULT 0,
       distance_km DOUBLE PRECISION NOT NULL DEFAULT 0,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`
+  );
+  await neonQuery(
+    connStr,
+    `ALTER TABLE sandshot_scores ADD COLUMN IF NOT EXISTS game_mode INTEGER NOT NULL DEFAULT 0`
   );
   await neonQuery(
     connStr,
@@ -94,6 +100,11 @@ async function ensureNeonSchema(connStr: string): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_sandshot_scores_diff
      ON sandshot_scores (difficulty, score DESC, survival_time DESC, id ASC)`
   );
+  await neonQuery(
+    connStr,
+    `CREATE INDEX IF NOT EXISTS idx_sandshot_scores_mode
+     ON sandshot_scores (game_mode, difficulty, score DESC, survival_time DESC, id ASC)`
+  );
   neonSchemaReady = true;
 }
 
@@ -104,6 +115,7 @@ function mapPgRow(r: Record<string, unknown>): ScoreRecord {
     score: Number(r.score) || 0,
     survivalTime: Number(r.survival_time) || 0,
     difficulty: Number(r.difficulty) || 1,
+    gameMode: Number(r.game_mode) === 1 ? 1 : 0,
     kills: Number(r.kills) || 0,
     bestStreak: Number(r.best_streak) || 0,
     distanceKm: Number(r.distance_km) || 0,
@@ -118,27 +130,31 @@ async function handleNeon(connStr: string, req: any, res: any): Promise<void> {
   if (req.method === "GET") {
     const diffParam = req.query?.difficulty;
     const diff = diffParam !== undefined ? Number(diffParam) : -1;
+    const modeParam = req.query?.mode;
+    const gameMode = modeParam !== undefined ? Number(modeParam) : -1;
     const limit = Math.max(1, Math.min(50, Number(req.query?.limit ?? 10) || 10));
 
-    const rows =
-      diff >= 0 && diff <= 2
-        ? await neonQuery(
-            connStr,
-            `SELECT id, alias, score, survival_time, difficulty, kills, best_streak, distance_km, created_at
-             FROM sandshot_scores
-             WHERE difficulty = $1
-             ORDER BY score DESC, survival_time DESC, id ASC
-             LIMIT $2`,
-            [diff, limit]
-          )
-        : await neonQuery(
-            connStr,
-            `SELECT id, alias, score, survival_time, difficulty, kills, best_streak, distance_km, created_at
-             FROM sandshot_scores
-             ORDER BY score DESC, survival_time DESC, id ASC
-             LIMIT $1`,
-            [limit]
-          );
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (diff >= 0 && diff <= 2) {
+      params.push(diff);
+      where.push(`difficulty = $${params.length}`);
+    }
+    if (gameMode === 0 || gameMode === 1) {
+      params.push(gameMode);
+      where.push(`game_mode = $${params.length}`);
+    }
+    params.push(limit);
+    const whereClause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const rows = await neonQuery(
+      connStr,
+      `SELECT id, alias, score, survival_time, difficulty, game_mode, kills, best_streak, distance_km, created_at
+       FROM sandshot_scores
+       ${whereClause}
+       ORDER BY score DESC, survival_time DESC, id ASC
+       LIMIT $${params.length}`,
+      params
+    );
 
     const scores = rows.map(mapPgRow);
     res.status(200).json({
@@ -156,6 +172,7 @@ async function handleNeon(connStr: string, req: any, res: any): Promise<void> {
     const score = Math.max(0, Math.min(1000000, Math.round(Number(body.score) || 0)));
     const survivalTime = Math.max(0, Math.min(86400, Number(body.survivalTime) || 0));
     const difficulty = Math.max(0, Math.min(2, Math.round(Number(body.difficulty) || 1)));
+    const gameMode = Number(body.gameMode) === 1 ? 1 : 0;
     const kills = Math.max(0, Math.min(100000, Math.round(Number(body.kills) || 0)));
     const bestStreak = Math.max(0, Math.min(10000, Math.round(Number(body.bestStreak) || 0)));
     const distanceKm = Math.max(0, Math.min(10000, Number(body.distanceKm) || 0));
@@ -165,28 +182,31 @@ async function handleNeon(connStr: string, req: any, res: any): Promise<void> {
     await neonQuery(
       connStr,
       `INSERT INTO sandshot_scores
-         (id, alias, score, survival_time, difficulty, kills, best_streak, distance_km, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [id, alias, score, survivalTime, difficulty, kills, bestStreak, distanceKm, createdAt]
+         (id, alias, score, survival_time, difficulty, game_mode, kills, best_streak, distance_km, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [id, alias, score, survivalTime, difficulty, gameMode, kills, bestStreak, distanceKm, createdAt]
     );
 
     const rankRows = await neonQuery<{ ahead: number }>(
       connStr,
       `SELECT COUNT(*)::int AS ahead
        FROM sandshot_scores
-       WHERE score > $1
-          OR (score = $1 AND survival_time > $2)
-          OR (score = $1 AND survival_time = $2 AND id < $3)`,
-      [score, survivalTime, id]
+       WHERE game_mode = $4
+         AND (score > $1
+           OR (score = $1 AND survival_time > $2)
+           OR (score = $1 AND survival_time = $2 AND id < $3))`,
+      [score, survivalTime, id, gameMode]
     );
     const rank = (Number(rankRows[0]?.ahead) || 0) + 1;
 
     const topRows = await neonQuery(
       connStr,
-      `SELECT id, alias, score, survival_time, difficulty, kills, best_streak, distance_km, created_at
+      `SELECT id, alias, score, survival_time, difficulty, game_mode, kills, best_streak, distance_km, created_at
        FROM sandshot_scores
+       WHERE game_mode = $1
        ORDER BY score DESC, survival_time DESC, id ASC
-       LIMIT 10`
+       LIMIT 10`,
+      [gameMode]
     );
 
     const entry: ScoreRecord = {
@@ -195,6 +215,7 @@ async function handleNeon(connStr: string, req: any, res: any): Promise<void> {
       score,
       survivalTime,
       difficulty,
+      gameMode,
       kills,
       bestStreak,
       distanceKm,
@@ -274,9 +295,12 @@ async function handleRedis(cfg: { url: string; token: string }, req: any, res: a
   if (req.method === "GET") {
     const diffParam = req.query?.difficulty;
     const diff = diffParam !== undefined ? Number(diffParam) : -1;
+    const modeParam = req.query?.mode;
+    const gameMode = modeParam !== undefined ? Number(modeParam) : -1;
     const limit = Math.max(1, Math.min(50, Number(req.query?.limit ?? 10) || 10));
-    const all = sortScores(await readAllRedisScores(cfg));
-    const filtered = diff >= 0 && diff <= 2 ? all.filter((r) => r.difficulty === diff) : all;
+    let filtered = sortScores(await readAllRedisScores(cfg));
+    if (diff >= 0 && diff <= 2) filtered = filtered.filter((r) => r.difficulty === diff);
+    if (gameMode === 0 || gameMode === 1) filtered = filtered.filter((r) => (r.gameMode === 1 ? 1 : 0) === gameMode);
     res.status(200).json({
       mode: "shared",
       backend: "redis",
@@ -292,6 +316,7 @@ async function handleRedis(cfg: { url: string; token: string }, req: any, res: a
     const score = Math.max(0, Math.min(1000000, Math.round(Number(body.score) || 0)));
     const survivalTime = Math.max(0, Math.min(86400, Number(body.survivalTime) || 0));
     const difficulty = Math.max(0, Math.min(2, Math.round(Number(body.difficulty) || 1)));
+    const gameMode = Number(body.gameMode) === 1 ? 1 : 0;
     const kills = Math.max(0, Math.min(100000, Math.round(Number(body.kills) || 0)));
     const bestStreak = Math.max(0, Math.min(10000, Math.round(Number(body.bestStreak) || 0)));
     const distanceKm = Math.max(0, Math.min(10000, Number(body.distanceKm) || 0));
@@ -303,6 +328,7 @@ async function handleRedis(cfg: { url: string; token: string }, req: any, res: a
       score,
       survivalTime,
       difficulty,
+      gameMode,
       kills,
       bestStreak,
       distanceKm,
@@ -311,8 +337,9 @@ async function handleRedis(cfg: { url: string; token: string }, req: any, res: a
     all.push(entry);
     const sorted = sortScores(all);
     await writeAllRedisScores(cfg, sorted);
-    const rank = sorted.findIndex((r) => r.id === entry.id) + 1;
-    res.status(200).json({ mode: "shared", backend: "redis", entry, rank, scores: sorted.slice(0, 10) });
+    const modeSorted = sorted.filter((r) => (r.gameMode === 1 ? 1 : 0) === gameMode);
+    const rank = modeSorted.findIndex((r) => r.id === entry.id) + 1;
+    res.status(200).json({ mode: "shared", backend: "redis", entry, rank, scores: modeSorted.slice(0, 10) });
     return;
   }
 

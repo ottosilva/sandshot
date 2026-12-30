@@ -1,6 +1,6 @@
 import { QualityPreset } from "../core/settings";
 import { ArenaWorld } from "../game/world";
-import { Vec2, VisualEvent, VisualEventKind } from "../game/types";
+import { GameMode, PickupGroup, PickupKind, Vec2, VisualEvent, VisualEventKind, findPickupMeta } from "../game/types";
 import {
   BLOOM_H_FS,
   ENTITY_FS,
@@ -12,6 +12,7 @@ import {
   PARTICLE_VS,
   QUAD_VS,
   SAND_CA_FS,
+  SPRITE_BAKE_CHICKEN_FS,
   SPRITE_BAKE_HEART_FS,
   SPRITE_BAKE_HERO_FS,
   SPRITE_BAKE_LANCER_FS,
@@ -39,6 +40,7 @@ const kFluidW = 240;
 const kFluidH = 135;
 const kAtlasW = 1024;
 const kAtlasH = 512;
+const kChickenAtlasH = 256;
 
 const kMaxEmitters = 16;
 const kMaxLights = 12;
@@ -84,6 +86,7 @@ interface Particle {
   g: number;
   b: number;
   size: number;
+  windAffected: boolean;
 }
 
 interface DrawableEntity {
@@ -93,7 +96,7 @@ interface DrawableEntity {
   fy: number;
   radius: number;
   animPhase: number;
-  kind: number; // 0=hero, 1=npc, 5=heart, 6=brazier
+  kind: number; // 0=hero, 1=npc, 5=heart, 6=brazier/tesla, 8=floating pickup orb
   flags: number;
   tie: number;
 }
@@ -271,6 +274,9 @@ export class WebGLEngine {
 
   private spriteAlbedoTex: WebGLTexture;
   private spriteNormalTex: WebGLTexture;
+  private chickenAlbedoTex: WebGLTexture;
+  private chickenNormalTex: WebGLTexture;
+  private currentGameMode: GameMode = GameMode.Classic;
 
   private hdrRT!: RenderTarget;
   private bloomRT!: RenderTarget;
@@ -338,6 +344,8 @@ export class WebGLEngine {
 
     this.spriteAlbedoTex = createTexture(gl, kAtlasW, kAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
     this.spriteNormalTex = createTexture(gl, kAtlasW, kAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    this.chickenAlbedoTex = createTexture(gl, kAtlasW, kChickenAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    this.chickenNormalTex = createTexture(gl, kAtlasW, kChickenAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
 
     const pVao = gl.createVertexArray();
     const pBuf = gl.createBuffer();
@@ -360,7 +368,7 @@ export class WebGLEngine {
       this.particles.push({
         x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
         gravity: 0, drag: 1, life: 0, maxLife: 1,
-        r: 1, g: 1, b: 1, size: 2,
+        r: 1, g: 1, b: 1, size: 2, windAffected: false,
       });
     }
   }
@@ -392,10 +400,11 @@ export class WebGLEngine {
     const specs: ReadonlyArray<{ key: string; vs: string; fs: string }> = [
       { key: "terrain_init",      vs: QUAD_VS,     fs: TERRAIN_INIT_FS },
       { key: "lightmap_bake",     vs: QUAD_VS,     fs: LIGHTMAP_BAKE_FS },
-      { key: "sprite_bake_hero",  vs: QUAD_VS,     fs: SPRITE_BAKE_HERO_FS },
-      { key: "sprite_bake_lancer", vs: QUAD_VS,    fs: SPRITE_BAKE_LANCER_FS },
-      { key: "sprite_bake_heart", vs: QUAD_VS,     fs: SPRITE_BAKE_HEART_FS },
-      { key: "sprite_outline",    vs: QUAD_VS,     fs: SPRITE_OUTLINE_FS },
+      { key: "sprite_bake_hero",    vs: QUAD_VS,   fs: SPRITE_BAKE_HERO_FS },
+      { key: "sprite_bake_lancer",  vs: QUAD_VS,   fs: SPRITE_BAKE_LANCER_FS },
+      { key: "sprite_bake_heart",   vs: QUAD_VS,   fs: SPRITE_BAKE_HEART_FS },
+      { key: "sprite_bake_chicken", vs: QUAD_VS,   fs: SPRITE_BAKE_CHICKEN_FS },
+      { key: "sprite_outline",      vs: QUAD_VS,   fs: SPRITE_OUTLINE_FS },
       { key: "fluid_vel",         vs: QUAD_VS,     fs: FLUID_VEL_FS },
       { key: "fluid_dye",         vs: QUAD_VS,     fs: FLUID_DYE_FS },
       { key: "sand_ca",           vs: QUAD_VS,     fs: SAND_CA_FS },
@@ -459,14 +468,16 @@ export class WebGLEngine {
     const progSpriteHero      = compiled.get("sprite_bake_hero")!;
     const progSpriteLancer    = compiled.get("sprite_bake_lancer")!;
     const progSpriteHeart     = compiled.get("sprite_bake_heart")!;
+    const progSpriteChicken   = compiled.get("sprite_bake_chicken")!;
     const progSpriteOutline   = compiled.get("sprite_outline")!;
 
-    // Bake sprite atlas cleanly in short per-row frames, then release one-shot bake programs!
+    // Bake sprite atlases cleanly in short per-row frames, then release one-shot bake programs!
     onProgress?.(84, "Horneando sprites HD-2D...");
-    await engine.bakeSpritesOnce(progSpriteHero, progSpriteLancer, progSpriteHeart, progSpriteOutline);
+    await engine.bakeSpritesOnce(progSpriteHero, progSpriteLancer, progSpriteHeart, progSpriteChicken, progSpriteOutline);
     gl.deleteProgram(progSpriteHero);
     gl.deleteProgram(progSpriteLancer);
     gl.deleteProgram(progSpriteHeart);
+    gl.deleteProgram(progSpriteChicken);
     gl.deleteProgram(progSpriteOutline);
 
     onProgress?.(94, "Preparando iluminación y terreno...");
@@ -507,6 +518,7 @@ export class WebGLEngine {
     progHero: WebGLProgram,
     progLancer: WebGLProgram,
     progHeart: WebGLProgram,
+    progChicken: WebGLProgram,
     progOutline: WebGLProgram
   ): Promise<void> {
     const gl = this.gl;
@@ -529,7 +541,7 @@ export class WebGLEngine {
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.SCISSOR_TEST);
 
-    // Rows 0,1,2,7 -> Hero; Rows 3,4,5 -> Lancers; Row 6 -> Heart + Brazier
+    // Rows 0,1,2,7 -> Hero; Rows 3,4,5 -> Lancers; Row 6 -> Heart + Brazier + Tesla Pylon
     const rowPasses: ReadonlyArray<{ row: number; prog: WebGLProgram }> = [
       { row: 0, prog: progHero },
       { row: 1, prog: progHero },
@@ -557,17 +569,45 @@ export class WebGLEngine {
     gl.viewport(0, 0, kAtlasW, kAtlasH);
     gl.disable(gl.SCISSOR_TEST);
 
-    // Pass 2: Crisp 1-px dark pixel-art outline via fast 4-neighbor texelFetch -> spriteAlbedoTex
+    // Pass 2: Crisp 1-px dark pixel-art outline -> spriteAlbedoTex
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.spriteAlbedoTex, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     gl.useProgram(progOutline);
     this.bindTex(0, rawAlbedoTex, progOutline, "uRawAlbedo");
+    gl.uniform1i(this.loc(progOutline, "uIsChickenAtlas"), 0);
+    this.drawQuad();
+
+    gl.deleteTexture(rawAlbedoTex);
+
+    // Mode B Robot Chicken Atlas (1024x256: rows 0..2 = 3 metallic variants, row 3 = X-Ray PCB)
+    const rawChickenTex = createTexture(gl, kAtlasW, kChickenAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rawChickenTex, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.chickenNormalTex, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    gl.viewport(0, 0, kAtlasW, kChickenAtlasH);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.useProgram(progChicken);
+    for (let row = 0; row < 4; ++row) {
+      gl.scissor(0, row * 64, kAtlasW, 64);
+      this.drawQuad();
+      gl.flush();
+      if ((row & 1) === 1) await yieldTick(0);
+    }
+    gl.disable(gl.SCISSOR_TEST);
+
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.chickenAlbedoTex, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.useProgram(progOutline);
+    this.bindTex(0, rawChickenTex, progOutline, "uRawAlbedo");
+    gl.uniform1i(this.loc(progOutline, "uIsChickenAtlas"), 1);
     this.drawQuad();
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.deleteFramebuffer(fbo);
-    gl.deleteTexture(rawAlbedoTex);
+    gl.deleteTexture(rawChickenTex);
   }
 
   private bakeLightmapOnce(progLightmapBake: WebGLProgram): void {
@@ -638,11 +678,15 @@ export class WebGLEngine {
     return this.useHalfFloatHdr ? "HDR16F" : "HDR8";
   }
 
-  resetTerrain(): void {
+  resetTerrain(mode?: GameMode): void {
+    if (mode !== undefined) {
+      this.currentGameMode = mode;
+    }
     const gl = this.gl;
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     gl.useProgram(this.progTerrainInit);
+    gl.uniform1i(this.loc(this.progTerrainInit, "uGameMode"), this.currentGameMode);
     for (const rt of [this.groundBaseRT, this.sandRT[0], this.sandRT[1]]) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fbo);
       gl.viewport(0, 0, kSandW, kSandH);
@@ -701,7 +745,8 @@ export class WebGLEngine {
     x: number, y: number, z: number,
     vx: number, vy: number, vz: number,
     gravity: number, drag: number, life: number,
-    r: number, g: number, b: number, size: number
+    r: number, g: number, b: number, size: number,
+    windAffected = true
   ): void {
     const p = this.particles[this.nextParticleSlot];
     this.nextParticleSlot = (this.nextParticleSlot + 1) % kMaxParticles;
@@ -710,46 +755,90 @@ export class WebGLEngine {
     p.gravity = gravity; p.drag = drag;
     p.life = life; p.maxLife = life;
     p.r = r; p.g = g; p.b = b; p.size = size;
+    p.windAffected = windAffected;
   }
 
-  private spawnParticlesFromEvents(events: readonly VisualEvent[], dt: number): void {
+  private spawnParticlesFromEvents(events: readonly VisualEvent[], dt: number, gameMode: GameMode): void {
+    const isElectro = gameMode === GameMode.ElectroCoop;
     this.ambientAccum += dt;
     while (this.ambientAccum >= 0.032) {
       this.ambientAccum -= 0.032;
-      const ang = Math.random() * Math.PI * 2;
-      const rad = Math.random() * 16;
-      this.spawnParticle(
-        246 + Math.cos(ang) * rad,
-        71 + Math.sin(ang) * rad * 0.45,
-        2 + Math.random() * 8,
-        (Math.random() - 0.5) * 16,
-        (Math.random() - 0.4) * 12,
-        16 + Math.random() * 20,
-        55, 0.92, 0.32 + Math.random() * 0.26,
-        0.48, 0.85, 0.95, 2.3 + Math.random() * 1.1
-      );
-      const b = kBrazierPos[Math.floor(Math.random() * kBrazierPos.length)];
-      this.spawnParticle(
-        b.x + (Math.random() - 0.5) * 9,
-        b.y + (Math.random() - 0.5) * 7,
-        16 + Math.random() * 6,
-        (Math.random() - 0.5) * 14,
-        -6 - Math.random() * 14,
-        24 + Math.random() * 24,
-        -4, 0.97, 0.65 + Math.random() * 0.45,
-        2.1, 0.88, 0.16, 2.2
-      );
-      if (Math.random() < 0.38) {
+      if (isElectro) {
+        // Mode B Substation: localized Tesla coil sparks + transformer vent steam
+        const b = kBrazierPos[Math.floor(Math.random() * kBrazierPos.length)];
+        const isCyan = (Math.floor(Math.random() * 2) === 0);
         this.spawnParticle(
-          70 + Math.random() * 820,
-          60 + Math.random() * 420,
-          8 + Math.random() * 26,
-          (Math.random() - 0.5) * 18,
-          (Math.random() - 0.5) * 14,
-          (Math.random() - 0.5) * 6,
-          0, 0.99, 2.2 + Math.random() * 2.2,
-          0.95, 1.55, 0.62, 2.3
+          b.x + (Math.random() - 0.5) * 10,
+          b.y + (Math.random() - 0.5) * 8,
+          24 + Math.random() * 8,
+          (Math.random() - 0.5) * 42,
+          (Math.random() - 0.5) * 34,
+          14 + Math.random() * 26,
+          45, 0.91, 0.22 + Math.random() * 0.20,
+          isCyan ? 0.42 : 2.35, isCyan ? 1.85 : 1.45, isCyan ? 3.10 : 0.28, 2.0, false
         );
+        if (Math.random() < 0.42) {
+          this.spawnParticle(
+            182 + Math.random() * 140,
+            24 + Math.random() * 26,
+            22 + Math.random() * 10,
+            10 + Math.random() * 18,
+            -8 - Math.random() * 12,
+            18 + Math.random() * 20,
+            -6, 0.96, 0.72 + Math.random() * 0.45,
+            0.78, 0.88, 0.96, 3.6, false
+          );
+        }
+      } else {
+        // Mode A Sanctuary: waterfall mist, brazier embers, fireflies & gentle cleansing breeze motes
+        const ang = Math.random() * Math.PI * 2;
+        const rad = Math.random() * 16;
+        this.spawnParticle(
+          246 + Math.cos(ang) * rad,
+          71 + Math.sin(ang) * rad * 0.45,
+          2 + Math.random() * 8,
+          (Math.random() - 0.5) * 16,
+          (Math.random() - 0.4) * 12,
+          16 + Math.random() * 20,
+          55, 0.92, 0.32 + Math.random() * 0.26,
+          0.48, 0.85, 0.95, 2.3 + Math.random() * 1.1, false
+        );
+        const b = kBrazierPos[Math.floor(Math.random() * kBrazierPos.length)];
+        this.spawnParticle(
+          b.x + (Math.random() - 0.5) * 9,
+          b.y + (Math.random() - 0.5) * 7,
+          16 + Math.random() * 6,
+          (Math.random() - 0.5) * 14,
+          -6 - Math.random() * 14,
+          24 + Math.random() * 24,
+          -4, 0.97, 0.65 + Math.random() * 0.45,
+          2.1, 0.88, 0.16, 2.2, false
+        );
+        if (Math.random() < 0.36) {
+          this.spawnParticle(
+            70 + Math.random() * 820,
+            60 + Math.random() * 420,
+            8 + Math.random() * 26,
+            (Math.random() - 0.5) * 18,
+            (Math.random() - 0.5) * 14,
+            (Math.random() - 0.5) * 6,
+            0, 0.99, 2.2 + Math.random() * 2.2,
+            0.95, 1.55, 0.62, 2.3, false
+          );
+        }
+        // Subtle cleansing breeze mote gliding downwind
+        if (Math.random() < 0.24) {
+          this.spawnParticle(
+            24 + Math.random() * 860,
+            40 + Math.random() * 450,
+            4 + Math.random() * 14,
+            74 + Math.random() * 34,
+            22 + Math.random() * 16,
+            4 + Math.random() * 8,
+            0, 0.985, 0.95 + Math.random() * 0.70,
+            0.68, 0.96, 0.74, 1.7, true
+          );
+        }
       }
     }
 
@@ -764,7 +853,101 @@ export class WebGLEngine {
             -ev.dir.y * 45 + (Math.random() - 0.5) * 40,
             16 + Math.random() * 26,
             68, 0.92, 0.25 + Math.random() * 0.18,
-            2.3, 0.95, 0.22, 2.8
+            2.3, 0.95, 0.22, 2.8, true
+          );
+        }
+      } else if (ev.kind === VisualEventKind.WaterWaveTrail || ev.kind === VisualEventKind.RicochetTrail) {
+        const isBounce = ev.kind === VisualEventKind.RicochetTrail;
+        for (let k = 0; k < 2; ++k) {
+          this.spawnParticle(
+            ev.pos.x + (Math.random() - 0.5) * 7,
+            ev.pos.y + (Math.random() - 0.5) * 7,
+            11 + Math.random() * 6,
+            -ev.dir.x * 38 + (Math.random() - 0.5) * 36,
+            -ev.dir.y * 38 + (Math.random() - 0.5) * 36,
+            14 + Math.random() * 22,
+            80, 0.92, 0.20 + Math.random() * 0.16,
+            isBounce ? 0.45 : 0.36, isBounce ? 2.15 : 1.55, isBounce ? 3.05 : 2.35, 2.4, true
+          );
+        }
+      } else if (ev.kind === VisualEventKind.RainFall) {
+        const count = Math.min(24, Math.max(8, Math.round(ev.radius * 0.14)));
+        for (let k = 0; k < count; ++k) {
+          const a = Math.random() * Math.PI * 2;
+          const r = Math.sqrt(Math.random()) * ev.radius * 0.95;
+          this.spawnParticle(
+            ev.pos.x + Math.cos(a) * r,
+            ev.pos.y + Math.sin(a) * r,
+            18 + Math.random() * 75,
+            12 + (Math.random() - 0.5) * 14,
+            16 + (Math.random() - 0.5) * 14,
+            -145 - Math.random() * 85,
+            220, 0.97, 0.22 + Math.random() * 0.16,
+            0.55, 1.05, 1.55, 2.1, false
+          );
+        }
+      } else if (ev.kind === VisualEventKind.ShortCircuitBlast) {
+        // Compact high-voltage cyan micro-sparks & brief dark scorch flakes (wind-swept!)
+        const jetBase = Math.random() * Math.PI * 2;
+        for (let k = 0; k < 56; ++k) {
+          const a = (k % 5) * ((Math.PI * 2) / 5) + jetBase + (Math.random() - 0.5) * 0.65;
+          const spd = 48 + Math.pow(Math.random(), 0.7) * 175;
+          const roll = Math.random();
+          const isWhite = roll < 0.26;
+          const isCyan = !isWhite && roll < 0.78;
+          this.spawnParticle(
+            ev.pos.x + Math.cos(a) * (2 + Math.random() * 5),
+            ev.pos.y + Math.sin(a) * (2 + Math.random() * 5),
+            9 + Math.random() * 12,
+            Math.cos(a) * spd + ev.dir.x * 45,
+            Math.sin(a) * spd + ev.dir.y * 45,
+            52 + Math.random() * 98,
+            220, 0.92, 0.26 + Math.random() * 0.30,
+            isWhite ? 2.95 : isCyan ? 0.32 : 2.35,
+            isWhite ? 3.25 : isCyan ? 1.85 : 1.38,
+            isWhite ? 3.55 : isCyan ? 3.15 : 0.26,
+            2.1 + Math.random() * 1.1, true
+          );
+        }
+      } else if (
+        ev.kind === VisualEventKind.PickupTreasure ||
+        ev.kind === VisualEventKind.PickupAttack ||
+        ev.kind === VisualEventKind.PickupControl ||
+        ev.kind === VisualEventKind.PickupTempo
+      ) {
+        // Tight enemy-death-style 5-jet kinetic burst matching orb group palette (ZERO confetti!)
+        const isMajor = ev.strength >= 1.15;
+        const count = isMajor ? 58 : 34;
+        const jetBase = Math.random() * Math.PI * 2;
+        const grp = ev.kind - VisualEventKind.PickupTreasure;
+        for (let k = 0; k < count; ++k) {
+          const a = (k % 5) * ((Math.PI * 2) / 5) + jetBase + (Math.random() - 0.5) * 0.52;
+          const spd = (isMajor ? 52 : 36) + Math.pow(Math.random(), 0.7) * (isMajor ? 165 : 115);
+          const hot = Math.random() < 0.32;
+          let pr = 2.6, pg = 1.9, pb = 0.35;
+          if (grp === 0) {
+            pr = hot ? 3.1 : 2.45; pg = hot ? 2.85 : 1.72; pb = hot ? 1.65 : 0.22;
+          } else if (grp === 1) {
+            pr = hot ? 3.1 : 2.55; pg = hot ? 2.45 : 0.78; pb = hot ? 1.35 : 0.14;
+          } else if (grp === 2) {
+            pr = hot ? 2.75 : 0.38; pg = hot ? 3.05 : 1.88; pb = hot ? 3.25 : 2.95;
+          } else {
+            const em = (k & 1) === 0;
+            pr = hot ? 2.65 : em ? 0.28 : 1.65;
+            pg = hot ? 3.05 : em ? 2.25 : 0.58;
+            pb = hot ? 2.70 : em ? 1.35 : 2.75;
+          }
+          this.spawnParticle(
+            ev.pos.x + Math.cos(a) * (2 + Math.random() * 4),
+            ev.pos.y + Math.sin(a) * (2 + Math.random() * 4),
+            12 + Math.random() * 8,
+            Math.cos(a) * spd,
+            Math.sin(a) * spd,
+            52 + Math.random() * 92,
+            235, 0.92,
+            0.24 + Math.random() * 0.28,
+            pr, pg, pb,
+            (isMajor ? 2.5 : 2.1) + Math.random() * 1.1, true
           );
         }
       } else if (ev.kind === VisualEventKind.FireballExplode || ev.kind === VisualEventKind.PlayerHit) {
@@ -793,11 +976,11 @@ export class WebGLEngine {
             isWhite ? 3.2 : isHot ? 2.65 : 2.15,
             isWhite ? 2.85 : isHot ? 1.48 : 0.46,
             isWhite ? 1.65 : isHot ? 0.26 : 0.05,
-            2.4 + Math.random() * 1.4
+            2.4 + Math.random() * 1.4, true
           );
         }
       } else if (ev.kind === VisualEventKind.NpcDeath) {
-        // Dense ballistic fiery detonation matching Desktop Vulkan: cinders, charcoal flakes & armor shards!
+        // Dense ballistic fiery detonation matching Desktop Vulkan: cinders, charcoal flakes & armor shards — swept away by the breeze!
         const jetBase = Math.random() * Math.PI * 2;
         const numJets = 5;
         for (let k = 0; k < 88; ++k) {
@@ -823,7 +1006,7 @@ export class WebGLEngine {
             isAsh ? 0.42 : isEmber ? 2.45 : isBronze ? 1.05 : 1.55,
             isAsh ? 0.38 : isEmber ? 0.82 : isBronze ? 0.70 : 0.16,
             isAsh ? 0.36 : isEmber ? 0.12 : isBronze ? 0.30 : 0.16,
-            isAsh ? 3.2 : 2.4 + Math.random() * 1.4
+            isAsh ? 3.2 : 2.4 + Math.random() * 1.4, true
           );
         }
       } else if (ev.kind === VisualEventKind.LolFlash) {
@@ -909,11 +1092,27 @@ export class WebGLEngine {
   private stepAndUploadParticles(dt: number): number {
     let aliveCount = 0;
     const dampBase = Math.max(0.001, dt * 60);
+    // Gentle rolling diagonal breeze so post-kill flakes & cinders visibly drift downwind and vanish cleanly!
+    const gustPhase = this.simTime * 0.48;
+    const wx = 0.90;
+    const wy = 0.30 + 0.22 * Math.sin(gustPhase);
+    const wLen = Math.hypot(wx, wy) || 1;
+    const windDirX = wx / wLen;
+    const windDirY = wy / wLen;
+
     for (let i = 0; i < kMaxParticles; ++i) {
       const p = this.particles[i];
       if (p.life <= 0) continue;
       p.life -= dt;
       if (p.life <= 0) continue;
+
+      if (p.windAffected && dt > 0) {
+        const lifeT = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+        const gustWave = 0.72 + 0.42 * Math.sin(p.x * 0.011 + p.y * 0.008 - this.simTime * 2.1);
+        const breezeForce = (118 + (1 - lifeT) * 145) * gustWave;
+        p.vx += windDirX * breezeForce * dt;
+        p.vy += windDirY * breezeForce * dt;
+      }
 
       const d = Math.pow(p.drag, dampBase);
       p.vx *= d;
@@ -924,9 +1123,15 @@ export class WebGLEngine {
       p.z += p.vz * dt;
       if (p.z < 0.5) {
         p.z = 0.5;
-        p.vz = Math.abs(p.vz) * 0.35;
-        p.vx *= 0.72;
-        p.vy *= 0.72;
+        p.vz = Math.abs(p.vz) * 0.32;
+        p.vx *= 0.76;
+        p.vy *= 0.76;
+        // Grounded flakes get lifted gently downwind and vanish swiftly
+        if (p.windAffected) {
+          p.vx += windDirX * 52 * dt;
+          p.vy += windDirY * 52 * dt;
+          p.life -= dt * 0.55;
+        }
       }
 
       const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
@@ -976,8 +1181,13 @@ export class WebGLEngine {
       addLight(p.pos.x, p.pos.y, 140, 46, 0.14 * 0.42, 0.36 * 0.42, 0.62 * 0.42);
     }
     if (chaosAlpha > 0.02) {
-      addLight(p.chaosRingPos.x, p.chaosRingPos.y, world.config.rBlastRadius * 1.35, 95,
-        1.85 * 1.35 * chaosAlpha, 0.52 * 1.35 * chaosAlpha, 0.12 * 1.35 * chaosAlpha);
+      if (world.isElectroCoop) {
+        addLight(p.chaosRingPos.x, p.chaosRingPos.y, world.config.rBlastRadius * 1.35, 110,
+          0.35 * 1.45 * chaosAlpha, 1.55 * 1.45 * chaosAlpha, 2.65 * 1.45 * chaosAlpha);
+      } else {
+        addLight(p.chaosRingPos.x, p.chaosRingPos.y, world.config.rBlastRadius * 1.35, 95,
+          1.85 * 1.35 * chaosAlpha, 0.52 * 1.35 * chaosAlpha, 0.12 * 1.35 * chaosAlpha);
+      }
     }
     if (reviveAlpha > 0.02) {
       addLight(p.revivePos.x, p.revivePos.y, 480, 155,
@@ -1000,9 +1210,48 @@ export class WebGLEngine {
         (0.16 * 0.65 + 1.25 * 0.35) * pulse,
         (0.42 * 0.65 + 0.25 * 0.35) * pulse);
     }
+    // Pickup detonation lights
+    for (const b of world.pickupBursts) {
+      if (count >= kMaxLights) break;
+      const fade = Math.max(0, 1 - b.age / Math.max(0.01, b.duration));
+      const s = 1.35 * fade * b.scale;
+      if (b.group === PickupGroup.Treasure) addLight(b.pos.x, b.pos.y, 210, 62, 1.95 * s, 1.45 * s, 0.24 * s);
+      else if (b.group === PickupGroup.Attack) addLight(b.pos.x, b.pos.y, 210, 62, 2.05 * s, 0.62 * s, 0.16 * s);
+      else if (b.group === PickupGroup.Control) addLight(b.pos.x, b.pos.y, 210, 62, 0.36 * s, 1.52 * s, 2.35 * s);
+      else addLight(b.pos.x, b.pos.y, 210, 62, 0.52 * s, 1.95 * s, 1.25 * s);
+    }
+    // Floating orb ground illumination (limit to avoid starving projectiles)
+    for (const pk of world.floorPickups) {
+      if (count >= kMaxLights - 2) break;
+      const meta = findPickupMeta(pk.kind);
+      const grp = meta ? meta.group : PickupGroup.Treasure;
+      const isCoin = pk.kind === PickupKind.GoldCoins;
+      const pulse = (0.85 + 0.22 * Math.sin(this.simTime * 5.2 + pk.id)) * (isCoin ? 0.52 : 0.92);
+      const rad = isCoin ? 92 : 148;
+      const att = isCoin ? 34 : 52;
+      if (grp === PickupGroup.Treasure) addLight(pk.pos.x, pk.pos.y, rad, att, 1.75 * pulse, 1.25 * pulse, 0.18 * pulse);
+      else if (grp === PickupGroup.Attack) addLight(pk.pos.x, pk.pos.y, rad, att, 1.85 * pulse, 0.62 * pulse, 0.14 * pulse);
+      else if (grp === PickupGroup.Control) addLight(pk.pos.x, pk.pos.y, rad, att, 0.30 * pulse, 1.38 * pulse, 2.15 * pulse);
+      else addLight(pk.pos.x, pk.pos.y, rad, att, 0.42 * pulse, 1.82 * pulse, 1.15 * pulse);
+    }
+    // Mode B short-circuit dying chickens emit bright electric cyan strobe!
+    if (world.isElectroCoop) {
+      for (const dn of world.dyingNpcs) {
+        if (count >= kMaxLights) break;
+        const fade = Math.max(0, 1 - dn.age / Math.max(0.01, dn.duration));
+        const strobe = 0.75 + 0.55 * Math.sin(dn.age * 45);
+        addLight(dn.pos.x, dn.pos.y, 175, 52, 0.32 * fade * strobe * 1.4, 1.45 * fade * strobe * 1.4, 2.45 * fade * strobe * 1.4);
+      }
+    }
     for (const proj of world.projectiles) {
       if (count >= kMaxLights) break;
-      addLight(proj.pos.x, proj.pos.y, 225, 58, 1.85 * 1.4, 0.68 * 1.4, 0.14 * 1.4);
+      if (proj.isWaterBolt) {
+        addLight(proj.pos.x, proj.pos.y, 200, 52, 0.25 * 1.3, 1.35 * 1.3, 2.15 * 1.3);
+      } else if (proj.isBounceShot || proj.bouncesLeft > 0) {
+        addLight(proj.pos.x, proj.pos.y, 210, 54, 0.35 * 1.35, 1.65 * 1.35, 2.35 * 1.35);
+      } else {
+        addLight(proj.pos.x, proj.pos.y, 225, 58, 1.85 * 1.4, 0.68 * 1.4, 0.14 * 1.4);
+      }
     }
     return count;
   }
@@ -1046,20 +1295,32 @@ export class WebGLEngine {
     paused: boolean
   ): void {
     const gl = this.gl;
+    if (world.gameMode !== this.currentGameMode) {
+      this.resetTerrain(world.gameMode);
+    }
     const simDt = paused ? 0 : Math.max(0.001, Math.min(dt, 0.033));
     if (!paused) {
       this.simTime += simDt;
       ++this.frameIndex;
     }
 
-    // 1. Pack up to 16 combat emitters (always prioritize EV_WATER_EVAPORATE & big blasts first!)
+    // 1. Pack up to 16 combat emitters (always prioritize EV_WATER_EVAPORATE, RainFall & big blasts first!)
     let emitCount = 0;
     const sortedEvents: VisualEvent[] = [];
     for (const ev of events) {
-      if (ev.kind === VisualEventKind.WaterEvaporate) sortedEvents.push(ev);
+      if (ev.kind === VisualEventKind.WaterEvaporate || ev.kind === VisualEventKind.RainFall || ev.kind === VisualEventKind.ShortCircuitBlast) {
+        sortedEvents.push(ev);
+      }
     }
     for (const ev of events) {
-      if (ev.kind !== VisualEventKind.WaterEvaporate && ev.kind !== VisualEventKind.Footstep) sortedEvents.push(ev);
+      if (
+        ev.kind !== VisualEventKind.WaterEvaporate &&
+        ev.kind !== VisualEventKind.RainFall &&
+        ev.kind !== VisualEventKind.ShortCircuitBlast &&
+        ev.kind !== VisualEventKind.Footstep
+      ) {
+        sortedEvents.push(ev);
+      }
     }
     for (const ev of events) {
       if (ev.kind === VisualEventKind.Footstep) sortedEvents.push(ev);
@@ -1096,6 +1357,7 @@ export class WebGLEngine {
         gl.uniform1f(this.loc(this.progFluidVel, "uDt"), simDt);
         gl.uniform1f(this.loc(this.progFluidVel, "uTime"), this.simTime);
         gl.uniform1ui(this.loc(this.progFluidVel, "uFrame"), this.frameIndex);
+        gl.uniform1i(this.loc(this.progFluidVel, "uGameMode"), world.gameMode);
         gl.uniform1i(this.loc(this.progFluidVel, "uEmitterCount"), emitCount);
         if (emitCount > 0) {
           gl.uniform4fv(this.loc(this.progFluidVel, "uEmitPos[0]"), this.emitPosBuf);
@@ -1118,6 +1380,7 @@ export class WebGLEngine {
         this.bindTex(2, this.sandRT[this.sandParity].tex, this.progFluidDye, "uSandTex");
         gl.uniform1f(this.loc(this.progFluidDye, "uDt"), simDt);
         gl.uniform1f(this.loc(this.progFluidDye, "uTime"), this.simTime);
+        gl.uniform1i(this.loc(this.progFluidDye, "uGameMode"), world.gameMode);
         gl.uniform1i(this.loc(this.progFluidDye, "uEmitterCount"), emitCount);
         if (emitCount > 0) {
           gl.uniform4fv(this.loc(this.progFluidDye, "uEmitPos[0]"), this.emitPosBuf);
@@ -1140,7 +1403,9 @@ export class WebGLEngine {
         this.bindTex(2, this.velRT[this.velParity].tex, this.progSandCa, "uVelTex");
         gl.uniform2i(this.loc(this.progSandCa, "uSandDim"), kSandW, kSandH);
         gl.uniform1f(this.loc(this.progSandCa, "uDt"), simDt);
+        gl.uniform1f(this.loc(this.progSandCa, "uTime"), this.simTime);
         gl.uniform1ui(this.loc(this.progSandCa, "uFrame"), this.frameIndex);
+        gl.uniform1i(this.loc(this.progSandCa, "uGameMode"), world.gameMode);
         gl.uniform1i(this.loc(this.progSandCa, "uEmitterCount"), emitCount);
         if (emitCount > 0) {
           gl.uniform4fv(this.loc(this.progSandCa, "uEmitPos[0]"), this.emitPosBuf);
@@ -1152,7 +1417,7 @@ export class WebGLEngine {
       }
 
       // 5. Update 2.5D Particles
-      this.spawnParticlesFromEvents(sortedEvents, simDt);
+      this.spawnParticlesFromEvents(sortedEvents, simDt, world.gameMode);
     }
 
     const aliveParticles = this.stepAndUploadParticles(paused ? 0 : simDt);
@@ -1222,6 +1487,30 @@ export class WebGLEngine {
         radius: dn.radius, animPhase: dn.animPhase, kind: 1, flags: flg, tie: tieIdx++,
       });
     }
+    // Add floating floor pickup orbs (kind = 8) & their ground contact shadows!
+    for (const pk of world.floorPickups) {
+      const meta = findPickupMeta(pk.kind);
+      const grp = meta ? meta.group : PickupGroup.Treasure;
+      const flags = (grp & 3) | ((pk.kind & 15) << 2);
+      const orbRad = pk.kind === PickupKind.GoldCoins ? 8.5 : 13.5;
+      const seed = (pk.id * 1.37) % 62.8318;
+      this.drawEntities.push({
+        x: pk.pos.x, y: pk.pos.y, fx: pk.maxLife, fy: seed,
+        radius: orbRad, animPhase: pk.age, kind: 8, flags, tie: tieIdx++,
+      });
+      if (shadowCharCount < kMaxShadowChars) {
+        const o = shadowCharCount * 4;
+        this.charPosBuf[o + 0] = pk.pos.x;
+        this.charPosBuf[o + 1] = pk.pos.y;
+        this.charPosBuf[o + 2] = 1;
+        this.charPosBuf[o + 3] = 0;
+        this.charMetaBuf[o + 0] = orbRad;
+        this.charMetaBuf[o + 1] = pk.age;
+        this.charMetaBuf[o + 2] = 8;
+        this.charMetaBuf[o + 3] = flags;
+        ++shadowCharCount;
+      }
+    }
     if (world.heartPickup.active) {
       this.drawEntities.push({
         x: world.heartPickup.pos.x, y: world.heartPickup.pos.y, fx: 1, fy: 0,
@@ -1260,10 +1549,12 @@ export class WebGLEngine {
       this.bindTex(1, this.lightRT.tex, pr, "uLightTex");
       this.bindTex(2, this.velRT[this.velParity].tex, pr, "uVelTex");
       this.bindTex(3, this.dyeRT[this.dyeParity].tex, pr, "uDyeTex");
+      this.bindTex(4, this.groundBaseRT.tex, pr, "uGroundBaseTex");
 
       gl.uniform2i(this.loc(pr, "uSandDim"), kSandW, kSandH);
       gl.uniform1f(this.loc(pr, "uTime"), this.simTime);
       gl.uniform1f(this.loc(pr, "uHdrEncodeScale"), this.hdrEncodeScale);
+      gl.uniform1i(this.loc(pr, "uGameMode"), world.gameMode);
       gl.uniform2f(this.loc(pr, "uShakeUv"), shakeUvX, shakeUvY);
       gl.uniform2f(this.loc(pr, "uCursorPos"), cursorWorld.x, cursorWorld.y);
 
@@ -1321,10 +1612,22 @@ export class WebGLEngine {
       gl.uniform1f(this.loc(pr, "uHdrEncodeScale"), this.hdrEncodeScale);
       gl.uniform2f(this.loc(pr, "uShakeUv"), shakeUvX, shakeUvY);
       gl.uniform1f(this.loc(pr, "uFlashPoseAlpha"), Math.max(flashGhostAlpha, lolFlashAlpha));
+      gl.uniform1f(this.loc(pr, "uSlowActive"), world.activeBuffs.slowMinionsTimer > 0.01 ? 1.0 : 0.0);
+      gl.uniform1i(this.loc(pr, "uGameMode"), world.gameMode);
+
+      let usingChickenAtlas = false;
+      gl.uniform1f(this.loc(pr, "uAtlasHeight"), kAtlasH);
 
       gl.bindVertexArray(this.quadVao);
       for (let i = 0; i < this.drawEntities.length; ++i) {
         const e = this.drawEntities[i];
+        const wantChicken = world.isElectroCoop && e.kind === 1;
+        if (wantChicken !== usingChickenAtlas) {
+          usingChickenAtlas = wantChicken;
+          this.bindTex(0, wantChicken ? this.chickenAlbedoTex : this.spriteAlbedoTex, pr, "uSpriteAlbedo");
+          this.bindTex(1, wantChicken ? this.chickenNormalTex : this.spriteNormalTex, pr, "uSpriteNormal");
+          gl.uniform1f(this.loc(pr, "uAtlasHeight"), wantChicken ? kChickenAtlasH : kAtlasH);
+        }
         gl.uniform4f(this.loc(pr, "uEntPosFace"), e.x, e.y, e.fx, e.fy);
         gl.uniform4f(this.loc(pr, "uEntMeta"), e.radius, e.animPhase, e.kind, e.flags);
         if (e.kind === 0 || e.kind === 1) {
@@ -1339,11 +1642,18 @@ export class WebGLEngine {
       }
     }
 
-    // 7c. Hardware-Rasterized Additive 2.5D VFX Quads (Q fireballs, Dying blasts, F Flash, Shield)
+    // 7c. Hardware-Rasterized Additive 2.5D VFX Quads (Orbs Halos & Bursts, Fireballs/Water, Dying blasts, F Flash, Shield, Rain & Arcs)
     gl.disable(gl.DEPTH_TEST);
     {
-      const hasVfx = world.projectiles.length > 0 || world.dyingNpcs.length > 0 ||
-        lolFlashAlpha > 0.04 || (world.isAlive && p.invulnTimer > 0.18);
+      const hasVfx =
+        world.projectiles.length > 0 ||
+        world.dyingNpcs.length > 0 ||
+        world.floorPickups.length > 0 ||
+        world.pickupBursts.length > 0 ||
+        world.rainZones.length > 0 ||
+        world.lightningArcs.length > 0 ||
+        lolFlashAlpha > 0.04 ||
+        (world.isAlive && (p.invulnTimer > 0.18 || world.activeBuffs.hasShield));
       if (hasVfx) {
         const pr = this.progVfxQuad;
         gl.enable(gl.BLEND);
@@ -1354,20 +1664,56 @@ export class WebGLEngine {
         gl.uniform1f(this.loc(pr, "uHdrEncodeScale"), this.hdrEncodeScale);
         gl.bindVertexArray(this.quadVao);
 
+        // Floating orb atmospheric halos & tilted orbital rings (uVfxKind = 5)
+        for (const pk of world.floorPickups) {
+          const meta = findPickupMeta(pk.kind);
+          const grp = meta ? meta.group : PickupGroup.Treasure;
+          const flags = (grp & 3) | ((pk.kind & 15) << 2);
+          const isCoin = pk.kind === PickupKind.GoldCoins;
+          const orbRad = isCoin ? 8.5 : 13.5;
+          const seed = (pk.id * 1.37) % 62.8318;
+          const baseZ = (isCoin ? 11.5 : 17.5) + Math.sin(this.simTime * (isCoin ? 5.2 : 3.6) + seed * 1.37) * (isCoin ? 2.4 : 3.6);
+          const remain = Math.max(0, pk.maxLife - pk.age);
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 5);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), pk.pos.x, pk.pos.y, baseZ, orbRad * 2.6 + 8.0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), orbRad, seed, flags, remain);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+
+        // Grabbed orb enemy-death-style kinetic detonations (uVfxKind = 4)
+        for (const b of world.pickupBursts) {
+          const prog = Math.max(0, Math.min(1, b.age / Math.max(0.01, b.duration)));
+          const seedF = (b.id * 37) & 63;
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 4);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), b.pos.x, b.pos.y, 16.0, 42.0 * b.scale);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), prog, b.scale, seedF, b.group);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+
+        // Dying enemy blasts (Classic fire OR Mode B electric pop)
         for (const dn of world.dyingNpcs) {
           const deathT = Math.max(0, Math.min(1, dn.age / Math.max(0.01, dn.duration)));
           const seedF = (dn.id * 37) & 63;
           gl.uniform1i(this.loc(pr, "uVfxKind"), 1);
           gl.uniform4f(this.loc(pr, "uVfxPosZRad"), dn.pos.x, dn.pos.y, 16.5, 38.0);
-          gl.uniform4f(this.loc(pr, "uVfxParam"), deathT, seedF, 0, 0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), deathT, seedF, world.isElectroCoop ? 1.0 : 0.0, 0);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
+
+        // Invulnerability dome & Glacial Arcane Shield dome
         if (world.isAlive && p.invulnTimer > 0.18) {
           gl.uniform1i(this.loc(pr, "uVfxKind"), 3);
           gl.uniform4f(this.loc(pr, "uVfxPosZRad"), p.pos.x, p.pos.y, 17.0, 28.0);
           gl.uniform4f(this.loc(pr, "uVfxParam"), p.invulnTimer, 0, 0, 0);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
+        if (world.isAlive && world.activeBuffs.hasShield) {
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 3);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), p.pos.x, p.pos.y, 17.0, 28.0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), world.activeBuffs.shieldTimer, 1.0, 0, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+
         if (lolFlashAlpha > 0.04) {
           gl.uniform1i(this.loc(pr, "uVfxKind"), 2);
           gl.uniform4f(this.loc(pr, "uVfxPosZRad"), p.lolFlashOriginPos.x, p.lolFlashOriginPos.y, 16.0, 46.0);
@@ -1378,13 +1724,35 @@ export class WebGLEngine {
           gl.uniform4f(this.loc(pr, "uVfxParam"), lolFlashAlpha, 1, 0, 0);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
+
+        // Q Projectiles (Fireball / Mode B Aqua Water Bolt / Electric Cyan Bounce Q)
         for (const proj of world.projectiles) {
           const spd = Math.hypot(proj.vel.x, proj.vel.y) || 1;
+          const style = proj.isWaterBolt ? 1 : (proj.isBounceShot || proj.bouncesLeft > 0 ? 2 : 0);
           gl.uniform1i(this.loc(pr, "uVfxKind"), 0);
           gl.uniform4f(this.loc(pr, "uVfxPosZRad"), proj.pos.x, proj.pos.y, 15.0, proj.radius * 5.8);
-          gl.uniform4f(this.loc(pr, "uVfxParam"), proj.vel.x / spd, proj.vel.y / spd, proj.radius, 0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), proj.vel.x / spd, proj.vel.y / spd, proj.radius, style);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
+
+        // Mode B Torrential Rainstorm Curtain (uVfxKind = 6)
+        for (const rz of world.rainZones) {
+          const phase = Math.max(0, Math.min(1, rz.age / Math.max(0.01, rz.duration)));
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 6);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), rz.pos.x, rz.pos.y, 0.0, rz.radius);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), phase, (rz.id * 17) & 63, 0, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+
+        // Mode B Razor-Sharp Chain Lightning Arcs (uVfxKind = 7)
+        for (const arc of world.lightningArcs) {
+          const prog = Math.max(0, Math.min(1, arc.age / Math.max(0.01, arc.duration)));
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 7);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), arc.startPos.x, arc.startPos.y, 16.0, 1.0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), arc.endPos.x, arc.endPos.y, prog, arc.seed);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+
         gl.disable(gl.BLEND);
       }
     }
@@ -1416,6 +1784,8 @@ export class WebGLEngine {
       this.bindTex(1, this.spriteNormalTex, pr, "uSpriteNormal");
       this.bindTex(2, this.lightRT.tex, pr, "uLightTex");
       this.bindTex(3, this.velRT[this.velParity].tex, pr, "uVelTex");
+      gl.uniform1f(this.loc(pr, "uAtlasHeight"), kAtlasH);
+      gl.uniform1i(this.loc(pr, "uGameMode"), world.gameMode);
       gl.uniform4f(this.loc(pr, "uEntPosFace"), heroEntity.x, heroEntity.y, heroEntity.fx, heroEntity.fy);
       gl.uniform4f(this.loc(pr, "uEntMeta"), heroEntity.radius, heroEntity.animPhase, 0, heroEntity.flags);
       const dl = this.evalEntityDynLightCpu(heroEntity.x, heroEntity.y, lightCount);

@@ -3,6 +3,20 @@ export interface Vec2 {
   y: number;
 }
 
+export const enum GameMode {
+  Classic = 0, // Santuario Clásico (Bola de Fuego Q + Lanceros)
+  ElectroCoop = 1, // Subestación Alta Tensión (Pollos Robot + Agua Q + Cortocircuito)
+}
+
+export function gameModeLabel(m: GameMode): string {
+  switch (m) {
+    case GameMode.Classic:
+      return "Clásico";
+    case GameMode.ElectroCoop:
+      return "Cortocircuito";
+  }
+}
+
 export const enum Difficulty {
   Easy = 0,
   Medium = 1,
@@ -32,8 +46,16 @@ export const enum VisualEventKind {
   HeartSpawn = 13,
   HeartPickup = 14,
   ReviveExplosion = 15,
+  RicochetTrail = 16,
   LolFlash = 17,
   WaterEvaporate = 18,
+  RainFall = 19,
+  ShortCircuitBlast = 20,
+  WaterWaveTrail = 21,
+  PickupTreasure = 22,
+  PickupAttack = 23,
+  PickupControl = 24,
+  PickupTempo = 25,
 }
 
 export const enum AudioCueKind {
@@ -46,9 +68,17 @@ export const enum AudioCueKind {
   CastR = 9,
   HeartPickup = 12,
   ReviveExplosion = 13,
+  RicochetQ = 14,
   HeartSpawn = 15,
   CastF = 16,
   WaterSteam = 17,
+  CastRainQ = 18,
+  ShortCircuitBlast = 19,
+  CastStormR = 20,
+  PickupTreasure = 21,
+  PickupAttack = 22,
+  PickupControl = 23,
+  PickupTempo = 24,
 }
 
 export interface AudioCue {
@@ -64,6 +94,33 @@ export const enum HudNoticeKind {
   HeartSpawned = 3,
   HeartCollected = 4,
   ReviveTriggered = 5,
+  PickupGrabbed = 6,
+}
+
+export const enum GamePhase {
+  Early = 0,
+  Mid = 1,
+  Late = 2,
+}
+
+export const enum PickupGroup {
+  Treasure = 0, // Dorado: monedas, estrella tesoro, puntos y avance de Corazón
+  Attack = 1, // Fuego/Cian: mejoras explosivas de Q y bajas
+  Control = 2, // Hielo/Cristal: ralentización y escudo defensivo
+  Tempo = 3, // Esmeralda/Violeta: reset total de CDs (incl. Ulti R!) y velocidad
+}
+
+export function pickupGroupLabel(g: PickupGroup): string {
+  switch (g) {
+    case PickupGroup.Treasure:
+      return "TESORO";
+    case PickupGroup.Attack:
+      return "ATAQUE";
+    case PickupGroup.Control:
+      return "CONTROL";
+    case PickupGroup.Tempo:
+      return "TEMPO";
+  }
 }
 
 export interface HudNotice {
@@ -71,6 +128,160 @@ export interface HudNotice {
   worldPos: Vec2;
   value: number;
   bonus: boolean;
+  title?: string;
+  detail?: string;
+  group?: PickupGroup;
+  isMajorBurst?: boolean;
+}
+
+// ============================================================================
+// Shared Floor Floating-Orb Objectives (identical across Classic & Cortocircuito!)
+// ============================================================================
+export const enum PickupKind {
+  None = 0,
+  GoldCoins = 1,
+  GoldJackpot = 2,
+  BounceQ = 3,
+  RapidQ = 4,
+  TripleQ = 5,
+  ExplosiveKills = 6,
+  SlowMinions = 7,
+  ArcaneShield = 8,
+  ResetCooldowns = 9,
+  SpeedHaste = 10,
+  Count = 11,
+}
+
+export interface PickupMeta {
+  kind: PickupKind;
+  group: PickupGroup;
+  basePoints: number;
+  shortTag: string;
+  name: string;
+  desc: string;
+}
+
+export const kPickupCatalog: readonly PickupMeta[] = [
+  {
+    kind: PickupKind.GoldCoins,
+    group: PickupGroup.Treasure,
+    basePoints: 5,
+    shortTag: "MONEDA",
+    name: "Orbes Dorados (x5)",
+    desc: "Arco de 5 orbes: +5 pts y +3 Corazón c/u (+25 pts y +10 Corazón al juntarlos).",
+  },
+  {
+    kind: PickupKind.GoldJackpot,
+    group: PickupGroup.Treasure,
+    basePoints: 30,
+    shortTag: "TESORO +30",
+    name: "Estrella de Tesoro",
+    desc: "+30 puntos extra y +15 al progreso de Vida Extra al instante.",
+  },
+  {
+    kind: PickupKind.BounceQ,
+    group: PickupGroup.Attack,
+    basePoints: 12,
+    shortTag: "Q REBOTE",
+    name: "Q con Rebote (10s)",
+    desc: "+12 pts · Cada Q rebota al enemigo más cercano (hasta 2 rebotes).",
+  },
+  {
+    kind: PickupKind.RapidQ,
+    group: PickupGroup.Attack,
+    basePoints: 12,
+    shortTag: "FRENESÍ Q",
+    name: "Frenesí de Q (8s)",
+    desc: "+12 pts · Cooldown de Q a la mitad (0.25s) durante 8s.",
+  },
+  {
+    kind: PickupKind.TripleQ,
+    group: PickupGroup.Attack,
+    basePoints: 15,
+    shortTag: "TRIPLE Q",
+    name: "Triple Q Abanico (8s)",
+    desc: "+15 pts · Cada Q dispara 3 proyectiles en abanico (laterales no rompen racha).",
+  },
+  {
+    kind: PickupKind.ExplosiveKills,
+    group: PickupGroup.Attack,
+    basePoints: 15,
+    shortTag: "EXPLOSIVO",
+    name: "Bajas Explosivas (10s)",
+    desc: "+15 pts · Cada baja detona en área (r82u) matando cercanos, sin dañarte.",
+  },
+  {
+    kind: PickupKind.SlowMinions,
+    group: PickupGroup.Control,
+    basePoints: 15,
+    shortTag: "ESCARCHA",
+    name: "Escarcha (Lentos 8s)",
+    desc: "+15 pts · Todos los enemigos van 45% más lentos durante 8s.",
+  },
+  {
+    kind: PickupKind.ArcaneShield,
+    group: PickupGroup.Control,
+    basePoints: 15,
+    shortTag: "ESCUDO",
+    name: "Escudo Arcano",
+    desc: "+15 pts · Absorbe 1 impacto letal y despeja enemigos cercanos.",
+  },
+  {
+    kind: PickupKind.ResetCooldowns,
+    group: PickupGroup.Tempo,
+    basePoints: 20,
+    shortTag: "RESET ALL",
+    name: "Reset Total (Q/E/F/R)",
+    desc: "+20 pts · Reinicia Q, E, F y la ULTI R a 0.0s al instante.",
+  },
+  {
+    kind: PickupKind.SpeedHaste,
+    group: PickupGroup.Tempo,
+    basePoints: 15,
+    shortTag: "PRISA",
+    name: "Prisa +35% Vel. (8s)",
+    desc: "+15 pts · +35% velocidad de movimiento durante 8s.",
+  },
+];
+
+export function findPickupMeta(kind: PickupKind): PickupMeta | undefined {
+  return kPickupCatalog.find((m) => m.kind === kind);
+}
+
+export interface FloorPickup {
+  id: number;
+  kind: PickupKind;
+  pos: Vec2;
+  radius: number;
+  age: number;
+  maxLife: number;
+  groupId: number;
+}
+
+export interface PickupBurst {
+  id: number;
+  pos: Vec2;
+  group: PickupGroup;
+  age: number;
+  duration: number;
+  scale: number;
+}
+
+export interface ActiveBuffs {
+  slowMinionsTimer: number;
+  bounceQTimer: number;
+  rapidQTimer: number;
+  tripleQTimer: number;
+  speedHasteTimer: number;
+  explosiveKillsTimer: number;
+  hasShield: boolean;
+  shieldTimer: number;
+}
+
+export interface PickupStats {
+  spawned: number;
+  picked: number;
+  bonusKills: number;
 }
 
 export interface FinalScoreBreakdown {
@@ -97,6 +308,7 @@ export interface ArenaConfig {
   qRadius: number;
   qRange: number;
   qSplashRadius: number;
+  shortCircuitArcRadius: number;
 
   eCooldown: number;
   eMaxRange: number;
@@ -209,6 +421,30 @@ export interface Projectile {
   age: number;
   castShadow: boolean;
   fromPlayerQ: boolean;
+  isWaterBolt: boolean;
+  countedStreak: boolean;
+  bouncesLeft: number;
+  isBounceShot: boolean;
+  hitNpcIds: number[];
+}
+
+export interface RainZone {
+  id: number;
+  pos: Vec2;
+  radius: number;
+  age: number;
+  duration: number;
+  emitAccum: number;
+  kills: number;
+  fromPlayerQ: boolean;
+}
+
+export interface LightningArc {
+  startPos: Vec2;
+  endPos: Vec2;
+  age: number;
+  duration: number;
+  seed: number;
 }
 
 export interface VisualEvent {
@@ -246,6 +482,7 @@ export function createDefaultConfig(): ArenaConfig {
     qRadius: 10.5,
     qRange: 700,
     qSplashRadius: 26,
+    shortCircuitArcRadius: 78,
 
     eCooldown: 4.0,
     eMaxRange: 180,

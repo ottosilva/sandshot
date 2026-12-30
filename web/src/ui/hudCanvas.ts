@@ -1,6 +1,17 @@
 import { UserSettings, keyCodeLabel } from "../core/settings";
 import { ArenaWorld } from "../game/world";
-import { Difficulty, HudNotice, HudNoticeKind, difficultyLabel } from "../game/types";
+import {
+  Difficulty,
+  GameMode,
+  HudNotice,
+  HudNoticeKind,
+  PickupGroup,
+  PickupKind,
+  Vec2,
+  difficultyLabel,
+  findPickupMeta,
+  gameModeLabel,
+} from "../game/types";
 import { WebGLEngine } from "../render/webglEngine";
 
 const FONT_TITLE = '"Cinzel", Georgia, serif';
@@ -28,13 +39,40 @@ interface ScorePip {
   active: boolean;
 }
 
+interface FlyingScorePop {
+  worldPos: Vec2;
+  points: number;
+  label: string;
+  group: PickupGroup;
+  age: number;
+  duration: number;
+  active: boolean;
+}
+
 const enum CalloutKind {
   None = 0,
   StreakBroken = 1,
-  HeartCollected = 2,
-  HeartSpawned = 3,
-  Overdrive25 = 4,
-  HeartRevive = 5,
+  PickupTreasure = 2,
+  PickupAttack = 3,
+  PickupControl = 4,
+  PickupTempo = 5,
+  HeartCollected = 6,
+  HeartSpawned = 7,
+  Overdrive25 = 8,
+  HeartRevive = 9,
+}
+
+function pickupGroupHex(g: PickupGroup): { title: string; sub: string; rule: string; pillBg: string } {
+  switch (g) {
+    case PickupGroup.Treasure:
+      return { title: "#ffe57a", sub: "#fff3c2", rule: "#e8b938", pillBg: "rgba(38, 28, 6, 0.78)" };
+    case PickupGroup.Attack:
+      return { title: "#ff9a3d", sub: "#ffd4a6", rule: "#f55a1f", pillBg: "rgba(42, 16, 8, 0.78)" };
+    case PickupGroup.Control:
+      return { title: "#7df0ff", sub: "#ccf9ff", rule: "#2cc6e8", pillBg: "rgba(8, 28, 42, 0.78)" };
+    case PickupGroup.Tempo:
+      return { title: "#7bffbe", sub: "#d7ffe9", rule: "#a85cff", pillBg: "rgba(18, 16, 40, 0.78)" };
+  }
 }
 
 interface HudCallout {
@@ -357,6 +395,53 @@ function drawChaosIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, si
   ctx.restore();
 }
 
+function drawWaterBoltIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number, ready: boolean): void {
+  const r = size * 0.24;
+  ctx.save();
+  ctx.globalAlpha *= ready ? 1 : 0.42;
+  ctx.fillStyle = "#128ae0";
+  ctx.beginPath();
+  ctx.moveTo(cx - size * 0.36, cy);
+  ctx.lineTo(cx + size * 0.05, cy - size * 0.22);
+  ctx.lineTo(cx + size * 0.28, cy);
+  ctx.lineTo(cx + size * 0.05, cy + size * 0.22);
+  ctx.closePath();
+  ctx.fill();
+  const circ = (x: number, y: number, rad: number, col: string) => {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  circ(cx + size * 0.11, cy, r * 0.92, "#1ea6f5");
+  circ(cx + size * 0.13, cy, r * 0.62, "#6ce5ff");
+  circ(cx + size * 0.15, cy - r * 0.12, r * 0.30, "#eefcff");
+  ctx.restore();
+}
+
+function drawStormChaosIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number, ready: boolean): void {
+  ctx.save();
+  ctx.globalAlpha *= ready ? 1 : 0.40;
+  ctx.strokeStyle = "#3ad8ff";
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.33, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Jagged cyan lightning bolt right through center
+  ctx.fillStyle = "#d9fbff";
+  ctx.beginPath();
+  ctx.moveTo(cx + size * 0.06, cy - size * 0.32);
+  ctx.lineTo(cx - size * 0.14, cy + size * 0.02);
+  ctx.lineTo(cx + size * 0.01, cy + size * 0.02);
+  ctx.lineTo(cx - size * 0.08, cy + size * 0.34);
+  ctx.lineTo(cx + size * 0.16, cy - size * 0.04);
+  ctx.lineTo(cx + size * 0.01, cy - size * 0.04);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawSkillMedallion(
   ctx: CanvasRenderingContext2D,
   left: number,
@@ -366,7 +451,8 @@ function drawSkillMedallion(
   cdLeft: number,
   cdMax: number,
   iconKind: number,
-  readyFlash: number
+  readyFlash: number,
+  isElectroCoop = false
 ): void {
   const cx = left + boxSize * 0.5;
   const cy = top + boxSize * 0.5;
@@ -382,27 +468,33 @@ function drawSkillMedallion(
   // Translucent dark-glass medallion
   ctx.fillStyle =
     iconKind === 3
-      ? `rgba(34, 10, 16, ${ready ? 0.69 : 0.58})`
+      ? (isElectroCoop ? `rgba(10, 26, 40, ${ready ? 0.72 : 0.58})` : `rgba(34, 10, 16, ${ready ? 0.69 : 0.58})`)
       : `rgba(8, 18, 30, ${ready ? 0.66 : 0.56})`;
   ctx.beginPath();
   ctx.arc(cx, cy, rad, 0, Math.PI * 2);
   ctx.fill();
 
   // Thin crisp rim
-  let ringCol = ready ? "rgba(232, 194, 88, 0.72)" : "rgba(110, 128, 148, 0.38)";
+  let ringCol = ready ? (isElectroCoop && iconKind === 0 ? "rgba(72, 224, 255, 0.84)" : "rgba(232, 194, 88, 0.72)") : "rgba(110, 128, 148, 0.38)";
   if (ready && iconKind === 1) ringCol = "rgba(50, 212, 220, 0.80)";
   if (ready && iconKind === 2) ringCol = "rgba(255, 210, 74, 0.85)";
-  if (ready && iconKind === 3) ringCol = "rgba(255, 138, 36, 0.85)";
+  if (ready && iconKind === 3) ringCol = isElectroCoop ? "rgba(88, 228, 255, 0.88)" : "rgba(255, 138, 36, 0.85)";
   ctx.strokeStyle = ringCol;
   ctx.lineWidth = ready ? 1.8 : 1.1;
   ctx.beginPath();
   ctx.arc(cx, cy, rad, 0, Math.PI * 2);
   ctx.stroke();
 
-  if (iconKind === 0) drawFireballIcon(ctx, cx, cy, boxSize * 0.9, ready);
+  if (iconKind === 0) {
+    if (isElectroCoop) drawWaterBoltIcon(ctx, cx, cy, boxSize * 0.9, ready);
+    else drawFireballIcon(ctx, cx, cy, boxSize * 0.9, ready);
+  }
   else if (iconKind === 1) drawArcaneShiftIcon(ctx, cx, cy, boxSize * 0.9, ready);
   else if (iconKind === 2) drawLolFlashIcon(ctx, cx, cy, boxSize * 0.9, ready);
-  else drawChaosIcon(ctx, cx, cy, boxSize * 0.9, ready);
+  else {
+    if (isElectroCoop) drawStormChaosIcon(ctx, cx, cy, boxSize * 0.9, ready);
+    else drawChaosIcon(ctx, cx, cy, boxSize * 0.9, ready);
+  }
 
   if (!ready && cdMax > 0.001) {
     const frac = clamp(cdLeft / cdMax, 0, 1);
@@ -487,6 +579,16 @@ export class HudCanvas {
   private scorePopTimer = 0;
   private scorePips: ScorePip[] = Array.from({ length: 12 }, () => ({ delta: 0, age: 0, jitterX: 0, active: false }));
   private nextScorePip = 0;
+  private flyingPops: FlyingScorePop[] = Array.from({ length: 14 }, () => ({
+    worldPos: { x: 480, y: 270 },
+    points: 0,
+    label: "",
+    group: PickupGroup.Treasure,
+    age: 0,
+    duration: 0.72,
+    active: false,
+  }));
+  private nextFlyingPop = 0;
 
   private prevTotalHearts = 1;
   private brokenHeartSlot = 0;
@@ -532,6 +634,8 @@ export class HudCanvas {
     this.scorePopTimer = 0;
     for (const pip of this.scorePips) pip.active = false;
     this.nextScorePip = 0;
+    for (const fp of this.flyingPops) fp.active = false;
+    this.nextFlyingPop = 0;
     this.prevTotalHearts = 1;
     this.brokenHeartSlot = 0;
     this.heartGainTimer = 0;
@@ -608,6 +712,34 @@ export class HudCanvas {
         this.heartBreakTimer = 0.65;
         this.queueCallout(CalloutKind.HeartRevive, "¡SEGUNDA OPORTUNIDAD!", "CORAZÓN CONSUMIDO · INVULNERABLE", 2.25);
         break;
+      case HudNoticeKind.PickupGrabbed: {
+        const grp = notice.group ?? PickupGroup.Treasure;
+        const pts = Math.max(0, notice.value);
+        if (pts > 0) {
+          const fp = this.flyingPops[this.nextFlyingPop];
+          this.nextFlyingPop = (this.nextFlyingPop + 1) % this.flyingPops.length;
+          fp.worldPos = { x: notice.worldPos.x, y: notice.worldPos.y };
+          fp.points = pts;
+          fp.label = notice.title || "";
+          fp.group = grp;
+          fp.age = 0;
+          fp.duration = notice.isMajorBurst ? 0.88 : 0.68;
+          fp.active = true;
+          this.scorePopTimer = 0.28;
+        }
+        if (notice.isMajorBurst && notice.title) {
+          const cKind =
+            grp === PickupGroup.Treasure
+              ? CalloutKind.PickupTreasure
+              : grp === PickupGroup.Attack
+                ? CalloutKind.PickupAttack
+                : grp === PickupGroup.Control
+                  ? CalloutKind.PickupControl
+                  : CalloutKind.PickupTempo;
+          this.queueCallout(cKind, notice.title.toUpperCase(), (notice.detail || "").toUpperCase(), 2.05);
+        }
+        break;
+      }
     }
   }
 
@@ -644,6 +776,14 @@ export class HudCanvas {
       if (!pip.active) continue;
       pip.age += uiDt;
       if (pip.age >= 0.65) pip.active = false;
+    }
+    for (const fp of this.flyingPops) {
+      if (!fp.active) continue;
+      fp.age += uiDt;
+      if (fp.age >= fp.duration) {
+        fp.active = false;
+        this.scorePopTimer = Math.max(this.scorePopTimer, 0.22);
+      }
     }
 
     const curHearts = world.totalHearts;
@@ -778,10 +918,10 @@ export class HudCanvas {
         drawOutlinedText(ctx, `+${overflow}`, hX0 + 6 + visHearts * heartPitch, hCy - 8.5, `700 15px ${FONT_TITLE}`, kGoldBright);
       }
 
-      // Next-100-Kills mini crystal heart + slim frameless progress bar
+      // Next-100-Kills mini crystal heart + slim frameless progress bar (includes Gold Orb Heart progress!)
       const gX = hX0 + heartsBlockW + 10;
       const interval = Math.max(1, cfg.heartKillsInterval);
-      const modKills = world.kills % interval;
+      const modKills = world.heartProgressMod;
       const heartFrac = world.heartPickup.active ? 1 : modKills / interval;
       const miniX = gX + 8;
       const miniPulse = world.heartPickup.active ? 1 + 0.15 * Math.sin(tNow * 10) : 1;
@@ -878,18 +1018,21 @@ export class HudCanvas {
 
       // Meta strip under score digits
       const aliasStr = activeAlias || "Jugador";
+      const modeStr = ` · ${gameModeLabel(world.gameMode).toUpperCase()}`;
       const midStr = ` · ${formatDuration(world.survivalTime)} · `;
       const diffStr = difficultyLabel(world.difficulty);
       const bestStr = world.bestScore > 0 ? ` · MEJOR ${world.bestScore}` : "";
       const metaFont = `700 12.5px ${FONT_UI}`;
       ctx.font = metaFont;
       const w1 = ctx.measureText(aliasStr).width;
+      const wMode = ctx.measureText(modeStr).width;
       const w2 = ctx.measureText(midStr).width;
       const w3 = ctx.measureText(diffStr).width;
       const w4 = ctx.measureText(bestStr).width;
-      let mx = cx - (w1 + w2 + w3 + w4) * 0.5;
+      let mx = cx - (w1 + wMode + w2 + w3 + w4) * 0.5;
       const my = topEdge + 53;
       drawOutlinedText(ctx, aliasStr, mx, my, metaFont, kGoldBright); mx += w1;
+      drawOutlinedText(ctx, modeStr, mx, my, metaFont, world.gameMode === GameMode.ElectroCoop ? kTealBright : "#e2c87a"); mx += wMode;
       drawOutlinedText(ctx, midStr, mx, my, metaFont, kTextIvory); mx += w2;
       drawOutlinedText(ctx, diffStr, mx, my, metaFont, diffColor(world.difficulty)); mx += w3;
       if (bestStr) drawOutlinedText(ctx, bestStr, mx, my, metaFont, kGoldAntique);
@@ -1040,6 +1183,10 @@ export class HudCanvas {
       else if (co.kind === CalloutKind.HeartCollected) { titleCol = kGoldBright; subCol = "#ffb2c8"; ruleCol = kGoldAntique; flankHearts = true; }
       else if (co.kind === CalloutKind.HeartRevive) { titleCol = kTealBright; subCol = "#ffecaa"; ruleCol = kTealArcane; }
       else if (co.kind === CalloutKind.StreakBroken) { titleCol = "#ff929a"; subCol = "#d2c2c8"; ruleCol = kAshBreak; }
+      else if (co.kind === CalloutKind.PickupTreasure) { const pCol = pickupGroupHex(PickupGroup.Treasure); titleCol = pCol.title; subCol = pCol.sub; ruleCol = pCol.rule; }
+      else if (co.kind === CalloutKind.PickupAttack)   { const pCol = pickupGroupHex(PickupGroup.Attack);   titleCol = pCol.title; subCol = pCol.sub; ruleCol = pCol.rule; }
+      else if (co.kind === CalloutKind.PickupControl)  { const pCol = pickupGroupHex(PickupGroup.Control);  titleCol = pCol.title; subCol = pCol.sub; ruleCol = pCol.rule; }
+      else if (co.kind === CalloutKind.PickupTempo)    { const pCol = pickupGroupHex(PickupGroup.Tempo);    titleCol = pCol.title; subCol = pCol.sub; ruleCol = pCol.rule; }
 
       const tFont = `900 ${(21 * titleScale).toFixed(1)}px ${FONT_TITLE}`;
       const sFont = `700 12.5px ${FONT_UI}`;
@@ -1131,7 +1278,77 @@ export class HudCanvas {
     }
 
     // ========================================================================
-    // 1E. Bottom Floating Skill Medallions (Q / E / F / R) + Frameless BAJAS & km
+    // 1D-bis. Floating Floor Objective World Tags + Flying +PTS Animations!
+    // ========================================================================
+    if (!menuOpen) {
+      for (const pk of world.floorPickups) {
+        if (pk.kind === PickupKind.GoldCoins) continue; // Keep 5-coin arcs visually pure without text spam
+        const remain = pk.maxLife - pk.age;
+        if (remain < 3.0 && Math.sin(tNow * 22) < -0.25) continue;
+        const meta = findPickupMeta(pk.kind);
+        if (!meta) continue;
+        const pal = pickupGroupHex(meta.group);
+        const scr = engine.arenaToScreen(pk.pos, 34 + Math.sin(tNow * 3.6 + pk.id * 1.37) * 3.6);
+        const tag = meta.shortTag;
+        ctx.font = `800 11px ${FONT_UI}`;
+        const tw = ctx.measureText(tag).width;
+        const pw = tw + 14;
+        const ph = 18;
+        const px = scr.x - pw * 0.5;
+        const py = scr.y - 24;
+        ctx.save();
+        ctx.fillStyle = pal.pillBg;
+        ctx.strokeStyle = pal.rule;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, ph, 5);
+        ctx.fill();
+        ctx.stroke();
+        drawOutlinedText(ctx, tag, scr.x, py + 3, `800 10.5px ${FONT_UI}`, pal.title, "center");
+        ctx.restore();
+      }
+
+      // Flying +PTS chips arcing cleanly from grab position up into the score counter!
+      for (const fp of this.flyingPops) {
+        if (!fp.active) continue;
+        const t = clamp(fp.age / Math.max(0.05, fp.duration), 0, 1);
+        const pal = pickupGroupHex(fp.group);
+        const p0 = engine.arenaToScreen(fp.worldPos, 24);
+        const p2x = cx;
+        const p2y = topEdge + 30;
+        const p1x = (p0.x + p2x) * 0.5 + (p0.x < cx ? -28 : 28);
+        const p1y = Math.min(p0.y, p2y) - 42;
+
+        // First 28%: pop up right where picked; remaining 72%: zip smoothly to score digits!
+        let x: number;
+        let y: number;
+        let scale: number;
+        let alpha: number;
+        if (t < 0.28) {
+          const u = easeOutCubic(t / 0.28);
+          x = p0.x;
+          y = p0.y - 22 * u;
+          scale = 0.75 + 0.42 * u;
+          alpha = 1;
+        } else {
+          const u = easeInQuad((t - 0.28) / 0.72);
+          const inv = 1 - u;
+          x = inv * inv * p0.x + 2 * inv * u * p1x + u * u * p2x;
+          y = inv * inv * (p0.y - 22) + 2 * inv * u * p1y + u * u * p2y;
+          scale = 1.15 - 0.35 * u;
+          alpha = t > 0.84 ? 1 - (t - 0.84) / 0.16 : 1;
+        }
+        const txt = `+${fp.points} PTS`;
+        ctx.save();
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        drawSoftBackdrop(ctx, x, y + 6, 42 * scale, 13 * scale, 0.48 * alpha);
+        drawOutlinedText(ctx, txt, x, y - 4, `900 ${(16.5 * scale).toFixed(1)}px ${FONT_TITLE}`, pal.title, "center");
+        ctx.restore();
+      }
+    }
+
+    // ========================================================================
+    // 1E. Bottom Floating Skill Medallions (Q / E / F / R) + Active Buff Pills + BAJAS & km
     // ========================================================================
     {
       const boxSize = clamp(vr.height * 0.082, 52, 66);
@@ -1141,6 +1358,42 @@ export class HudCanvas {
       const slotY = botEdge - boxSize - 22;
 
       drawSoftBackdrop(ctx, cx, slotY + boxSize * 0.55, slotsW * 0.85, 38, 0.34);
+
+      // Active Objective Buff countdown pills cleanly stacked above skill medallions!
+      const ab = world.activeBuffs;
+      const pills: { label: string; timer: string; group: PickupGroup }[] = [];
+      if (ab.bounceQTimer > 0.05) pills.push({ label: "Q REBOTE", timer: `${ab.bounceQTimer.toFixed(1)}s`, group: PickupGroup.Attack });
+      if (ab.rapidQTimer > 0.05) pills.push({ label: "FRENESÍ Q", timer: `${ab.rapidQTimer.toFixed(1)}s`, group: PickupGroup.Attack });
+      if (ab.tripleQTimer > 0.05) pills.push({ label: "TRIPLE Q", timer: `${ab.tripleQTimer.toFixed(1)}s`, group: PickupGroup.Attack });
+      if (ab.explosiveKillsTimer > 0.05) pills.push({ label: "EXPLOSIVO", timer: `${ab.explosiveKillsTimer.toFixed(1)}s`, group: PickupGroup.Attack });
+      if (ab.slowMinionsTimer > 0.05) pills.push({ label: "ESCARCHA", timer: `${ab.slowMinionsTimer.toFixed(1)}s`, group: PickupGroup.Control });
+      if (ab.hasShield) pills.push({ label: "ESCUDO", timer: "1 HIT", group: PickupGroup.Control });
+      if (ab.speedHasteTimer > 0.05) pills.push({ label: "PRISA", timer: `${ab.speedHasteTimer.toFixed(1)}s`, group: PickupGroup.Tempo });
+
+      const buffRowY = p.invulnTimer > 0.22 ? slotY - 46 : slotY - 29;
+      if (pills.length > 0) {
+        const pillGap = 7;
+        ctx.font = `700 11px ${FONT_UI}`;
+        const widths = pills.map((pl) => ctx.measureText(`${pl.label} ${pl.timer}`).width + 18);
+        const totalW = widths.reduce((a, b) => a + b, 0) + pillGap * (pills.length - 1);
+        let bx = cx - totalW * 0.5;
+        for (let i = 0; i < pills.length; ++i) {
+          const pl = pills[i];
+          const pw = widths[i];
+          const pal = pickupGroupHex(pl.group);
+          ctx.save();
+          ctx.fillStyle = pal.pillBg;
+          ctx.strokeStyle = pal.rule;
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.roundRect(bx, buffRowY, pw, 20, 6);
+          ctx.fill();
+          ctx.stroke();
+          drawOutlinedText(ctx, `${pl.label} ${pl.timer}`, bx + pw * 0.5, buffRowY + 4, `700 11px ${FONT_UI}`, pal.title, "center");
+          ctx.restore();
+          bx += pw + pillGap;
+        }
+      }
 
       if (p.invulnTimer > 0.22) {
         const frac = clamp(p.invulnTimer / 1.65, 0, 1);
@@ -1156,10 +1409,10 @@ export class HudCanvas {
         ctx.fillRect(cx - ibW * 0.5, ibY, ibW * frac, 6);
       }
 
-      drawSkillMedallion(ctx, startX, slotY, boxSize, keyCodeLabel(settings.keys.castQ), p.qCooldownLeft, cfg.qCooldown, 0, this.slotReadyFlash[0]);
-      drawSkillMedallion(ctx, startX + (boxSize + gap), slotY, boxSize, keyCodeLabel(settings.keys.castE), p.eCooldownLeft, cfg.eCooldown, 1, this.slotReadyFlash[1]);
-      drawSkillMedallion(ctx, startX + (boxSize + gap) * 2, slotY, boxSize, keyCodeLabel(settings.keys.castF), p.fCooldownLeft, cfg.fCooldown, 2, this.slotReadyFlash[2]);
-      drawSkillMedallion(ctx, startX + (boxSize + gap) * 3, slotY, boxSize, keyCodeLabel(settings.keys.castR), p.rCooldownLeft, cfg.rCooldown, 3, this.slotReadyFlash[3]);
+      drawSkillMedallion(ctx, startX, slotY, boxSize, keyCodeLabel(settings.keys.castQ), p.qCooldownLeft, world.effectiveQCooldown, 0, this.slotReadyFlash[0], world.isElectroCoop);
+      drawSkillMedallion(ctx, startX + (boxSize + gap), slotY, boxSize, keyCodeLabel(settings.keys.castE), p.eCooldownLeft, cfg.eCooldown, 1, this.slotReadyFlash[1], world.isElectroCoop);
+      drawSkillMedallion(ctx, startX + (boxSize + gap) * 2, slotY, boxSize, keyCodeLabel(settings.keys.castF), p.fCooldownLeft, cfg.fCooldown, 2, this.slotReadyFlash[2], world.isElectroCoop);
+      drawSkillMedallion(ctx, startX + (boxSize + gap) * 3, slotY, boxSize, keyCodeLabel(settings.keys.castR), p.rCooldownLeft, cfg.rCooldown, 3, this.slotReadyFlash[3], world.isElectroCoop);
 
       // Left Floating Stat: BAJAS
       const lx = startX - 96;
