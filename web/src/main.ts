@@ -12,6 +12,20 @@ const glCanvas = document.getElementById("gl-canvas") as HTMLCanvasElement;
 const hudCanvasEl = document.getElementById("hud-canvas") as HTMLCanvasElement;
 const menuBtn = document.getElementById("menu-btn") as HTMLButtonElement;
 const modalRoot = document.getElementById("modal-root") as HTMLElement;
+const bootLoader = document.getElementById("boot-loader") as HTMLElement | null;
+const bootBar = document.getElementById("boot-bar") as HTMLElement | null;
+const bootStatus = document.getElementById("boot-status") as HTMLElement | null;
+
+function setBootProgress(pct: number, label: string): void {
+  if (bootBar) bootBar.style.width = `${Math.max(4, Math.min(100, Math.round(pct)))}%`;
+  if (bootStatus) bootStatus.textContent = label;
+}
+
+function hideBootLoader(): void {
+  if (!bootLoader) return;
+  bootLoader.classList.add("hidden");
+  window.setTimeout(() => bootLoader.remove(), 260);
+}
 
 function showFatalError(msg: string): void {
   document.body.innerHTML = `
@@ -19,6 +33,7 @@ function showFatalError(msg: string): void {
       <div class="fatal-box">
         <h2 style="color:#ff7b72;margin-top:0">No se pudo iniciar Sandshot 2.5D</h2>
         <p>${msg}</p>
+        <button type="button" onclick="location.reload()" style="margin-top:12px;padding:8px 18px;border-radius:6px;border:1px solid #e8c258;background:#162a42;color:#f8f6ee;font-weight:700;cursor:pointer">Reintentar</button>
       </div>
     </div>
   `;
@@ -26,18 +41,29 @@ function showFatalError(msg: string): void {
 
 async function bootstrap(): Promise<void> {
   const settings = loadSettings();
+  const hasSavedSettings = !!localStorage.getItem("sandshot_web_settings_v1");
   const scoreStore = new ScoreStore();
   const sound = new SoundEngine();
   sound.setVolume(settings.volume);
   sound.setMuted(settings.muted);
 
+  glCanvas.addEventListener("webglcontextlost", (ev) => {
+    ev.preventDefault();
+    showFatalError("El navegador reinició el contexto gráfico WebGL2. Pulsa Reintentar o recarga la pestaña.");
+  });
+
   let engine: WebGLEngine;
   try {
-    engine = new WebGLEngine(glCanvas, settings.quality);
+    engine = await WebGLEngine.create(glCanvas, settings.quality, (pct, msg) => setBootProgress(pct, msg));
+    if (engine.isSoftwareRenderer && !hasSavedSettings && settings.quality > 0) {
+      settings.quality = 0;
+      engine.setQualityPreset(0);
+    }
   } catch (err) {
     showFatalError(err instanceof Error ? err.message : String(err));
     return;
   }
+  hideBootLoader();
 
   const hud = new HudCanvas(hudCanvasEl);
   const world = new ArenaWorld(settings.difficulty);

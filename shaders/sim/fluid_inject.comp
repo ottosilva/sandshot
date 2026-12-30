@@ -59,16 +59,18 @@ void main() {
     vec2 arenaPos = fluidToArena(vec2(coord) + 0.5);
     float fluidScale = float(uParams.fluidWidth) / uParams.arenaWidth;
 
-    // 1. Continuous localized waterfall splash current & delicate mist (vulkan-fluid externalForce!)
+    float dtScale = clamp(uParams.dt * 60.0, 0.15, 2.0);
+
+    // 1. Delicate localized waterfall plunge mist strictly inside the splash basin (ZERO directional jet!)
     {
-        vec2 dFall = arenaPos - vec2(238.0, 76.0);
+        vec2 dFall = arenaPos - vec2(246.0, 72.0);
         float dSq = dot(dFall, dFall);
-        if (dSq < 42.0 * 42.0) {
-            float g = exp(-dSq / (2.0 * 18.0 * 18.0));
-            float sway = sin(uParams.time * 4.5 + arenaPos.x * 0.14) * 0.8;
-            vel += vec2(1.4 + sway, 2.2) * g * fluidScale;
-            dye.rgb += vec3(0.10, 0.24, 0.30) * g * 0.14;
-            dye.a   += 0.12 * g;
+        if (dSq < 20.0 * 20.0) {
+            float g = exp(-dSq / (2.0 * 8.5 * 8.5));
+            vec2 radial = (dSq > 1.0) ? (dFall / sqrt(dSq)) : vec2(0.0, 1.0);
+            vel += radial * (0.14 * dtScale) * g * fluidScale;
+            dye.rgb += vec3(0.06, 0.16, 0.21) * g * (0.025 * dtScale);
+            dye.a   += (0.015 * dtScale) * g;
         }
     }
 

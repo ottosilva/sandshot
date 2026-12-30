@@ -169,18 +169,10 @@ void main() {
             } else {
                 matId = MAT_WATER;
                 float depth01 = clamp(-dWater / 26.0, 0.0, 1.0);
-                // Submerged pebble variation in shade, water depth in aux
+                // Submerged pebble variation in shade, water depth in aux (plunge foam is shaded live in composite!)
                 float peb = valueNoise(floor(arenaPos / 3.2) * 0.65 + vec2(8.3, 4.1));
                 shade = uint(clamp((0.30 + 0.52 * peb + 0.16 * grain) * 255.0, 0.0, 255.0));
                 aux   = uint(clamp(depth01 * 255.0, 0.0, 255.0));
-                // White frothy aeration right under the waterfall plunge & mini-step!
-                float dPlunge = length(arenaPos - vec2(238.0, 74.0));
-                float dStep   = length(arenaPos - vec2(648.0, 355.0));
-                if (dPlunge < 28.0) {
-                    heat = uint(clamp((1.0 - dPlunge / 28.0) * 165.0, 0.0, 180.0));
-                } else if (dStep < 16.0) {
-                    heat = uint(clamp((1.0 - dStep / 16.0) * 125.0, 0.0, 150.0));
-                }
             }
         } else {
             // Wet shoreline mud & river pebbles (anchored, never blown away by explosions!)
@@ -199,7 +191,7 @@ void main() {
     if (outcropH > 0.0) {
         if (isFallsFace > 0.5) {
             matId = MAT_WATER;
-            heat  = 175u;
+            heat  = 0u;
             shade = uint(clamp((0.65 + 0.30 * grain) * 255.0, 0.0, 255.0));
             aux   = 90u;
         } else {
@@ -209,15 +201,43 @@ void main() {
         }
     }
 
-    // 6. Soft Woodland Undergrowth & Ferns ONLY around the outer corners/trees (open 360°!)
+    // 6. Lush Flammable Shrub Groves & Woodland Undergrowth (walkable, catch fire eagerly on Q/R!)
     if (matId == MAT_GRASS) {
         float minTreeD = 999.0;
         for (int i = 0; i < 10; ++i) {
             minTreeD = min(minTreeD, length(arenaPos - kGladeTreePos[i]));
         }
-        if (minTreeD < 92.0 && nMid > 0.44) {
-            matId = (nFine > 0.42) ? MAT_BUSH : MAT_MOSS;
-            shade = uint(clamp((0.22 + 0.50 * nFine + 0.18 * grain) * 255.0, 0.0, 255.0));
+        bool isBush = (minTreeD < 92.0 && nMid > 0.44);
+        // Organic multi-tuft flammable shrub clusters tucked naturally in the open grassy meadow pockets
+        const vec2 kBushPos[8] = vec2[8](
+            vec2(178.0, 188.0),
+            vec2(342.0, 422.0),
+            vec2(624.0,  86.0),
+            vec2(812.0, 212.0),
+            vec2(820.0, 368.0),
+            vec2(190.0, 392.0),
+            vec2(562.0, 454.0),
+            vec2(298.0, 182.0)
+        );
+        float bushEdge = 0.0;
+        for (int b = 0; b < 8; ++b) {
+            float bf = float(b);
+            vec2 db = arenaPos - kBushPos[b];
+            // 3 overlapping irregular organic shrub puffs per grove (no symmetrical clover shapes!)
+            float d0 = length(db) / (15.5 + 3.0 * sin(bf * 2.1));
+            float d1 = length(db - vec2(11.0 * cos(bf * 1.7), 8.5 * sin(bf * 2.3))) / 12.0;
+            float d2 = length(db - vec2(-9.5 * sin(bf * 2.5), -8.0 * cos(bf * 1.3))) / 11.5;
+            float dMin = min(d0, min(d1, d2)) + (nFine - 0.5) * 0.38 + (nMid - 0.5) * 0.30;
+            if (dMin < 1.0) {
+                isBush = true;
+                bushEdge = max(bushEdge, clamp(1.0 - dMin, 0.0, 1.0));
+            }
+        }
+        if (isBush) {
+            matId = (bushEdge > 0.01 || nFine > 0.40) ? MAT_BUSH : MAT_MOSS;
+            float leafCluster = valueNoise(floor(arenaPos / 2.2) * 0.52 + vec2(3.7, 8.1));
+            float highlight = smoothstep(0.35, 0.85, leafCluster) * (0.45 + 0.55 * bushEdge);
+            shade = uint(clamp((0.16 + 0.58 * highlight + 0.20 * grain) * 255.0, 0.0, 255.0));
         }
     }
 

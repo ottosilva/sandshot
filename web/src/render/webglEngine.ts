@@ -3,7 +3,8 @@ import { ArenaWorld } from "../game/world";
 import { Vec2, VisualEvent, VisualEventKind } from "../game/types";
 import {
   BLOOM_H_FS,
-  COMPOSITE_FS,
+  ENTITY_FS,
+  ENTITY_VS,
   FLUID_DYE_FS,
   FLUID_VEL_FS,
   LIGHTMAP_BAKE_FS,
@@ -11,10 +12,15 @@ import {
   PARTICLE_VS,
   QUAD_VS,
   SAND_CA_FS,
-  SPRITE_BAKE_FS,
+  SPRITE_BAKE_HEART_FS,
+  SPRITE_BAKE_HERO_FS,
+  SPRITE_BAKE_LANCER_FS,
   SPRITE_OUTLINE_FS,
+  TERRAIN_COMPOSITE_FS,
   TERRAIN_INIT_FS,
   TONEMAP_FS,
+  VFX_QUAD_FS,
+  VFX_QUAD_VS,
 } from "./shaders";
 
 // Exact 2.5D camera constants matching shaders/common/types.glsl & src/vk/vulkan_engine.cpp
@@ -34,9 +40,9 @@ const kFluidH = 135;
 const kAtlasW = 1024;
 const kAtlasH = 512;
 
-const kMaxEmitters = 32;
-const kMaxChars = 24;
-const kMaxProjs = 24;
+const kMaxEmitters = 16;
+const kMaxLights = 12;
+const kMaxShadowChars = 16;
 const kMaxParticles = 2400;
 
 const kBrazierPos: readonly Vec2[] = [
@@ -58,6 +64,7 @@ export interface ViewportRect {
 interface RenderTarget {
   tex: WebGLTexture;
   fbo: WebGLFramebuffer;
+  depthRb?: WebGLRenderbuffer;
   width: number;
   height: number;
 }
@@ -79,35 +86,69 @@ interface Particle {
   size: number;
 }
 
-function compileShader(gl: WebGL2RenderingContext, type: number, src: string, label: string): WebGLShader {
-  const sh = gl.createShader(type);
-  if (!sh) throw new Error(`Failed to create shader: ${label}`);
-  gl.shaderSource(sh, src);
-  gl.compileShader(sh);
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(sh) || "unknown error";
-    gl.deleteShader(sh);
-    throw new Error(`WebGL2 shader compile failed (${label}):\n${log}`);
-  }
-  return sh;
+interface DrawableEntity {
+  x: number;
+  y: number;
+  fx: number;
+  fy: number;
+  radius: number;
+  animPhase: number;
+  kind: number; // 0=hero, 1=npc, 5=heart, 6=brazier
+  flags: number;
+  tie: number;
 }
 
-function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string, label: string): WebGLProgram {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc, `${label}.vs`);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc, `${label}.fs`);
+interface PendingProgram {
+  label: string;
+  vs: WebGLShader;
+  fs: WebGLShader;
+  prog: WebGLProgram;
+}
+
+interface ParallelCompileExt {
+  COMPLETION_STATUS_KHR: number;
+}
+
+function yieldTick(ms = 0): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function beginLinkProgram(
+  gl: WebGL2RenderingContext,
+  vsSrc: string,
+  fsSrc: string,
+  label: string
+): PendingProgram {
+  const vs = gl.createShader(gl.VERTEX_SHADER);
+  const fs = gl.createShader(gl.FRAGMENT_SHADER);
   const prog = gl.createProgram();
-  if (!prog) throw new Error(`Failed to create program: ${label}`);
+  if (!vs || !fs || !prog) throw new Error(`Failed to allocate WebGL shader/program: ${label}`);
+  gl.shaderSource(vs, vsSrc);
+  gl.compileShader(vs);
+  gl.shaderSource(fs, fsSrc);
+  gl.compileShader(fs);
   gl.attachShader(prog, vs);
   gl.attachShader(prog, fs);
   gl.linkProgram(prog);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(prog) || "unknown error";
-    gl.deleteProgram(prog);
-    throw new Error(`WebGL2 program link failed (${label}):\n${log}`);
+  return { label, vs, fs, prog };
+}
+
+function finishLinkProgram(gl: WebGL2RenderingContext, p: PendingProgram): WebGLProgram {
+  const linked = gl.getProgramParameter(p.prog, gl.LINK_STATUS);
+  if (!linked) {
+    const vsOk = gl.getShaderParameter(p.vs, gl.COMPILE_STATUS);
+    const fsOk = gl.getShaderParameter(p.fs, gl.COMPILE_STATUS);
+    const vsLog = vsOk ? "" : `VS:\n${gl.getShaderInfoLog(p.vs) || "unknown"}\n`;
+    const fsLog = fsOk ? "" : `FS:\n${gl.getShaderInfoLog(p.fs) || "unknown"}\n`;
+    const pLog = gl.getProgramInfoLog(p.prog) || "";
+    gl.deleteShader(p.vs);
+    gl.deleteShader(p.fs);
+    gl.deleteProgram(p.prog);
+    throw new Error(`WebGL2 shader compile/link failed (${p.label}):\n${vsLog}${fsLog}${pLog}`);
   }
-  return prog;
+  gl.deleteShader(p.vs);
+  gl.deleteShader(p.fs);
+  return p.prog;
 }
 
 function createTexture(
@@ -138,25 +179,38 @@ function createRT(
   internalFormat: number,
   format: number,
   type: number,
-  filter: number
+  filter: number,
+  withDepth = false
 ): RenderTarget {
   const tex = createTexture(gl, width, height, internalFormat, format, type, filter);
   const fbo = gl.createFramebuffer();
   if (!fbo) throw new Error("Failed to create framebuffer");
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  let depthRb: WebGLRenderbuffer | undefined;
+  if (withDepth) {
+    const rb = gl.createRenderbuffer();
+    if (!rb) throw new Error("Failed to create depth renderbuffer");
+    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, width, height);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    depthRb = rb;
+  }
   const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   if (status !== gl.FRAMEBUFFER_COMPLETE) {
+    if (depthRb) gl.deleteRenderbuffer(depthRb);
     gl.deleteFramebuffer(fbo);
     gl.deleteTexture(tex);
     throw new Error(`Incomplete framebuffer status: 0x${status.toString(16)}`);
   }
-  return { tex, fbo, width, height };
+  return { tex, fbo, depthRb, width, height };
 }
 
 function destroyRT(gl: WebGL2RenderingContext, rt: RenderTarget | null): void {
   if (!rt) return;
+  if (rt.depthRb) gl.deleteRenderbuffer(rt.depthRb);
   gl.deleteFramebuffer(rt.fbo);
   gl.deleteTexture(rt.tex);
 }
@@ -167,11 +221,23 @@ function qualityToSize(q: QualityPreset): { w: number; h: number } {
   return { w: 1280, h: 720 };
 }
 
+function detectSoftwareRenderer(gl: WebGL2RenderingContext): boolean {
+  try {
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    if (!dbg) return false;
+    const renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
+    return /swiftshader|llvmpipe|softpipe|basic render driver|software/i.test(renderer);
+  } catch {
+    return false;
+  }
+}
+
 export class WebGLEngine {
   private gl: WebGL2RenderingContext;
   private canvas: HTMLCanvasElement;
   private quadVao: WebGLVertexArrayObject;
 
+  readonly isSoftwareRenderer: boolean;
   private useHalfFloatHdr = false;
   private hdrEncodeScale = 1.0;
   private hdrDecodeScale = 1.0;
@@ -180,18 +246,17 @@ export class WebGLEngine {
   private simH = 720;
   private viewRect: ViewportRect = { x: 0, y: 0, width: 1280, height: 720 };
 
-  // Programs
-  private progTerrainInit: WebGLProgram;
-  private progLightmapBake: WebGLProgram;
-  private progSpriteBake: WebGLProgram;
-  private progSpriteOutline: WebGLProgram;
-  private progFluidVel: WebGLProgram;
-  private progFluidDye: WebGLProgram;
-  private progSandCa: WebGLProgram;
-  private progComposite: WebGLProgram;
-  private progParticle: WebGLProgram;
-  private progBloomH: WebGLProgram;
-  private progTonemap: WebGLProgram;
+  // Persistent runtime programs (one-shot bake programs are deleted right after startup!)
+  private progTerrainInit!: WebGLProgram;
+  private progFluidVel!: WebGLProgram;
+  private progFluidDye!: WebGLProgram;
+  private progSandCa!: WebGLProgram;
+  private progTerrainComposite!: WebGLProgram;
+  private progEntity!: WebGLProgram;
+  private progVfxQuad!: WebGLProgram;
+  private progParticle!: WebGLProgram;
+  private progBloomH!: WebGLProgram;
+  private progTonemap!: WebGLProgram;
 
   // Persistent textures & FBOs
   private groundBaseRT: RenderTarget;
@@ -213,7 +278,7 @@ export class WebGLEngine {
   // Particle GPU buffers
   private partVao: WebGLVertexArrayObject;
   private partBuf: WebGLBuffer;
-  private partData = new Float32Array(kMaxParticles * 8); // posZ(3), color(4), size(1)
+  private partData = new Float32Array(kMaxParticles * 8);
   private particles: Particle[] = [];
   private nextParticleSlot = 0;
   private ambientAccum = 0;
@@ -223,31 +288,22 @@ export class WebGLEngine {
   private emitMetaBuf = new Float32Array(kMaxEmitters * 4);
   private emitKindBuf = new Int32Array(kMaxEmitters);
 
-  private charPosBuf = new Float32Array(kMaxChars * 4);
-  private charMetaBuf = new Float32Array(kMaxChars * 4);
-  private projPosBuf = new Float32Array(kMaxProjs * 4);
-  private projMetaBuf = new Float32Array(kMaxProjs * 4);
+  private lightPosRadBuf = new Float32Array(kMaxLights * 4);
+  private lightColBuf = new Float32Array(kMaxLights * 4);
+
+  private charPosBuf = new Float32Array(kMaxShadowChars * 4);
+  private charMetaBuf = new Float32Array(kMaxShadowChars * 4);
+  private drawEntities: DrawableEntity[] = [];
 
   private frameIndex = 0;
   private simTime = 0;
   private uniformCache = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>();
 
-  constructor(canvas: HTMLCanvasElement, initialQuality: QualityPreset = 2) {
+  private constructor(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext) {
     this.canvas = canvas;
-    const gl = canvas.getContext("webgl2", {
-      antialias: false,
-      alpha: false,
-      depth: false,
-      stencil: false,
-      preserveDrawingBuffer: false,
-      powerPreference: "high-performance",
-    });
-    if (!gl) {
-      throw new Error("Tu navegador no soporta WebGL2. Activa aceleración por hardware o usa Chrome/Edge/Firefox/Safari reciente.");
-    }
     this.gl = gl;
+    this.isSoftwareRenderer = detectSoftwareRenderer(gl);
 
-    // Auto-detect RGBA16F HDR render target support (guaranteed linearly filterable in core WebGL2)
     const extFloat = gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float");
     if (extFloat) {
       try {
@@ -265,20 +321,6 @@ export class WebGLEngine {
     if (!vao) throw new Error("Failed to create VAO");
     this.quadVao = vao;
 
-    // Compile all shader programs
-    this.progTerrainInit = linkProgram(gl, QUAD_VS, TERRAIN_INIT_FS, "terrain_init");
-    this.progLightmapBake = linkProgram(gl, QUAD_VS, LIGHTMAP_BAKE_FS, "lightmap_bake");
-    this.progSpriteBake = linkProgram(gl, QUAD_VS, SPRITE_BAKE_FS, "sprite_bake");
-    this.progSpriteOutline = linkProgram(gl, QUAD_VS, SPRITE_OUTLINE_FS, "sprite_outline");
-    this.progFluidVel = linkProgram(gl, QUAD_VS, FLUID_VEL_FS, "fluid_vel");
-    this.progFluidDye = linkProgram(gl, QUAD_VS, FLUID_DYE_FS, "fluid_dye");
-    this.progSandCa = linkProgram(gl, QUAD_VS, SAND_CA_FS, "sand_ca");
-    this.progComposite = linkProgram(gl, QUAD_VS, COMPOSITE_FS, "composite");
-    this.progParticle = linkProgram(gl, PARTICLE_VS, PARTICLE_FS, "particle");
-    this.progBloomH = linkProgram(gl, QUAD_VS, BLOOM_H_FS, "bloom_h");
-    this.progTonemap = linkProgram(gl, QUAD_VS, TONEMAP_FS, "tonemap");
-
-    // Fixed simulation render targets
     this.groundBaseRT = createRT(gl, kSandW, kSandH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
     this.sandRT = [
       createRT(gl, kSandW, kSandH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST),
@@ -294,13 +336,9 @@ export class WebGLEngine {
       createRT(gl, kFluidW, kFluidH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR),
     ];
 
-    // Bake 1024x512 HD-2D sprite atlas & normal map ONCE using WebGL2 MRT!
     this.spriteAlbedoTex = createTexture(gl, kAtlasW, kAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
     this.spriteNormalTex = createTexture(gl, kAtlasW, kAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
-    this.bakeSpritesOnce();
-    this.bakeLightmapOnce();
 
-    // Particle VAO/VBO
     const pVao = gl.createVertexArray();
     const pBuf = gl.createBuffer();
     if (!pVao || !pBuf) throw new Error("Failed to create particle buffer");
@@ -325,9 +363,121 @@ export class WebGLEngine {
         r: 1, g: 1, b: 1, size: 2,
       });
     }
+  }
 
-    this.setQualityPreset(initialQuality);
-    this.resetTerrain();
+  // Non-blocking async startup using KHR_parallel_shader_compile so Windows Chrome/ANGLE NEVER freezes!
+  static async create(
+    canvas: HTMLCanvasElement,
+    initialQuality: QualityPreset = 2,
+    onProgress?: (pct: number, msg: string) => void
+  ): Promise<WebGLEngine> {
+    onProgress?.(6, "Abriendo contexto WebGL2...");
+    await yieldTick(0);
+
+    const gl = canvas.getContext("webgl2", {
+      antialias: false,
+      alpha: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: "high-performance",
+    });
+    if (!gl) {
+      throw new Error("Tu navegador no soporta WebGL2. Activa aceleración por hardware o usa Chrome/Edge/Firefox/Safari reciente.");
+    }
+
+    const engine = new WebGLEngine(canvas, gl);
+    const parallelExt = gl.getExtension("KHR_parallel_shader_compile") as ParallelCompileExt | null;
+
+    const specs: ReadonlyArray<{ key: string; vs: string; fs: string }> = [
+      { key: "terrain_init",      vs: QUAD_VS,     fs: TERRAIN_INIT_FS },
+      { key: "lightmap_bake",     vs: QUAD_VS,     fs: LIGHTMAP_BAKE_FS },
+      { key: "sprite_bake_hero",  vs: QUAD_VS,     fs: SPRITE_BAKE_HERO_FS },
+      { key: "sprite_bake_lancer", vs: QUAD_VS,    fs: SPRITE_BAKE_LANCER_FS },
+      { key: "sprite_bake_heart", vs: QUAD_VS,     fs: SPRITE_BAKE_HEART_FS },
+      { key: "sprite_outline",    vs: QUAD_VS,     fs: SPRITE_OUTLINE_FS },
+      { key: "fluid_vel",         vs: QUAD_VS,     fs: FLUID_VEL_FS },
+      { key: "fluid_dye",         vs: QUAD_VS,     fs: FLUID_DYE_FS },
+      { key: "sand_ca",           vs: QUAD_VS,     fs: SAND_CA_FS },
+      { key: "terrain_composite", vs: QUAD_VS,     fs: TERRAIN_COMPOSITE_FS },
+      { key: "entity",            vs: ENTITY_VS,   fs: ENTITY_FS },
+      { key: "vfx_quad",          vs: VFX_QUAD_VS, fs: VFX_QUAD_FS },
+      { key: "particle",          vs: PARTICLE_VS, fs: PARTICLE_FS },
+      { key: "bloom_h",           vs: QUAD_VS,     fs: BLOOM_H_FS },
+      { key: "tonemap",           vs: QUAD_VS,     fs: TONEMAP_FS },
+    ];
+
+    const compiled = new Map<string, WebGLProgram>();
+
+    if (parallelExt) {
+      // Kick off all small shaders in parallel without blocking the main thread!
+      onProgress?.(14, "Compilando shaders en paralelo...");
+      const pending: PendingProgram[] = [];
+      for (let i = 0; i < specs.length; ++i) {
+        const s = specs[i];
+        pending.push(beginLinkProgram(gl, s.vs, s.fs, s.key));
+        if ((i & 3) === 3) await yieldTick(0);
+      }
+
+      const remaining = [...pending];
+      const total = remaining.length;
+      while (remaining.length > 0) {
+        await yieldTick(12);
+        for (let i = remaining.length - 1; i >= 0; --i) {
+          const p = remaining[i];
+          if (gl.getProgramParameter(p.prog, parallelExt.COMPLETION_STATUS_KHR)) {
+            compiled.set(p.label, finishLinkProgram(gl, p));
+            remaining.splice(i, 1);
+          }
+        }
+        const done = total - remaining.length;
+        onProgress?.(18 + (done / total) * 62, `Compilando shaders (${done}/${total})...`);
+      }
+    } else {
+      // Fallback: compile & link 2 small shaders per event-loop tick so Chrome UI stays responsive!
+      for (let i = 0; i < specs.length; ++i) {
+        const s = specs[i];
+        onProgress?.(14 + (i / specs.length) * 66, `Compilando shaders (${i + 1}/${specs.length})...`);
+        if ((i & 1) === 0) await yieldTick(0);
+        const p = beginLinkProgram(gl, s.vs, s.fs, s.key);
+        compiled.set(s.key, finishLinkProgram(gl, p));
+      }
+    }
+
+    engine.progTerrainInit      = compiled.get("terrain_init")!;
+    engine.progFluidVel         = compiled.get("fluid_vel")!;
+    engine.progFluidDye         = compiled.get("fluid_dye")!;
+    engine.progSandCa           = compiled.get("sand_ca")!;
+    engine.progTerrainComposite = compiled.get("terrain_composite")!;
+    engine.progEntity           = compiled.get("entity")!;
+    engine.progVfxQuad          = compiled.get("vfx_quad")!;
+    engine.progParticle         = compiled.get("particle")!;
+    engine.progBloomH           = compiled.get("bloom_h")!;
+    engine.progTonemap          = compiled.get("tonemap")!;
+
+    const progLightmapBake    = compiled.get("lightmap_bake")!;
+    const progSpriteHero      = compiled.get("sprite_bake_hero")!;
+    const progSpriteLancer    = compiled.get("sprite_bake_lancer")!;
+    const progSpriteHeart     = compiled.get("sprite_bake_heart")!;
+    const progSpriteOutline   = compiled.get("sprite_outline")!;
+
+    // Bake sprite atlas cleanly in short per-row frames, then release one-shot bake programs!
+    onProgress?.(84, "Horneando sprites HD-2D...");
+    await engine.bakeSpritesOnce(progSpriteHero, progSpriteLancer, progSpriteHeart, progSpriteOutline);
+    gl.deleteProgram(progSpriteHero);
+    gl.deleteProgram(progSpriteLancer);
+    gl.deleteProgram(progSpriteHeart);
+    gl.deleteProgram(progSpriteOutline);
+
+    onProgress?.(94, "Preparando iluminación y terreno...");
+    await yieldTick(0);
+    engine.bakeLightmapOnce(progLightmapBake);
+    gl.deleteProgram(progLightmapBake);
+
+    engine.setQualityPreset(initialQuality);
+    engine.resetTerrain();
+    onProgress?.(100, "¡Listo!");
+    return engine;
   }
 
   private loc(prog: WebGLProgram, name: string): WebGLUniformLocation | null {
@@ -353,7 +503,12 @@ export class WebGLEngine {
     this.gl.uniform1i(this.loc(prog, uniform), unit);
   }
 
-  private bakeSpritesOnce(): void {
+  private async bakeSpritesOnce(
+    progHero: WebGLProgram,
+    progLancer: WebGLProgram,
+    progHeart: WebGLProgram,
+    progOutline: WebGLProgram
+  ): Promise<void> {
     const gl = this.gl;
     const rawAlbedoTex = createTexture(gl, kAtlasW, kAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
     const fbo = gl.createFramebuffer();
@@ -369,24 +524,45 @@ export class WebGLEngine {
       throw new Error(`Sprite MRT bake FBO incomplete: 0x${st.toString(16)}`);
     }
 
-    // Pass 1: Bake each 64px atlas row cleanly with scissor to stay ultra-responsive on all GPUs
     gl.viewport(0, 0, kAtlasW, kAtlasH);
     gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.SCISSOR_TEST);
-    gl.useProgram(this.progSpriteBake);
-    for (let row = 0; row < 8; ++row) {
-      gl.scissor(0, row * 64, kAtlasW, 64);
+
+    // Rows 0,1,2,7 -> Hero; Rows 3,4,5 -> Lancers; Row 6 -> Heart + Brazier
+    const rowPasses: ReadonlyArray<{ row: number; prog: WebGLProgram }> = [
+      { row: 0, prog: progHero },
+      { row: 1, prog: progHero },
+      { row: 2, prog: progHero },
+      { row: 7, prog: progHero },
+      { row: 3, prog: progLancer },
+      { row: 4, prog: progLancer },
+      { row: 5, prog: progLancer },
+      { row: 6, prog: progHeart },
+    ];
+
+    for (let i = 0; i < rowPasses.length; ++i) {
+      const rp = rowPasses[i];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, kAtlasW, kAtlasH);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.useProgram(rp.prog);
+      gl.scissor(0, rp.row * 64, kAtlasW, 64);
       this.drawQuad();
       gl.flush();
+      if ((i & 1) === 1) await yieldTick(0);
     }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, kAtlasW, kAtlasH);
     gl.disable(gl.SCISSOR_TEST);
 
-    // Pass 2: Crisp 1-px pixel-art outline via fast 4-neighbor texelFetch -> spriteAlbedoTex
+    // Pass 2: Crisp 1-px dark pixel-art outline via fast 4-neighbor texelFetch -> spriteAlbedoTex
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.spriteAlbedoTex, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.useProgram(this.progSpriteOutline);
-    this.bindTex(0, rawAlbedoTex, this.progSpriteOutline, "uRawAlbedo");
+    gl.useProgram(progOutline);
+    this.bindTex(0, rawAlbedoTex, progOutline, "uRawAlbedo");
     this.drawQuad();
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -394,12 +570,13 @@ export class WebGLEngine {
     gl.deleteTexture(rawAlbedoTex);
   }
 
-  private bakeLightmapOnce(): void {
+  private bakeLightmapOnce(progLightmapBake: WebGLProgram): void {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.lightRT.fbo);
     gl.viewport(0, 0, kFluidW, kFluidH);
     gl.disable(gl.BLEND);
-    gl.useProgram(this.progLightmapBake);
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(progLightmapBake);
     this.drawQuad();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
@@ -416,8 +593,8 @@ export class WebGLEngine {
 
     const iFmt = this.useHalfFloatHdr ? gl.RGBA16F : gl.RGBA8;
     const tFmt = this.useHalfFloatHdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
-    this.hdrRT = createRT(gl, w, h, iFmt, gl.RGBA, tFmt, gl.LINEAR);
-    this.bloomRT = createRT(gl, Math.max(1, w >> 1), Math.max(1, h >> 1), iFmt, gl.RGBA, tFmt, gl.LINEAR);
+    this.hdrRT = createRT(gl, w, h, iFmt, gl.RGBA, tFmt, gl.LINEAR, true);
+    this.bloomRT = createRT(gl, Math.max(1, w >> 1), Math.max(1, h >> 1), iFmt, gl.RGBA, tFmt, gl.LINEAR, false);
 
     this.canvas.width = w;
     this.canvas.height = h;
@@ -464,13 +641,13 @@ export class WebGLEngine {
   resetTerrain(): void {
     const gl = this.gl;
     gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
     gl.useProgram(this.progTerrainInit);
     for (const rt of [this.groundBaseRT, this.sandRT[0], this.sandRT[1]]) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fbo);
       gl.viewport(0, 0, kSandW, kSandH);
       this.drawQuad();
     }
-    // Clear fluid velocity to neutral (0.5, 0.5) and dye to 0
     for (let i = 0; i < 2; ++i) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.velRT[i].fbo);
       gl.viewport(0, 0, kFluidW, kFluidH);
@@ -489,7 +666,6 @@ export class WebGLEngine {
     for (const p of this.particles) p.life = 0;
   }
 
-  // Exact 1:1 inverse of projectArenaToScreenUv (matches VulkanEngine::screenToArena)
   screenToArena(clientX: number, clientY: number): Vec2 {
     const r = this.viewRect;
     const sx = (clientX - r.x) / Math.max(1, r.width);
@@ -505,7 +681,6 @@ export class WebGLEngine {
     };
   }
 
-  // Exact 1:1 forward projection to CSS pixel coordinates inside the full browser window!
   arenaToScreen(pos: Vec2, z = 0): Vec2 {
     const r = this.viewRect;
     const u = pos.x / kArenaW;
@@ -538,24 +713,21 @@ export class WebGLEngine {
   }
 
   private spawnParticlesFromEvents(events: readonly VisualEvent[], dt: number): void {
-    // 1. Ambient waterfall spray mist, 6 brazier sparks, & twilight fireflies
     this.ambientAccum += dt;
     while (this.ambientAccum >= 0.032) {
       this.ambientAccum -= 0.032;
-      // Waterfall plunge mist droplet
       const ang = Math.random() * Math.PI * 2;
-      const rad = Math.random() * 18;
+      const rad = Math.random() * 16;
       this.spawnParticle(
-        238 + Math.cos(ang) * rad,
-        74 + Math.sin(ang) * rad * 0.65,
-        2 + Math.random() * 10,
-        (Math.random() - 0.35) * 28,
-        8 + Math.random() * 20,
-        22 + Math.random() * 28,
-        55, 0.94, 0.48 + Math.random() * 0.35,
-        0.48, 0.85, 0.95, 2.6 + Math.random() * 1.4
+        246 + Math.cos(ang) * rad,
+        71 + Math.sin(ang) * rad * 0.45,
+        2 + Math.random() * 8,
+        (Math.random() - 0.5) * 16,
+        (Math.random() - 0.4) * 12,
+        16 + Math.random() * 20,
+        55, 0.92, 0.32 + Math.random() * 0.26,
+        0.48, 0.85, 0.95, 2.3 + Math.random() * 1.1
       );
-      // Perimeter brazier floating ember spark
       const b = kBrazierPos[Math.floor(Math.random() * kBrazierPos.length)];
       this.spawnParticle(
         b.x + (Math.random() - 0.5) * 9,
@@ -567,22 +739,20 @@ export class WebGLEngine {
         -4, 0.97, 0.65 + Math.random() * 0.45,
         2.1, 0.88, 0.16, 2.2
       );
-      // Occasional soft twilight firefly drifting in the clearing
       if (Math.random() < 0.38) {
         this.spawnParticle(
           70 + Math.random() * 820,
           60 + Math.random() * 420,
           8 + Math.random() * 26,
-          (Math.random() - 0.5) * 16,
+          (Math.random() - 0.5) * 18,
           (Math.random() - 0.5) * 14,
-          4 + Math.random() * 10,
-          -2, 0.985, 1.8 + Math.random() * 1.6,
+          (Math.random() - 0.5) * 6,
+          0, 0.99, 2.2 + Math.random() * 2.2,
           0.95, 1.55, 0.62, 2.3
         );
       }
     }
 
-    // 2. Combat event bursts
     for (const ev of events) {
       if (ev.kind === VisualEventKind.FireballTrail) {
         for (let k = 0; k < 2; ++k) {
@@ -624,7 +794,6 @@ export class WebGLEngine {
           );
         }
       } else if (ev.kind === VisualEventKind.NpcDeath) {
-        // Cohesive fiery detonation: charcoal ash flakes + molten cinders + scorched bronze/crimson shards
         const jetBase = Math.random() * Math.PI * 2;
         const numJets = 5;
         for (let k = 0; k < 28; ++k) {
@@ -777,6 +946,94 @@ export class WebGLEngine {
     return aliveCount;
   }
 
+  private packDynamicLights(world: ArenaWorld): number {
+    let count = 0;
+    const addLight = (x: number, y: number, maxR: number, attR: number, r: number, g: number, b: number) => {
+      if (count >= kMaxLights) return;
+      const o = count * 4;
+      this.lightPosRadBuf[o + 0] = x;
+      this.lightPosRadBuf[o + 1] = y;
+      this.lightPosRadBuf[o + 2] = maxR;
+      this.lightPosRadBuf[o + 3] = attR;
+      this.lightColBuf[o + 0] = r;
+      this.lightColBuf[o + 1] = g;
+      this.lightColBuf[o + 2] = b;
+      this.lightColBuf[o + 3] = 0;
+      ++count;
+    };
+
+    const p = world.player;
+    const flashAlpha = Math.min(1, p.flashGhostTimer / 0.42);
+    const lolAlpha = Math.min(1, p.lolFlashTimer / 0.46);
+    const chaosAlpha = Math.min(1, p.chaosRingTimer / 0.58);
+    const reviveAlpha = Math.min(1, p.reviveAnimTimer / 1.15);
+
+    if (world.isAlive) {
+      addLight(p.pos.x, p.pos.y, 140, 46, 0.14 * 0.42, 0.36 * 0.42, 0.62 * 0.42);
+    }
+    if (chaosAlpha > 0.02) {
+      addLight(p.chaosRingPos.x, p.chaosRingPos.y, world.config.rBlastRadius * 1.35, 95,
+        1.85 * 1.35 * chaosAlpha, 0.52 * 1.35 * chaosAlpha, 0.12 * 1.35 * chaosAlpha);
+    }
+    if (reviveAlpha > 0.02) {
+      addLight(p.revivePos.x, p.revivePos.y, 480, 155,
+        0.32 * 1.75 * reviveAlpha, 1.45 * 1.75 * reviveAlpha, 2.35 * 1.75 * reviveAlpha);
+    }
+    if (lolAlpha > 0.02) {
+      const s = 1.25 * lolAlpha;
+      addLight(p.lolFlashDestPos.x, p.lolFlashDestPos.y, 195, 48, 1.85 * s, 1.55 * s, 0.48 * s);
+      addLight(p.lolFlashOriginPos.x, p.lolFlashOriginPos.y, 195, 48, 1.85 * s, 1.55 * s, 0.48 * s);
+    }
+    if (flashAlpha > 0.02) {
+      const s = 1.15 * flashAlpha;
+      addLight(p.pos.x, p.pos.y, 210, 58, 0.35 * s, 1.45 * s, 2.25 * s);
+      addLight(p.flashGhostPos.x, p.flashGhostPos.y, 210, 58, 0.35 * s, 1.45 * s, 2.25 * s);
+    }
+    if (world.heartPickup.active) {
+      const pulse = (0.85 + 0.35 * Math.sin(this.simTime * 6.5)) * 1.35;
+      addLight(world.heartPickup.pos.x, world.heartPickup.pos.y, 240, 75,
+        (1.95 * 0.65 + 1.85 * 0.35) * pulse,
+        (0.16 * 0.65 + 1.25 * 0.35) * pulse,
+        (0.42 * 0.65 + 0.25 * 0.35) * pulse);
+    }
+    for (const proj of world.projectiles) {
+      if (count >= kMaxLights) break;
+      addLight(proj.pos.x, proj.pos.y, 225, 58, 1.85 * 1.4, 0.68 * 1.4, 0.14 * 1.4);
+    }
+    return count;
+  }
+
+  private evalEntityDynLightCpu(x: number, y: number, lightCount: number): { r: number; g: number; b: number; dx: number; dy: number } {
+    let r = 0, g = 0, b = 0, ax = 0, ay = 0;
+    for (let i = 0; i < lightCount; ++i) {
+      const o = i * 4;
+      const lx = this.lightPosRadBuf[o + 0];
+      const ly = this.lightPosRadBuf[o + 1];
+      const maxR = this.lightPosRadBuf[o + 2];
+      const attR = this.lightPosRadBuf[o + 3];
+      const vx = lx - x;
+      const vy = ly - y;
+      const dSq = vx * vx + vy * vy;
+      if (dSq >= maxR * maxR) continue;
+      const dist = Math.sqrt(dSq);
+      const t = Math.max(0, Math.min(1, (maxR - dist) / Math.max(1, maxR * 0.74)));
+      const fade = t * t * (3 - 2 * t);
+      const att = (1 / (1 + dSq / Math.max(1, attR * attR))) * fade;
+      r += this.lightColBuf[o + 0] * att;
+      g += this.lightColBuf[o + 1] * att;
+      b += this.lightColBuf[o + 2] * att;
+      const inv = 1 / Math.max(0.001, dist);
+      ax += vx * inv * att;
+      ay += vy * inv * att;
+    }
+    const al = Math.hypot(ax, ay);
+    return {
+      r, g, b,
+      dx: al > 0.001 ? ax / al : -0.780869,
+      dy: al > 0.001 ? ay / al : -0.624695,
+    };
+  }
+
   renderFrame(
     world: ArenaWorld,
     events: readonly VisualEvent[],
@@ -791,14 +1048,17 @@ export class WebGLEngine {
       ++this.frameIndex;
     }
 
-    // 1. Pack up to 32 combat emitters (always prioritize EV_WATER_EVAPORATE so R never drops evaporation!)
+    // 1. Pack up to 16 combat emitters (always prioritize EV_WATER_EVAPORATE & big blasts first!)
     let emitCount = 0;
     const sortedEvents: VisualEvent[] = [];
     for (const ev of events) {
       if (ev.kind === VisualEventKind.WaterEvaporate) sortedEvents.push(ev);
     }
     for (const ev of events) {
-      if (ev.kind !== VisualEventKind.WaterEvaporate) sortedEvents.push(ev);
+      if (ev.kind !== VisualEventKind.WaterEvaporate && ev.kind !== VisualEventKind.Footstep) sortedEvents.push(ev);
+    }
+    for (const ev of events) {
+      if (ev.kind === VisualEventKind.Footstep) sortedEvents.push(ev);
     }
     for (let i = 0; i < sortedEvents.length && emitCount < kMaxEmitters; ++i) {
       const e = sortedEvents[i];
@@ -816,6 +1076,8 @@ export class WebGLEngine {
     }
 
     gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
 
     if (!paused) {
       // 2. Fluid Velocity pass (240x135)
@@ -891,9 +1153,13 @@ export class WebGLEngine {
 
     const aliveParticles = this.stepAndUploadParticles(paused ? 0 : simDt);
 
-    // 6. Pack Characters & Projectiles for Composite
+    // 6. Pack Lights, Ground Shadows, & Back-to-Front Sorted Entities on CPU
     const p = world.player;
-    let charCount = 0;
+    const lightCount = this.packDynamicLights(world);
+    this.drawEntities.length = 0;
+
+    let heroEntity: DrawableEntity | null = null;
+    let shadowCharCount = 0;
     if (world.isAlive) {
       let heroFlags = 0;
       if (p.castAnimTimer > 0) {
@@ -907,6 +1173,12 @@ export class WebGLEngine {
       const dy = p.pos.y - p.prevPos.y;
       if (p.hasMoveTarget || dx * dx + dy * dy > 0.04) heroFlags |= 256;
 
+      heroEntity = {
+        x: p.pos.x, y: p.pos.y, fx: p.facing.x, fy: p.facing.y,
+        radius: p.radius, animPhase: p.animPhase, kind: 0, flags: heroFlags, tie: 0,
+      };
+      this.drawEntities.push(heroEntity);
+
       this.charPosBuf[0] = p.pos.x;
       this.charPosBuf[1] = p.pos.y;
       this.charPosBuf[2] = p.facing.x;
@@ -915,52 +1187,51 @@ export class WebGLEngine {
       this.charMetaBuf[1] = p.animPhase;
       this.charMetaBuf[2] = 0;
       this.charMetaBuf[3] = heroFlags;
-      charCount = 1;
+      shadowCharCount = 1;
     }
 
+    let tieIdx = 1;
     for (const npc of world.npcs) {
-      if (charCount >= kMaxChars) break;
-      const o = charCount * 4;
-      this.charPosBuf[o + 0] = npc.pos.x;
-      this.charPosBuf[o + 1] = npc.pos.y;
-      this.charPosBuf[o + 2] = npc.facing.x;
-      this.charPosBuf[o + 3] = npc.facing.y;
-      this.charMetaBuf[o + 0] = npc.radius;
-      this.charMetaBuf[o + 1] = npc.animPhase;
-      this.charMetaBuf[o + 2] = 1;
-      this.charMetaBuf[o + 3] = (npc.id % 3) | (((npc.id * 37) & 63) << 2) | (npc.inWater ? 256 : 0);
-      ++charCount;
+      const flg = (npc.id % 3) | (((npc.id * 37) & 63) << 2) | (npc.inWater ? 256 : 0);
+      this.drawEntities.push({
+        x: npc.pos.x, y: npc.pos.y, fx: npc.facing.x, fy: npc.facing.y,
+        radius: npc.radius, animPhase: npc.animPhase, kind: 1, flags: flg, tie: tieIdx++,
+      });
+      if (shadowCharCount < kMaxShadowChars) {
+        const o = shadowCharCount * 4;
+        this.charPosBuf[o + 0] = npc.pos.x;
+        this.charPosBuf[o + 1] = npc.pos.y;
+        this.charPosBuf[o + 2] = npc.facing.x;
+        this.charPosBuf[o + 3] = npc.facing.y;
+        this.charMetaBuf[o + 0] = npc.radius;
+        this.charMetaBuf[o + 1] = npc.animPhase;
+        this.charMetaBuf[o + 2] = 1;
+        this.charMetaBuf[o + 3] = flg;
+        ++shadowCharCount;
+      }
     }
     for (const dn of world.dyingNpcs) {
-      if (charCount >= kMaxChars) break;
-      const o = charCount * 4;
       const deathByte = Math.max(0, Math.min(255, Math.round((dn.age / Math.max(0.01, dn.duration)) * 255)));
-      this.charPosBuf[o + 0] = dn.pos.x;
-      this.charPosBuf[o + 1] = dn.pos.y;
-      this.charPosBuf[o + 2] = dn.facing.x;
-      this.charPosBuf[o + 3] = dn.facing.y;
-      this.charMetaBuf[o + 0] = dn.radius;
-      this.charMetaBuf[o + 1] = dn.animPhase;
-      this.charMetaBuf[o + 2] = 1;
-      this.charMetaBuf[o + 3] = (dn.id % 3) | (((dn.id * 37) & 63) << 2) | 512 | (deathByte << 10);
-      ++charCount;
+      const flg = (dn.id % 3) | (((dn.id * 37) & 63) << 2) | 512 | (deathByte << 10);
+      this.drawEntities.push({
+        x: dn.pos.x, y: dn.pos.y, fx: dn.facing.x, fy: dn.facing.y,
+        radius: dn.radius, animPhase: dn.animPhase, kind: 1, flags: flg, tie: tieIdx++,
+      });
     }
-
-    let projCount = 0;
-    for (const proj of world.projectiles) {
-      if (projCount >= kMaxProjs) break;
-      const o = projCount * 4;
-      const spd = Math.hypot(proj.vel.x, proj.vel.y) || 1;
-      this.projPosBuf[o + 0] = proj.pos.x;
-      this.projPosBuf[o + 1] = proj.pos.y;
-      this.projPosBuf[o + 2] = proj.vel.x / spd;
-      this.projPosBuf[o + 3] = proj.vel.y / spd;
-      this.projMetaBuf[o + 0] = proj.radius;
-      this.projMetaBuf[o + 1] = 0;
-      this.projMetaBuf[o + 2] = 0;
-      this.projMetaBuf[o + 3] = 0;
-      ++projCount;
+    if (world.heartPickup.active) {
+      this.drawEntities.push({
+        x: world.heartPickup.pos.x, y: world.heartPickup.pos.y, fx: 1, fy: 0,
+        radius: world.heartPickup.radius, animPhase: 0, kind: 5, flags: 0, tie: 500,
+      });
     }
+    for (let bi = 0; bi < kBrazierPos.length; ++bi) {
+      const bp = kBrazierPos[bi];
+      this.drawEntities.push({
+        x: bp.x, y: bp.y, fx: 1, fy: 0,
+        radius: 12, animPhase: 0, kind: 6, flags: bi, tie: 600 + bi,
+      });
+    }
+    this.drawEntities.sort((a, b) => (a.y !== b.y ? a.y - b.y : a.tie - b.tie));
 
     const shake = world.screenShake;
     const shakeX = shake > 0.005 ? Math.sin(this.simTime * 57.3) * shake * 6.5 : 0;
@@ -968,80 +1239,189 @@ export class WebGLEngine {
     const shakeUvX = shakeX / kArenaW;
     const shakeUvY = shakeY / kArenaH;
 
-    // 7. HD-2D 2.5D Composite Pass -> hdrRT
+    const flashGhostAlpha = Math.min(1, p.flashGhostTimer / 0.42);
+    const lolFlashAlpha = Math.min(1, p.lolFlashTimer / 0.46);
+
+    // 7a. Terrain + Voxels + Smoke + Decals -> hdrRT (writes gl_FragDepth for voxel occlusion!)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrRT.fbo);
+    gl.viewport(0, 0, this.simW, this.simH);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.ALWAYS);
+    gl.depthMask(true);
     {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrRT.fbo);
-      gl.viewport(0, 0, this.simW, this.simH);
-      gl.disable(gl.BLEND);
-      gl.useProgram(this.progComposite);
+      const pr = this.progTerrainComposite;
+      gl.useProgram(pr);
+      this.bindTex(0, this.sandRT[this.sandParity].tex, pr, "uSandTex");
+      this.bindTex(1, this.lightRT.tex, pr, "uLightTex");
+      this.bindTex(2, this.velRT[this.velParity].tex, pr, "uVelTex");
+      this.bindTex(3, this.dyeRT[this.dyeParity].tex, pr, "uDyeTex");
 
-      this.bindTex(0, this.sandRT[this.sandParity].tex, this.progComposite, "uSandTex");
-      this.bindTex(1, this.lightRT.tex, this.progComposite, "uLightTex");
-      this.bindTex(2, this.velRT[this.velParity].tex, this.progComposite, "uVelTex");
-      this.bindTex(3, this.dyeRT[this.dyeParity].tex, this.progComposite, "uDyeTex");
-      this.bindTex(4, this.spriteAlbedoTex, this.progComposite, "uSpriteAlbedo");
-      this.bindTex(5, this.spriteNormalTex, this.progComposite, "uSpriteNormal");
+      gl.uniform2i(this.loc(pr, "uSandDim"), kSandW, kSandH);
+      gl.uniform1f(this.loc(pr, "uTime"), this.simTime);
+      gl.uniform1f(this.loc(pr, "uHdrEncodeScale"), this.hdrEncodeScale);
+      gl.uniform2f(this.loc(pr, "uShakeUv"), shakeUvX, shakeUvY);
+      gl.uniform2f(this.loc(pr, "uCursorPos"), cursorWorld.x, cursorWorld.y);
 
-      gl.uniform2f(this.loc(this.progComposite, "uSimDim"), this.simW, this.simH);
-      gl.uniform2i(this.loc(this.progComposite, "uSandDim"), kSandW, kSandH);
-      gl.uniform1f(this.loc(this.progComposite, "uTime"), this.simTime);
-      gl.uniform1f(this.loc(this.progComposite, "uHdrEncodeScale"), this.hdrEncodeScale);
-      gl.uniform2f(this.loc(this.progComposite, "uShakeUv"), shakeUvX, shakeUvY);
+      gl.uniform2f(this.loc(pr, "uMoveMarkerPos"), p.moveMarkerPos.x, p.moveMarkerPos.y);
+      gl.uniform1f(this.loc(pr, "uMoveMarkerAlpha"), Math.min(1, p.moveMarkerTimer / 0.35));
 
-      gl.uniform2f(this.loc(this.progComposite, "uPlayerPos"), p.pos.x, p.pos.y);
-      gl.uniform2f(this.loc(this.progComposite, "uCursorPos"), cursorWorld.x, cursorWorld.y);
-      gl.uniform1i(this.loc(this.progComposite, "uPlayerAlive"), world.isAlive ? 1 : 0);
+      gl.uniform2f(this.loc(pr, "uFlashGhostPos"), p.flashGhostPos.x, p.flashGhostPos.y);
+      gl.uniform1f(this.loc(pr, "uFlashGhostAlpha"), flashGhostAlpha);
 
-      gl.uniform2f(this.loc(this.progComposite, "uMoveMarkerPos"), p.moveMarkerPos.x, p.moveMarkerPos.y);
-      gl.uniform1f(this.loc(this.progComposite, "uMoveMarkerAlpha"), Math.min(1, p.moveMarkerTimer / 0.35));
+      gl.uniform2f(this.loc(pr, "uLolFlashOriginPos"), p.lolFlashOriginPos.x, p.lolFlashOriginPos.y);
+      gl.uniform2f(this.loc(pr, "uLolFlashDestPos"), p.lolFlashDestPos.x, p.lolFlashDestPos.y);
+      gl.uniform1f(this.loc(pr, "uLolFlashAlpha"), lolFlashAlpha);
 
-      gl.uniform2f(this.loc(this.progComposite, "uFlashGhostPos"), p.flashGhostPos.x, p.flashGhostPos.y);
-      gl.uniform1f(this.loc(this.progComposite, "uFlashGhostAlpha"), Math.min(1, p.flashGhostTimer / 0.42));
-      gl.uniform1f(this.loc(this.progComposite, "uPlayerInvuln"), p.invulnTimer);
+      gl.uniform2f(this.loc(pr, "uChaosRingPos"), p.chaosRingPos.x, p.chaosRingPos.y);
+      gl.uniform1f(this.loc(pr, "uChaosRingAlpha"), Math.min(1, p.chaosRingTimer / 0.58));
+      gl.uniform1f(this.loc(pr, "uChaosBlastRadius"), world.config.rBlastRadius);
 
-      gl.uniform2f(this.loc(this.progComposite, "uLolFlashOriginPos"), p.lolFlashOriginPos.x, p.lolFlashOriginPos.y);
-      gl.uniform2f(this.loc(this.progComposite, "uLolFlashDestPos"), p.lolFlashDestPos.x, p.lolFlashDestPos.y);
-      gl.uniform1f(this.loc(this.progComposite, "uLolFlashAlpha"), Math.min(1, p.lolFlashTimer / 0.46));
+      gl.uniform2f(this.loc(pr, "uRevivePos"), p.revivePos.x, p.revivePos.y);
+      gl.uniform1f(this.loc(pr, "uReviveAlpha"), Math.min(1, p.reviveAnimTimer / 1.15));
 
-      gl.uniform2f(this.loc(this.progComposite, "uChaosRingPos"), p.chaosRingPos.x, p.chaosRingPos.y);
-      gl.uniform1f(this.loc(this.progComposite, "uChaosRingAlpha"), Math.min(1, p.chaosRingTimer / 0.58));
-      gl.uniform1f(this.loc(this.progComposite, "uChaosBlastRadius"), world.config.rBlastRadius);
-
-      gl.uniform2f(this.loc(this.progComposite, "uRevivePos"), p.revivePos.x, p.revivePos.y);
-      gl.uniform1f(this.loc(this.progComposite, "uReviveAlpha"), Math.min(1, p.reviveAnimTimer / 1.15));
-
-      gl.uniform2f(this.loc(this.progComposite, "uHeartGrabPos"), p.heartGrabPos.x, p.heartGrabPos.y);
-      gl.uniform1f(this.loc(this.progComposite, "uHeartGrabAlpha"), Math.min(1, p.heartGrabAnimTimer / 1.45));
+      gl.uniform2f(this.loc(pr, "uHeartGrabPos"), p.heartGrabPos.x, p.heartGrabPos.y);
+      gl.uniform1f(this.loc(pr, "uHeartGrabAlpha"), Math.min(1, p.heartGrabAnimTimer / 1.45));
 
       const heart = world.heartPickup;
-      gl.uniform1i(this.loc(this.progComposite, "uHasHeart"), heart.active ? 1 : 0);
-      gl.uniform2f(this.loc(this.progComposite, "uHeartPos"), heart.pos.x, heart.pos.y);
-      gl.uniform1f(this.loc(this.progComposite, "uHeartRadius"), heart.radius);
+      gl.uniform1i(this.loc(pr, "uHasHeart"), heart.active ? 1 : 0);
+      gl.uniform2f(this.loc(pr, "uHeartPos"), heart.pos.x, heart.pos.y);
+      gl.uniform1f(this.loc(pr, "uHeartRadius"), heart.radius);
 
-      gl.uniform1i(this.loc(this.progComposite, "uCharCount"), charCount);
-      if (charCount > 0) {
-        gl.uniform4fv(this.loc(this.progComposite, "uCharPos[0]"), this.charPosBuf);
-        gl.uniform4fv(this.loc(this.progComposite, "uCharMeta[0]"), this.charMetaBuf);
+      gl.uniform1i(this.loc(pr, "uLightCount"), lightCount);
+      if (lightCount > 0) {
+        gl.uniform4fv(this.loc(pr, "uLightPosRad[0]"), this.lightPosRadBuf);
+        gl.uniform4fv(this.loc(pr, "uLightCol[0]"), this.lightColBuf);
       }
-      gl.uniform1i(this.loc(this.progComposite, "uProjCount"), projCount);
-      if (projCount > 0) {
-        gl.uniform4fv(this.loc(this.progComposite, "uProjPos[0]"), this.projPosBuf);
-        gl.uniform4fv(this.loc(this.progComposite, "uProjMeta[0]"), this.projMetaBuf);
+      gl.uniform1i(this.loc(pr, "uCharCount"), shadowCharCount);
+      if (shadowCharCount > 0) {
+        gl.uniform4fv(this.loc(pr, "uCharPos[0]"), this.charPosBuf);
+        gl.uniform4fv(this.loc(pr, "uCharMeta[0]"), this.charMetaBuf);
       }
       this.drawQuad();
+    }
 
-      // 8. 2.5D Voxel Particles directly into hdrRT (additive RGB + emissive bloom feed!)
-      if (aliveParticles > 0) {
+    // 7b. Hardware-Rasterized Upright 2.5D Entities (depth-tested against voxels, back-to-front sorted!)
+    {
+      const pr = this.progEntity;
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(false);
+      gl.disable(gl.BLEND);
+      gl.useProgram(pr);
+      this.bindTex(0, this.spriteAlbedoTex, pr, "uSpriteAlbedo");
+      this.bindTex(1, this.spriteNormalTex, pr, "uSpriteNormal");
+      this.bindTex(2, this.lightRT.tex, pr, "uLightTex");
+      this.bindTex(3, this.velRT[this.velParity].tex, pr, "uVelTex");
+      gl.uniform2f(this.loc(pr, "uSimDim"), this.simW, this.simH);
+      gl.uniform1f(this.loc(pr, "uTime"), this.simTime);
+      gl.uniform1f(this.loc(pr, "uHdrEncodeScale"), this.hdrEncodeScale);
+      gl.uniform2f(this.loc(pr, "uShakeUv"), shakeUvX, shakeUvY);
+      gl.uniform1f(this.loc(pr, "uFlashPoseAlpha"), Math.max(flashGhostAlpha, lolFlashAlpha));
+
+      gl.bindVertexArray(this.quadVao);
+      for (let i = 0; i < this.drawEntities.length; ++i) {
+        const e = this.drawEntities[i];
+        gl.uniform4f(this.loc(pr, "uEntPosFace"), e.x, e.y, e.fx, e.fy);
+        gl.uniform4f(this.loc(pr, "uEntMeta"), e.radius, e.animPhase, e.kind, e.flags);
+        if (e.kind === 0 || e.kind === 1) {
+          const dl = this.evalEntityDynLightCpu(e.x, e.y, lightCount);
+          gl.uniform3f(this.loc(pr, "uEntDynLight"), dl.r, dl.g, dl.b);
+          gl.uniform2f(this.loc(pr, "uEntDomDir"), dl.dx, dl.dy);
+        } else {
+          gl.uniform3f(this.loc(pr, "uEntDynLight"), 0, 0, 0);
+          gl.uniform2f(this.loc(pr, "uEntDomDir"), -0.780869, -0.624695);
+        }
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+    }
+
+    // 7c. Hardware-Rasterized Additive 2.5D VFX Quads (Q fireballs, Dying blasts, F Flash, Shield)
+    gl.disable(gl.DEPTH_TEST);
+    {
+      const hasVfx = world.projectiles.length > 0 || world.dyingNpcs.length > 0 ||
+        lolFlashAlpha > 0.04 || (world.isAlive && p.invulnTimer > 0.18);
+      if (hasVfx) {
+        const pr = this.progVfxQuad;
         gl.enable(gl.BLEND);
-        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        gl.useProgram(this.progParticle);
-        gl.uniform2f(this.loc(this.progParticle, "uSimDim"), this.simW, this.simH);
-        gl.uniform2f(this.loc(this.progParticle, "uShakeUv"), shakeUvX, shakeUvY);
-        gl.uniform1f(this.loc(this.progParticle, "uHdrEncodeScale"), this.hdrEncodeScale);
-        gl.bindVertexArray(this.partVao);
-        gl.drawArrays(gl.POINTS, 0, aliveParticles);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.useProgram(pr);
+        gl.uniform2f(this.loc(pr, "uShakeUv"), shakeUvX, shakeUvY);
+        gl.uniform1f(this.loc(pr, "uTime"), this.simTime);
+        gl.uniform1f(this.loc(pr, "uHdrEncodeScale"), this.hdrEncodeScale);
+        gl.bindVertexArray(this.quadVao);
+
+        for (const dn of world.dyingNpcs) {
+          const deathT = Math.max(0, Math.min(1, dn.age / Math.max(0.01, dn.duration)));
+          if (deathT >= 0.38 && deathT <= 0.50) continue;
+          const seedF = (dn.id * 37) & 63;
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 1);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), dn.pos.x, dn.pos.y, 16.5, 34.0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), deathT, seedF, 0, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+        if (world.isAlive && p.invulnTimer > 0.18) {
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 3);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), p.pos.x, p.pos.y, 17.0, 28.0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), p.invulnTimer, 0, 0, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+        if (lolFlashAlpha > 0.04) {
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 2);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), p.lolFlashOriginPos.x, p.lolFlashOriginPos.y, 16.0, 46.0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), lolFlashAlpha, 0, 0, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), p.lolFlashDestPos.x, p.lolFlashDestPos.y, 16.0, 46.0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), lolFlashAlpha, 1, 0, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+        for (const proj of world.projectiles) {
+          const spd = Math.hypot(proj.vel.x, proj.vel.y) || 1;
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 0);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), proj.pos.x, proj.pos.y, 15.0, proj.radius * 5.8);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), proj.vel.x / spd, proj.vel.y / spd, proj.radius, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
         gl.disable(gl.BLEND);
       }
+    }
+
+    // 8. 2.5D Voxel Particles directly into hdrRT
+    if (aliveParticles > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.progParticle);
+      gl.uniform2f(this.loc(this.progParticle, "uSimDim"), this.simW, this.simH);
+      gl.uniform2f(this.loc(this.progParticle, "uShakeUv"), shakeUvX, shakeUvY);
+      gl.uniform1f(this.loc(this.progParticle, "uHdrEncodeScale"), this.hdrEncodeScale);
+      gl.bindVertexArray(this.partVao);
+      gl.drawArrays(gl.POINTS, 0, aliveParticles);
+      gl.disable(gl.BLEND);
+    }
+
+    // 8b. Hero Combat Readability Recovery (keeps Hero crisp even inside his own explosions!)
+    if (heroEntity) {
+      const pr = this.progEntity;
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+      gl.blendColor(0, 0, 0, 0.68);
+      gl.blendFuncSeparate(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA, gl.ZERO, gl.ONE);
+      gl.useProgram(pr);
+      this.bindTex(0, this.spriteAlbedoTex, pr, "uSpriteAlbedo");
+      this.bindTex(1, this.spriteNormalTex, pr, "uSpriteNormal");
+      this.bindTex(2, this.lightRT.tex, pr, "uLightTex");
+      this.bindTex(3, this.velRT[this.velParity].tex, pr, "uVelTex");
+      gl.uniform4f(this.loc(pr, "uEntPosFace"), heroEntity.x, heroEntity.y, heroEntity.fx, heroEntity.fy);
+      gl.uniform4f(this.loc(pr, "uEntMeta"), heroEntity.radius, heroEntity.animPhase, 0, heroEntity.flags);
+      const dl = this.evalEntityDynLightCpu(heroEntity.x, heroEntity.y, lightCount);
+      gl.uniform3f(this.loc(pr, "uEntDynLight"), dl.r, dl.g, dl.b);
+      gl.uniform2f(this.loc(pr, "uEntDomDir"), dl.dx, dl.dy);
+      gl.bindVertexArray(this.quadVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.DEPTH_TEST);
     }
 
     // 9. Half-Res Emissive-Masked Bloom Horizontal Pass

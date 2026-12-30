@@ -102,15 +102,16 @@ float evalVoxelScenery(
     vInfo = vec4(0.0);
     float bestH = 0.0;
 
-    // 1. Localized Mossy Waterfall Rocky Outcrop (upper-left outer corner ONLY!)
+    // 1. Localized Mossy Waterfall Rocky Outcrop & Elevated Northern Gorge (upper-left ONLY!)
     if (checkFalls) {
-        vec2 vpF = floor(p / 2.4) * 2.4 + 1.2;
+        vec2 vpF = floor(p / 2.2) * 2.2 + 1.1;
         float isFalls = 0.0;
         float fh = evalWaterfallOutcropH(vpF, isFalls);
         if (fh > bestH) {
+            float streamCX = evalWaterfallStreamX(vpF.y);
             bestH = fh;
             vKind = 1u;
-            vInfo = vec4(isFalls, (vpF.x - kWaterfallDrop.x) / 18.0, (vpF.y - kWaterfallOrigin.y) / 40.0, 0.0);
+            vInfo = vec4(isFalls, (vpF.x - streamCX) / 18.5, (vpF.y - kWaterfallOrigin.y) / 40.0, 0.0);
         }
     }
 
@@ -342,9 +343,19 @@ vec3 shadeTerrainCell(ivec2 sandCoord, ivec2 dim, uint cell, vec2 arenaPos, out 
         vec3 col = mix(bedCol * vec3(0.62, 1.05, 1.08), deepWater, smoothstep(0.05, 0.78, aux));
         col += vec3(0.10, 0.34, 0.38) * ca * (1.0 - 0.35 * aux);
 
-        // Animated shoreline foam & waterfall plunge froth!
+        // Animated shoreline foam & bubbling waterfall plunge foam apron!
         float rimFoam = smoothstep(0.16, 0.02, aux + 0.03 * sin(uParams.time * 2.2 + arenaPos.x * 0.14 + arenaPos.y * 0.10));
-        col = mix(col, vec3(0.42, 0.66, 0.70), rimFoam * 0.52);
+        vec2 plungeRel = (arenaPos - vec2(246.0, 71.0)) / vec2(23.0, 10.5);
+        float plungeR = length(plungeRel);
+        if (plungeR < 1.35) {
+            float churn = valueNoise(arenaPos * 0.24 - vec2(0.0, uParams.time * 7.5)) * 0.65
+                        + valueNoise(arenaPos * 0.45 + vec2(uParams.time * 3.0, -uParams.time * 9.0)) * 0.35;
+            float ringWave = 0.5 + 0.5 * sin(plungeR * 12.0 - uParams.time * 8.5);
+            float plungeApron = smoothstep(1.30, 0.20, plungeR) * (0.45 + 0.55 * churn)
+                              + smoothstep(1.25, 0.55, plungeR) * smoothstep(0.55, 0.95, ringWave) * 0.32;
+            rimFoam = max(rimFoam, clamp(plungeApron, 0.0, 1.0));
+        }
+        col = mix(col, vec3(0.52, 0.76, 0.80), rimFoam * 0.62);
 
         // Pressure wave specular glint
         float glint = smoothstep(0.45, 1.45, dot(g, kToKeyLight));
@@ -1026,8 +1037,8 @@ void main() {
         sTileRayMin = rayMin;
         sTileRayMax = rayMax;
 
-        // Check localized upper-left waterfall rocky outcrop AABB
-        bool nearFalls = (rayMax.x >= 122.0 && rayMin.x <= 298.0 && rayMax.y >= -24.0 && rayMin.y <= 92.0);
+        // Check localized upper-left waterfall ridge & elevated gorge AABB (extends off-screen north!)
+        bool nearFalls = (rayMax.x >= 92.0 && rayMin.x <= 332.0 && rayMax.y >= -188.0 && rayMin.y <= 92.0);
         sTileNearFalls = nearFalls ? 1u : 0u;
 
         // Check 2 fallen columns AABB
@@ -1185,8 +1196,8 @@ void main() {
     bool hitTopFace = true;
 
     if (tileNearFalls || tileColMask != 0u || tileTreeCount > 0u || tileRockCount > 0u) {
-        float kMaxZ  = (tileTreeCount > 0u) ? 48.0 : (tileNearFalls ? 38.0 : (tileRockCount > 0u ? 34.0 : 14.0));
-        int   kSteps = (tileTreeCount > 0u) ? 18   : (tileNearFalls ? 15   : (tileRockCount > 0u ? 14   : 7));
+        float kMaxZ  = (tileTreeCount > 0u) ? 48.0 : (tileNearFalls ? 40.0 : (tileRockCount > 0u ? 34.0 : 14.0));
+        int   kSteps = (tileTreeCount > 0u) ? 18   : (tileNearFalls ? 16   : (tileRockCount > 0u ? 14   : 7));
         float kStepZ = kMaxZ / float(kSteps);
 
         float prevZ = kMaxZ;
@@ -1236,18 +1247,33 @@ void main() {
         float vEmMask = 0.0;
 
         if (hitKind == 1u) {
-            // Localized Upper-Left Mossy Waterfall Outcrop & Animated Cascading Water!
-            bool isFalls = (hitInfo.x > 0.5);
-            if (isFalls) {
+            // Elevated mossy ridge, upper flowing gorge river (hitInfo.x > 1.5), & vertical cascade (> 0.5)!
+            if (hitInfo.x > 1.5) {
+                // Smoothly flowing elevated creek cresting toward the waterfall lip
                 float uFall = hitInfo.y;
-                float flow = hitZ * 0.30 + uParams.time * 13.5;
-                float streak = valueNoise(vec2(uFall * 8.5, flow)) * 0.65 + valueNoise(vec2(uFall * 17.0 + 3.1, flow * 1.7)) * 0.35;
-                float edgeFoam = smoothstep(0.62, 0.98, abs(uFall));
-                float plungeFoam = smoothstep(8.5, 1.5, hitZ);
-                float foam = clamp(smoothstep(0.58, 0.90, streak) + edgeFoam * 0.45 + plungeFoam * 0.78, 0.0, 1.0);
-                vec3 waterBody = mix(vec3(0.03, 0.19, 0.27), vec3(0.14, 0.44, 0.52), streak);
-                vAlbedo = mix(waterBody, vec3(0.62, 0.84, 0.90), foam);
-                vEmissiveCol = vec3(0.12, 0.28, 0.34) * foam * 0.42;
+                vec2 flowP = hitArena + vec2(0.0, -uParams.time * 28.0);
+                float ca = smoothstep(0.70, 0.96, evalCaustic(flowP * 0.22, uParams.time * 1.4));
+                float accel = smoothstep(4.0, 38.0, hitArena.y);
+                float riffle = smoothstep(0.58, 0.90, valueNoise(vec2(uFall * 7.5, flowP.y * 0.22))) * accel;
+                float edgeFoam = smoothstep(0.68, 0.98, abs(uFall)) * 0.44;
+                vec3 deepBed = vec3(0.022, 0.13, 0.19);
+                vec3 litSurf = vec3(0.09, 0.34, 0.42);
+                vAlbedo = mix(deepBed, litSurf, 0.35 + 0.65 * ca);
+                float foam = clamp(riffle * 0.78 + edgeFoam, 0.0, 1.0);
+                vAlbedo = mix(vAlbedo, vec3(0.58, 0.82, 0.88), foam);
+                vEmissiveCol = vec3(0.08, 0.20, 0.25) * foam * 0.30;
+                vEmMask = foam * 0.12;
+            } else if (hitInfo.x > 0.5) {
+                float uFall = hitInfo.y;
+                float flow = hitZ * 0.34 + uParams.time * 16.0;
+                float streak = valueNoise(vec2(uFall * 9.5, flow)) * 0.62 + valueNoise(vec2(uFall * 19.0 + 3.1, flow * 1.7)) * 0.38;
+                float crestFoam = smoothstep(20.5, 26.5, hitZ) * 0.58;
+                float edgeFoam = smoothstep(0.66, 0.98, abs(uFall)) * 0.42;
+                float plungeFoam = smoothstep(9.5, 2.0, hitZ) * 0.88;
+                float foam = clamp(smoothstep(0.52, 0.86, streak) + crestFoam + edgeFoam + plungeFoam, 0.0, 1.0);
+                vec3 waterBody = mix(vec3(0.03, 0.19, 0.27), vec3(0.14, 0.45, 0.54), streak);
+                vAlbedo = mix(waterBody, vec3(0.68, 0.88, 0.94), foam);
+                vEmissiveCol = vec3(0.12, 0.28, 0.34) * foam * 0.40;
                 vEmMask = foam * 0.18;
             } else if (hitTopFace) {
                 vec3 mossLo = vec3(0.018, 0.068, 0.036);
@@ -1332,6 +1358,13 @@ void main() {
 
         vec2 hitUv = clamp(hitArena / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
         vec4 sL = textureLod(sLight, hitUv, 0.0);
+        float hitOut = max(max(-hitArena.x, hitArena.x - uParams.arenaWidth),
+                           max(-hitArena.y, hitArena.y - uParams.arenaHeight));
+        if (hitOut > 0.0) {
+            float tOut = smoothstep(0.0, 30.0, hitOut);
+            sL.r = mix(sL.r, 0.86, tOut);
+            sL.a = mix(sL.a, 0.92, tOut);
+        }
         vec3 brazierL = kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.75;
         vec3 amb = (kSkyFillCol * (hitTopFace ? 1.45 : 1.05) + kKeyLightCol * (hitTopFace ? 0.88 : 0.28) * sL.r) * ambScale + brazierL;
         cachedDynLight = evalDynamicLights(hitArena, true, tileLightCount, cachedDomDir);
@@ -1628,22 +1661,16 @@ void main() {
             outAlb = mix(vec3(0.052, 0.042, 0.034), vec3(0.165, 0.122, 0.082), dSh * 0.84 + dAux * 0.16);
         }
 
-        // Upper woodland creek feeding the waterfall from the distant north-west forest!
-        if (groundArena.y < 25.0) {
-            float creek = sdSegment(groundArena, vec2(150.0, -70.0), vec2(236.0, 32.0)) - 13.0 + (nMid - 0.5) * 8.0;
-            if (creek < 0.0) {
-                float ca = smoothstep(0.75, 0.96, evalCaustic(groundArena * 0.22 - vec2(0.0, uParams.time * 8.0), uParams.time));
-                outAlb = mix(vec3(0.025, 0.14, 0.20), vec3(0.24, 0.54, 0.62), ca * 0.65);
-            }
-        }
-
-        // EXACT matching light formula at distOut == 0, smoothly dimming as we go deeper into outer woods!
+        // EXACT matching light formula at distOut == 0, relaxing clamped edge shadow/AO smoothly
+        // as we move into the outer woodland (prevents waterfall shadow from smearing vertically!)
         vec2 guv = clamp(groundArena / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.0), vec2(1.0));
         float gladePool = exp(-dot((guv - vec2(0.5)) * vec2(1.15, 1.10), (guv - vec2(0.5)) * vec2(1.15, 1.10))) * fadeWoods;
         vec4 sL = textureLod(sLight, fluidUv, 0.0);
+        float outSun = mix(sL.r, 0.86, smoothstep(0.0, 32.0, distOut));
+        float outAo  = mix(sL.a, 0.92, smoothstep(0.0, 26.0, distOut));
         vec3 brazierL = kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.92 * fadeWoods;
-        vec3 woodsLight = (kSkyFillCol * (0.95 + 0.35 * gladePool) * sL.a * (0.35 + 0.65 * fadeWoods)
-                         + kKeyLightCol * sL.r * (0.65 + 0.35 * gladePool) * fadeWoods) * ambScale + brazierL;
+        vec3 woodsLight = (kSkyFillCol * (0.95 + 0.35 * gladePool) * outAo * (0.35 + 0.65 * fadeWoods)
+                         + kKeyLightCol * outSun * (0.65 + 0.35 * gladePool) * fadeWoods) * ambScale + brazierL;
         hdr = clampGroundLuminance(outAlb * woodsLight);
     }
 

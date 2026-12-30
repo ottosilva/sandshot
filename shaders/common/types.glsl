@@ -361,29 +361,72 @@ float evalWaterSdf(vec2 a) {
     return d + wob;
 }
 
-// Smooth localized rocky outcrop footprint for the upper-left waterfall ONLY (z > 0)
+// Winding center X of the elevated creek entering from off-screen north, anchored cleanly at the lip!
+float evalWaterfallStreamX(float y) {
+    float yClamped = min(y, 36.0);
+    float northT = clamp((36.0 - yClamped) / 180.0, 0.0, 1.0);
+    return 246.0 - northT * 46.0 + sin((yClamped - 36.0) * 0.042) * 11.0;
+}
+
+// Seamless elevated mossy ridge & carved waterfall gorge entering from off-screen north (y = -184..82)
+// isFallsFace: 0.0 = mossy cliff rock, 1.0 = vertical cascading waterfall, 2.0 = elevated upper river channel
 float evalWaterfallOutcropH(vec2 vp, out float isFallsFace) {
     isFallsFace = 0.0;
-    vec2 d = vp - kWaterfallOrigin;
-    if (d.x < -82.0 || d.x > 74.0 || d.y < -62.0 || d.y > 42.0) return 0.0;
+    if (vp.x < 96.0 || vp.x > 328.0 || vp.y < -184.0 || vp.y > 82.0) return 0.0;
 
-    // Organic terraced rock bank hugging only upper-left-center (x ~ 135..275, y ~ -20..58)
-    vec2 ell = vec2(d.x / 66.0, (d.y + 12.0) / 42.0);
-    float n = valueNoise(vp * 0.065 + vec2(5.4, 1.8));
-    float mask = 1.0 - (length(ell) + (n - 0.5) * 0.34);
+    float streamCenterX = evalWaterfallStreamX(vp.y);
+    float northT = clamp((36.0 - min(vp.y, 36.0)) / 180.0, 0.0, 1.0);
+    float nBroad = valueNoise(vp * 0.032 + vec2(2.3, 4.1));
+    float nRock  = valueNoise(vp * 0.068 + vec2(5.4, 1.8));
+    float nFine  = valueNoise(vp * 0.16  + vec2(1.7, 9.3));
+
+    // Organic curved lip around y = 36 (no straight cut, wide unobstructed plunge!)
+    float lipY = 36.0 + sin((vp.x - 246.0) * 0.18) * 2.5 + (nFine - 0.5) * 3.0;
+    float dropT = clamp((vp.y - lipY) / 31.0, 0.0, 1.0);
+    float chuteHalfW = (vp.y < lipY)
+        ? (14.5 + sin(vp.y * 0.055) * 1.5 + (nFine - 0.5) * 2.4)
+        : (mix(14.8, 19.8, dropT) + (nFine - 0.5) * 2.6);
+    float chuteDist = abs(vp.x - streamCenterX) / max(chuteHalfW, 6.0);
+
+    // 1. Cascading waterfall curtain always flows unobstructed straight into the turquoise plunge pool!
+    if (vp.y >= lipY && vp.y <= lipY + 31.5 && chuteDist < 1.0) {
+        float fallH = mix(26.0, 2.2, pow(dropT, 1.45)) + (1.0 - chuteDist * chuteDist) * 1.6;
+        isFallsFace = 1.0;
+        return floor(max(2.2, fallH) / 2.2) * 2.2;
+    }
+
+    // 2. Sculpted front mossy rocky promontory framing the left & right flanks of the waterfall
+    vec2 d = vp - vec2(230.0, 22.0);
+    vec2 ell = vec2(d.x / 78.0, d.y / 44.0);
+    float frontMask = 1.0 - (length(ell) + (nBroad - 0.5) * 0.28 + (nRock - 0.5) * 0.22);
+
+    // 3. Organic northern mossy gorge banks meandering continuously off the top of the frame
+    float bankDist = abs(vp.x - streamCenterX);
+    float bankHalfW = mix(56.0, 44.0, northT) + (nBroad - 0.5) * 28.0 + (nRock - 0.5) * 12.0;
+    float ridgeMask = (vp.y < 48.0) ? ((1.0 - bankDist / max(bankHalfW, 18.0)) * smoothstep(50.0, 22.0, vp.y)) : 0.0;
+
+    float mask = max(frontMask, ridgeMask);
     if (mask <= 0.0) return 0.0;
 
-    // Narrow carved water chute at x ~ 214..248 facing south into the upper pool
-    float chuteX = abs(vp.x - kWaterfallDrop.x) / 18.0;
-    bool inChute = (chuteX < 1.0 && vp.y > kWaterfallOrigin.y - 24.0 && vp.y < kWaterfallDrop.y + 20.0);
-    float rawH = 10.0 + mask * 26.0 + n * 6.0;
-    if (inChute) {
-        // Carve a stepped spillway trough for the cascading waterfall!
-        float dropT = clamp((vp.y - (kWaterfallOrigin.y - 8.0)) / 36.0, 0.0, 1.0);
-        rawH = mix(24.0, 4.0, dropT * dropT) + (1.0 - chuteX) * 2.0;
-        isFallsFace = 1.0;
+    // 4. Elevated flowing upper river carved cleanly between the mossy gorge banks
+    if (vp.y < lipY && chuteDist < 1.0) {
+        float riverH = 26.0 + (1.0 - chuteDist * chuteDist) * 0.9;
+        isFallsFace = 2.0;
+        return floor(riverH / 2.2) * 2.2;
     }
-    return floor(max(3.0, rawH) / 2.5) * 2.5;
+
+    // Keep rock shoulders cleanly beside the curtain so they never clip in front of the plunge mouth
+    if (vp.y > lipY + 20.0 && chuteDist < 1.25) {
+        mask *= smoothstep(lipY + 28.0, lipY + 18.0, vp.y);
+        if (mask <= 0.02) return 0.0;
+    }
+
+    // Stepped terraced mossy cliff profile (natural hillside taper instead of sheer vertical edge)
+    float rawH = 5.5 + smoothstep(0.0, 0.56, mask) * 27.5 + nRock * 5.2;
+    if (chuteDist >= 1.0 && chuteDist < 1.65) {
+        rawH = max(rawH, 30.5 + nRock * 4.5);
+    }
+    return floor(max(2.2, rawH) / 2.2) * 2.2;
 }
 
 // Unified vulkan-sands testv.vert blackbody fire palette (linear HDR)

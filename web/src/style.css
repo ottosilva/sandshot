@@ -487,3 +487,71 @@ body,
   border: 1px solid rgba(255, 100, 100, 0.5);
   background: rgba(20, 14, 20, 0.94);
 }
+
+.boot-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 42%, #102032 0%, #060b12 72%);
+  transition: opacity 0.22s ease;
+}
+
+.boot-loader.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-card {
+  width: min(360px, calc(100vw - 36px));
+  padding: 24px 26px;
+  border-radius: 10px;
+  text-align: center;
+  background: linear-gradient(180deg, rgba(18, 34, 52, 0.94), rgba(7, 14, 24, 0.97));
+  border: 1.5px solid rgba(232, 194, 88, 0.72);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.68);
+}
+
+.boot-title {
+  font-family: "Cinzel", Georgia, serif;
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: 0.09em;
+  color: #ffd657;
+  text-shadow: 0 2px 12px rgba(255, 180, 40, 0.35);
+}
+
+.boot-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--teal-bright);
+  opacity: 0.9;
+}
+
+.boot-bar-track {
+  margin-top: 18px;
+  height: 7px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  border: 1px solid rgba(232, 194, 88, 0.25);
+}
+
+.boot-bar-fill {
+  width: 8%;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #ff8a24, #ffd657, #8cf4fa);
+  transition: width 0.12s ease-out;
+}
+
+.boot-status {
+  margin-top: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-slate);
+}
