@@ -1,0 +1,46 @@
+name: Sugerir una mejora o feature
+description: Proponé una mecánica nueva, mejora visual/audio, balance o mejora de UX.
+title: "[Feature]: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ¡Toda idea para mejorar **Sandshot** es bienvenida!
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área
+      options:
+        - Gameplay / Mecánicas / Balance
+        - Gráficos / Shaders / VFX
+        - Audio
+        - UI / HUD / Menú
+        - Versión Web
+        - Otro
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: ¿Qué te gustaría agregar o mejorar?
+      description: Describí la idea lo más clara posible.
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: ¿Por qué estaría bueno?
+      description: ¿Qué problema resuelve o cómo mejora la experiencia de juego?
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: ¿Querés implementarlo en un PR?
+      options:
+        - label: Sí, me gustaría abrir un PR apuntando a `development` para esto

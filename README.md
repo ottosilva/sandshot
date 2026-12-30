@@ -99,3 +99,13 @@ Probado con **`Validation Errors: 0`**:
 | **0 — 720p** *(default)* | `1280×720` (0.92M) | `640×360` | 131,072 | **3.5–5.2 ms GPU (~190–285 FPS)** |
 | **1 — 1080p** | `1920×1080` (2.07M) | `960×540` | 262,144 | **~11.0 ms GPU (~91 FPS)** |
 | **2 — 1440p Ultra** | `2560×1440` (3.69M) | `1280×720` | 524,288 | Stress-test multi-millón en GPU |
+
+---
+
+## Contribuir (Issues y Pull Requests)
+
+¡Los aportes son bienvenidos!
+
+- **Bugs o ideas:** abrí un [Issue](https://github.com/ottosilva/sandshot/issues/new/choose) usando las plantillas del repositorio.
+- **Pull Requests:** todos los PRs deben crearse desde y apuntar a la rama **`development`** (rama por defecto). La rama **`main`** se reserva para versiones estables.
+- Leé la guía completa en [`CONTRIBUTING.md`](CONTRIBUTING.md) para ver cómo levantar el entorno Desktop/Web y correr las validaciones antes de enviar tu PR.

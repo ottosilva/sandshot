@@ -1,0 +1,59 @@
+name: Reportar un bug
+description: Reportá un fallo, crash, problema gráfico o bug de gameplay (Desktop o Web).
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ¡Gracias por reportar un problema en **Sandshot**! Completá los datos de abajo para poder reproducirlo rápido.
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Plataforma
+      description: ¿En qué versión ocurrió el problema?
+      options:
+        - Desktop (C++20 + Vulkan 1.3)
+        - Web (Navegador / WebGL2)
+        - Ambas
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Descripción del problema
+      description: Contá de forma clara qué pasó y qué esperabas que pasara.
+      placeholder: Ej. Al lanzar Q cerca del agua, el efecto visual se queda trabado...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir
+      description: ¿Cómo podemos volver a generar el bug?
+      placeholder: |
+        1. Abrir el juego en modo...
+        2. Presionar...
+        3. Observar que...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Entorno (OS / GPU / Navegador)
+      description: Ej. Arch Linux + Hyprland + AMD Radeon 860M, o Windows 11 + Chrome 131.
+      placeholder: "OS / GPU / Navegador"
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, capturas o video (opcional)
+      description: Pegá salida de terminal (`./build/sandshot --validate --smoke-frames 30` o consola del navegador) o arrastrá capturas/videos acá.
+    validations:
+      required: false

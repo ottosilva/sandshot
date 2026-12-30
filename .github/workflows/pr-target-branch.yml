@@ -1,0 +1,40 @@
+name: PR Target Branch
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  require-development-target:
+    name: Require development as PR target
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check that PR into main comes from development
+        shell: bash
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [[ "$HEAD_REPO" == "$BASE_REPO" && "$HEAD_REF" == "development" ]]; then
+            echo "Release PR from development -> main verified."
+            exit 0
+          fi
+
+          {
+            echo "## Rama destino incorrecta"
+            echo ""
+            echo "Este Pull Request apunta a \`main\`, pero todas las contribuciones deben apuntar a **\`development\`**."
+            echo ""
+            echo "**Cómo corregirlo:**"
+            echo "1. Hacé click en **Edit** (arriba a la derecha del título del PR)."
+            echo "2. Cambiá la rama **base** de \`main\` a **\`development\`**."
+            echo "3. Si tu rama salió de \`main\`, rebaseala sobre \`development\` si hace falta."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "::error::Las Pull Requests de contribuciones deben apuntar a 'development', no directo a 'main'. Editá el PR y cambiá la rama base a 'development'."
+          exit 1

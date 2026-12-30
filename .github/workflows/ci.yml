@@ -2,20 +2,23 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, development]
   pull_request:
-    branches: [main]
+    branches: [main, development]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-and-validate:
     name: Build C++20 + Validate Vulkan 1.3 SPIR-V
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
     container:
       image: archlinux:latest
 
@@ -28,6 +31,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Vulkan 1.3 + SDL3 + C++20 toolchain
+        shell: bash
         run: |
           pacman -Syu --noconfirm --needed \
             gcc cmake ninja git ccache pkgconf \
@@ -48,9 +52,11 @@ jobs:
             ccache-v1-
 
       - name: Check installer script syntax
+        shell: bash
         run: bash -n scripts/install.sh
 
       - name: Configure & Build Release (Warnings as Errors)
+        shell: bash
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -61,17 +67,49 @@ jobs:
           ccache -s
 
       - name: Validate all SPIR-V compute shaders (Vulkan 1.3)
+        shell: bash
         run: |
+          set -euo pipefail
           shopt -s nullglob
+          srcs=(shaders/*/*.comp)
           spvs=(build/shaders/*/*.spv)
-          test "${#spvs[@]}" -eq 13
+          test "${#srcs[@]}" -gt 0
+          test "${#spvs[@]}" -eq "${#srcs[@]}"
           for spv in "${spvs[@]}"; do
             spirv-val --target-env vulkan1.3 "$spv"
           done
           echo "Validated ${#spvs[@]} Vulkan 1.3 SPIR-V shaders cleanly."
 
-      - name: Verify production binary and run SQLite score tests
+      - name: Verify production binary and run CPU tests
+        shell: bash
         run: |
           test -x build/sandshot
           ls -lh build/sandshot
           ctest --test-dir build --output-on-failure
+
+  web-build-and-test:
+    name: Web Build & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Typecheck & build web app
+        working-directory: web
+        run: npm run build
+
+      - name: Run web unit tests
+        working-directory: web
+        run: npm test

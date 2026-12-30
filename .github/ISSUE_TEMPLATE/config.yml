@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Guía de contribución (CONTRIBUTING.md)
+    url: https://github.com/ottosilva/sandshot/blob/development/CONTRIBUTING.md
+    about: Leé cómo configurar tu entorno, crear una rama desde development y abrir un Pull Request.
