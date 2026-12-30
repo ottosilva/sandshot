@@ -3,6 +3,7 @@ import {
   AudioCue,
   AudioCueKind,
   Difficulty,
+  DyingNpc,
   FinalScoreBreakdown,
   HeartPickup,
   HudNotice,
@@ -187,6 +188,7 @@ export class ArenaWorld {
   private m_config: ArenaConfig = createDefaultConfig();
   private m_player: Player;
   private m_npcs: Npc[] = [];
+  private m_dyingNpcs: DyingNpc[] = [];
   private m_projectiles: Projectile[] = [];
   private m_events: VisualEvent[] = [];
   private m_audioCues: AudioCue[] = [];
@@ -226,6 +228,7 @@ export class ArenaWorld {
   get config(): ArenaConfig { return this.m_config; }
   get player(): Player { return this.m_player; }
   get npcs(): readonly Npc[] { return this.m_npcs; }
+  get dyingNpcs(): readonly DyingNpc[] { return this.m_dyingNpcs; }
   get projectiles(): readonly Projectile[] { return this.m_projectiles; }
   get heartPickup(): HeartPickup { return this.m_heart; }
   get isAlive(): boolean { return this.m_alive; }
@@ -305,6 +308,7 @@ export class ArenaWorld {
     this.m_nextEntityId = 1;
     this.m_player = makeFreshPlayer(this.m_config);
     this.m_npcs = [];
+    this.m_dyingNpcs = [];
     this.m_projectiles = [];
     this.m_events = [];
     this.m_audioCues = [];
@@ -435,23 +439,87 @@ export class ArenaWorld {
     };
   }
 
-  private registerNpcKill(npcPos: Vec2, awayDir: Vec2, audioGain = 0.88, emitDeathSfx = true): void {
+  private registerNpcKill(npc: Npc, impactDir: Vec2, audioGain = 0.88, emitDeathSfx = true): void {
     ++this.m_kills;
     const pts = this.pointsPerKill;
     this.m_score += pts;
     this.m_bestScore = Math.max(this.m_bestScore, this.m_score);
-    this.m_events.push({
-      kind: VisualEventKind.NpcDeath,
-      prevPos: { ...npcPos },
-      pos: { ...npcPos },
-      dir: { ...awayDir },
-      radius: 28,
-      strength: 1.9,
-    });
-    if (emitDeathSfx) {
-      this.m_audioCues.push({ kind: AudioCueKind.NpcDeath, pos: { ...npcPos }, gain: audioGain });
+
+    const dir = safeNormalize(impactDir, safeNormalize(sub(npc.pos, this.m_player.pos)));
+    if (this.m_dyingNpcs.length < 24) {
+      this.m_dyingNpcs.push({
+        id: npc.id,
+        pos: { ...npc.pos },
+        vel: scale(dir, 295),
+        facing: { ...npc.facing },
+        impactDir: { ...dir },
+        radius: npc.radius,
+        animPhase: npc.animPhase,
+        age: 0,
+        duration: 0.25,
+        skidAccum: 0,
+        detonated: false,
+      });
+    } else {
+      this.m_events.push({
+        kind: VisualEventKind.NpcDeath,
+        prevPos: { ...npc.pos },
+        pos: { ...npc.pos },
+        dir: { ...dir },
+        radius: 26,
+        strength: 1.85,
+      });
     }
-    this.m_hudNotices.push({ kind: HudNoticeKind.KillScore, worldPos: { ...npcPos }, value: pts, bonus: pts >= 2 });
+    if (emitDeathSfx) {
+      this.m_audioCues.push({ kind: AudioCueKind.NpcDeath, pos: { ...npc.pos }, gain: audioGain });
+    }
+    this.m_hudNotices.push({ kind: HudNoticeKind.KillScore, worldPos: { ...npc.pos }, value: pts, bonus: pts >= 2 });
+  }
+
+  private updateDyingNpcs(dt: number): void {
+    if (this.m_dyingNpcs.length === 0) return;
+    const friction = Math.exp(-8.5 * dt);
+    const pad = this.m_config.borderMargin * 0.65;
+    const alive: DyingNpc[] = [];
+
+    for (const d of this.m_dyingNpcs) {
+      const prev = { ...d.pos };
+      d.age += dt;
+      d.vel = scale(d.vel, friction);
+      d.pos = {
+        x: clamp(d.pos.x + d.vel.x * dt, pad, this.m_config.width - pad),
+        y: clamp(d.pos.y + d.vel.y * dt, pad, this.m_config.height - pad),
+      };
+
+      d.skidAccum += len(sub(d.pos, prev));
+      if (!d.detonated && d.skidAccum >= 11) {
+        d.skidAccum = 0;
+        this.m_events.push({
+          kind: VisualEventKind.Footstep,
+          prevPos: prev,
+          pos: { ...d.pos },
+          dir: { ...d.impactDir },
+          radius: 7,
+          strength: 0.7,
+        });
+      }
+
+      if (!d.detonated && d.age >= 0.165) {
+        d.detonated = true;
+        this.m_events.push({
+          kind: VisualEventKind.NpcDeath,
+          prevPos: prev,
+          pos: { ...d.pos },
+          dir: { ...d.impactDir },
+          radius: 27,
+          strength: 1.85,
+        });
+        this.m_screenShake = Math.max(this.m_screenShake, 0.22);
+      }
+
+      if (d.age < d.duration) alive.push(d);
+    }
+    this.m_dyingNpcs = alive;
   }
 
   private checkHeartMilestone(): void {
@@ -551,7 +619,7 @@ export class ArenaWorld {
       const d = sub(npc.pos, center);
       const r = kReviveBlastR + npc.radius;
       if (lenSq(d) <= r * r) {
-        this.registerNpcKill(npc.pos, safeNormalize(d), 0.7, false);
+        this.registerNpcKill(npc, safeNormalize(d), 0.7, false);
       } else {
         surviving.push(npc);
       }
@@ -674,7 +742,7 @@ export class ArenaWorld {
       const d = sub(npc.pos, center);
       const r = blastR + npc.radius;
       if (lenSq(d) <= r * r) {
-        this.registerNpcKill(npc.pos, safeNormalize(d), 0.72, true);
+        this.registerNpcKill(npc, safeNormalize(d), 0.72, true);
       } else {
         surviving.push(npc);
       }
@@ -926,6 +994,7 @@ export class ArenaWorld {
 
   private updateProjectiles(dt: number): void {
     const npcKilled = new Uint8Array(this.m_npcs.length);
+    const npcKillDir: Vec2[] = Array.from({ length: this.m_npcs.length }, () => ({ x: 1, y: 0 }));
     const survivingProjs: Projectile[] = [];
 
     for (const proj of this.m_projectiles) {
@@ -949,6 +1018,7 @@ export class ArenaWorld {
           if (npcKilled[i]) continue;
           if (segmentCircleHit(proj.prevPos, proj.pos, this.m_npcs[i].pos, proj.radius + this.m_npcs[i].radius)) {
             npcKilled[i] = 1;
+            npcKillDir[i] = dir;
             hitNpc = true;
             destroy = true;
 
@@ -971,17 +1041,19 @@ export class ArenaWorld {
               prevPos: { ...proj.prevPos },
               pos: { ...proj.pos },
               dir,
-              radius: 34,
-              strength: 2.0,
+              radius: 22,
+              strength: 1.5,
             });
             this.m_audioCues.push({ kind: AudioCueKind.FireballImpact, pos: { ...proj.pos }, gain: 1.0 });
-            this.m_screenShake = Math.max(this.m_screenShake, 0.35);
+            this.m_screenShake = Math.max(this.m_screenShake, 0.34);
 
             for (let j = 0; j < this.m_npcs.length; ++j) {
               if (npcKilled[j]) continue;
               const sr = this.m_config.qSplashRadius + this.m_npcs[j].radius;
-              if (lenSq(sub(proj.pos, this.m_npcs[j].pos)) <= sr * sr) {
+              const sd = sub(this.m_npcs[j].pos, proj.pos);
+              if (lenSq(sd) <= sr * sr) {
                 npcKilled[j] = 1;
+                npcKillDir[j] = safeNormalize(add(sd, scale(dir, 18)), dir);
               }
             }
             break;
@@ -1016,8 +1088,7 @@ export class ArenaWorld {
     const survivingNpcs: Npc[] = [];
     for (let i = 0; i < this.m_npcs.length; ++i) {
       if (npcKilled[i]) {
-        const awayDir = safeNormalize(sub(this.m_npcs[i].pos, this.m_player.pos));
-        this.registerNpcKill(this.m_npcs[i].pos, awayDir, 0.88, true);
+        this.registerNpcKill(this.m_npcs[i], npcKillDir[i], 0.88, true);
       } else {
         survivingNpcs.push(this.m_npcs[i]);
       }
@@ -1110,6 +1181,7 @@ export class ArenaWorld {
     this.updateWater(dt);
     this.updatePlayer(dt, input);
     this.updateProjectiles(dt);
+    this.updateDyingNpcs(dt);
     this.updateNpcs(dt);
 
     if (this.m_alive && this.m_autoSpawn) {

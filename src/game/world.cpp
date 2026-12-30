@@ -181,6 +181,7 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_player.facing = {1.0f, 0.0f};
 
     m_npcs.clear();
+    m_dyingNpcs.clear();
     m_projectiles.clear();
     m_rocks.clear();
     m_events.clear();
@@ -319,16 +320,70 @@ FinalScoreBreakdown ArenaWorld::computeFinalScore() const {
     return out;
 }
 
-void ArenaWorld::registerNpcKill(Vec2 npcPos, Vec2 awayDir, float audioGain, bool emitDeathSfx) {
+void ArenaWorld::registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain, bool emitDeathSfx) {
     ++m_kills;
     const std::uint32_t pts = pointsPerKill();
     m_score += pts;
     m_bestScore = std::max(m_bestScore, m_score);
-    m_events.push_back({VisualEventKind::NpcDeath, npcPos, npcPos, awayDir, 28.0f, 1.90f});
-    if (emitDeathSfx) {
-        m_audioCues.push_back({AudioCueKind::NpcDeath, npcPos, audioGain});
+
+    const Vec2 dir = safeNormalize(impactDir, safeNormalize(npc.pos - m_player.pos));
+    if (m_dyingNpcs.size() < 24) {
+        DyingNpc dn{};
+        dn.id = npc.id;
+        dn.pos = npc.pos;
+        dn.vel = dir * 295.0f; // Crisp kinetic knockback along impact vector!
+        dn.facing = npc.facing;
+        dn.impactDir = dir;
+        dn.radius = npc.radius;
+        dn.animPhase = npc.animPhase;
+        dn.age = 0.0f;
+        dn.duration = 0.25f;
+        dn.skidAccum = 0.0f;
+        dn.detonated = false;
+        m_dyingNpcs.push_back(dn);
+    } else {
+        m_events.push_back({VisualEventKind::NpcDeath, npc.pos, npc.pos, dir, 26.0f, 1.85f});
     }
-    m_hudNotices.push_back({HudNoticeKind::KillScore, npcPos, pts, pts >= 2u});
+
+    if (emitDeathSfx) {
+        m_audioCues.push_back({AudioCueKind::NpcDeath, npc.pos, audioGain});
+    }
+    m_hudNotices.push_back({HudNoticeKind::KillScore, npc.pos, pts, pts >= 2u});
+}
+
+void ArenaWorld::updateDyingNpcs(float dt) {
+    if (m_dyingNpcs.empty()) return;
+    const float friction = std::exp(-8.5f * dt);
+    const float pad = m_config.borderMargin * 0.65f;
+    std::vector<DyingNpc> alive;
+    alive.reserve(m_dyingNpcs.size());
+
+    for (auto& d : m_dyingNpcs) {
+        const Vec2 prev = d.pos;
+        d.age += dt;
+        d.vel *= friction;
+        d.pos += d.vel * dt;
+        d.pos.x = std::clamp(d.pos.x, pad, m_config.width - pad);
+        d.pos.y = std::clamp(d.pos.y, pad, m_config.height - pad);
+
+        const float moved = glm::length(d.pos - prev);
+        d.skidAccum += moved;
+        if (!d.detonated && d.skidAccum >= 11.0f) {
+            d.skidAccum = 0.0f;
+            m_events.push_back({VisualEventKind::Footstep, prev, d.pos, d.impactDir, 7.0f, 0.70f});
+        }
+
+        if (!d.detonated && d.age >= 0.165f) {
+            d.detonated = true;
+            m_events.push_back({VisualEventKind::NpcDeath, prev, d.pos, d.impactDir, 27.0f, 1.85f});
+            m_screenShake = std::max(m_screenShake, 0.22f);
+        }
+
+        if (d.age < d.duration) {
+            alive.push_back(d);
+        }
+    }
+    m_dyingNpcs = std::move(alive);
 }
 
 void ArenaWorld::checkHeartMilestone() {
@@ -409,7 +464,7 @@ void ArenaWorld::triggerReviveExplosion() {
         const Vec2 d = npc.pos - center;
         const float r = kReviveBlastR + npc.radius;
         if (glm::dot(d, d) <= r * r) {
-            registerNpcKill(npc.pos, safeNormalize(d), 0.70f, false);
+            registerNpcKill(npc, safeNormalize(d), 0.70f, false);
         } else {
             surviving.push_back(npc);
         }
@@ -536,7 +591,7 @@ bool ArenaWorld::tryCastR() {
         const Vec2 d = npc.pos - center;
         const float r = blastR + npc.radius;
         if (glm::dot(d, d) <= r * r) {
-            registerNpcKill(npc.pos, safeNormalize(d), 0.72f, true);
+            registerNpcKill(npc, safeNormalize(d), 0.72f, true);
         } else {
             surviving.push_back(npc);
         }
@@ -779,6 +834,7 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
 
 void ArenaWorld::updateProjectiles(float dt) {
     std::vector<bool> npcKilled(m_npcs.size(), false);
+    std::vector<Vec2> npcKillDir(m_npcs.size(), Vec2{1.0f, 0.0f});
     std::vector<Projectile> survivingProjectiles;
     survivingProjectiles.reserve(m_projectiles.size());
 
@@ -801,6 +857,7 @@ void ArenaWorld::updateProjectiles(float dt) {
                 if (npcKilled[i]) continue;
                 if (segmentCircleHit(proj.prevPos, proj.pos, m_npcs[i].pos, proj.radius + m_npcs[i].radius)) {
                     npcKilled[i] = true;
+                    npcKillDir[i] = dir;
                     hitNpc = true;
                     destroy = true;
 
@@ -814,15 +871,17 @@ void ArenaWorld::updateProjectiles(float dt) {
                         }
                     }
 
-                    m_events.push_back({VisualEventKind::FireballExplode, proj.prevPos, proj.pos, dir, 34.0f, 2.0f});
+                    // Tight kinetic hit-impact flash at contact point (climax blast fires after knockback/burn!)
+                    m_events.push_back({VisualEventKind::FireballExplode, proj.prevPos, proj.pos, dir, 22.0f, 1.50f});
                     m_audioCues.push_back({AudioCueKind::FireballImpact, proj.pos, 1.0f});
-                    m_screenShake = std::max(m_screenShake, 0.35f);
+                    m_screenShake = std::max(m_screenShake, 0.34f);
                     for (std::size_t j = 0; j < m_npcs.size(); ++j) {
                         if (npcKilled[j]) continue;
                         const float sr = m_config.qSplashRadius + m_npcs[j].radius;
-                        const Vec2 sd = proj.pos - m_npcs[j].pos;
+                        const Vec2 sd = m_npcs[j].pos - proj.pos;
                         if (glm::dot(sd, sd) <= sr * sr) {
                             npcKilled[j] = true;
+                            npcKillDir[j] = safeNormalize(sd + dir * 18.0f, dir);
                         }
                     }
                     break;
@@ -852,8 +911,7 @@ void ArenaWorld::updateProjectiles(float dt) {
     survivingNpcs.reserve(m_npcs.size());
     for (std::size_t i = 0; i < m_npcs.size(); ++i) {
         if (npcKilled[i]) {
-            const Vec2 awayDir = safeNormalize(m_npcs[i].pos - m_player.pos);
-            registerNpcKill(m_npcs[i].pos, awayDir, 0.88f, true);
+            registerNpcKill(m_npcs[i], npcKillDir[i], 0.88f, true);
         } else {
             survivingNpcs.push_back(m_npcs[i]);
         }
@@ -934,6 +992,7 @@ void ArenaWorld::step(float dt, const InputState& input) {
     updateWater(dt);
     updatePlayer(dt, input);
     updateProjectiles(dt);
+    updateDyingNpcs(dt);
     updateNpcs(dt);
 
     if (m_alive && m_autoSpawn) {

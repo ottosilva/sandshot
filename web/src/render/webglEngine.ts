@@ -598,61 +598,59 @@ export class WebGLEngine {
           );
         }
       } else if (ev.kind === VisualEventKind.FireballExplode || ev.kind === VisualEventKind.PlayerHit) {
-        const count = ev.kind === VisualEventKind.PlayerHit ? 52 : 34;
+        const count = ev.kind === VisualEventKind.PlayerHit ? 42 : 20;
         const jetBase = Math.random() * Math.PI * 2;
-        const numJets = 5 + Math.floor(Math.random() * 3);
+        const numJets = 5;
         for (let k = 0; k < count; ++k) {
-          const useJet = Math.random() < 0.68;
+          const useJet = Math.random() < 0.72;
           const a = useJet
-            ? jetBase + (k % numJets) * ((Math.PI * 2) / numJets) + (Math.random() - 0.5) * 0.55
+            ? jetBase + (k % numJets) * ((Math.PI * 2) / numJets) + (Math.random() - 0.5) * 0.50
             : Math.random() * Math.PI * 2;
-          const spd = 42 + Math.pow(Math.random(), 0.72) * 215;
-          const roll = Math.random();
-          const isAsh = roll < 0.24;
-          const isHot = !isAsh && roll < 0.62;
+          const spd = 45 + Math.pow(Math.random(), 0.75) * 165;
+          const isHot = Math.random() < 0.48;
           this.spawnParticle(
-            ev.pos.x + Math.cos(a) * (3 + Math.random() * 9),
-            ev.pos.y + Math.sin(a) * (3 + Math.random() * 9),
-            8 + Math.random() * 10,
-            Math.cos(a) * spd + ev.dir.x * (55 + Math.random() * 75),
-            Math.sin(a) * spd + ev.dir.y * (55 + Math.random() * 75),
-            48 + Math.random() * 115,
-            isAsh ? 130 : 215,
-            isAsh ? 0.91 : 0.93,
-            0.34 + Math.random() * 0.42,
-            isAsh ? 0.52 : isHot ? 2.8 : 2.15,
-            isAsh ? 0.48 : isHot ? 1.85 : 0.62,
-            isAsh ? 0.46 : isHot ? 0.52 : 0.10,
-            isAsh ? 3.8 : 2.6 + Math.random() * 1.4
+            ev.pos.x + Math.cos(a) * (2 + Math.random() * 6),
+            ev.pos.y + Math.sin(a) * (2 + Math.random() * 6),
+            10 + Math.random() * 8,
+            Math.cos(a) * spd + ev.dir.x * (75 + Math.random() * 80),
+            Math.sin(a) * spd + ev.dir.y * (75 + Math.random() * 80),
+            38 + Math.random() * 85,
+            210, 0.92,
+            0.22 + Math.random() * 0.24,
+            isHot ? 2.5 : 1.95,
+            isHot ? 1.45 : 0.48,
+            isHot ? 0.30 : 0.06,
+            2.3 + Math.random() * 1.1
           );
         }
       } else if (ev.kind === VisualEventKind.NpcDeath) {
+        // Cohesive fiery detonation: charcoal ash flakes + molten cinders + scorched bronze/crimson shards
         const jetBase = Math.random() * Math.PI * 2;
-        const numJets = 4 + Math.floor(Math.random() * 3);
-        for (let k = 0; k < 30; ++k) {
-          const useJet = Math.random() < 0.62;
+        const numJets = 5;
+        for (let k = 0; k < 28; ++k) {
+          const useJet = Math.random() < 0.66;
           const a = useJet
-            ? jetBase + (k % numJets) * ((Math.PI * 2) / numJets) + (Math.random() - 0.5) * 0.68
+            ? jetBase + (k % numJets) * ((Math.PI * 2) / numJets) + (Math.random() - 0.5) * 0.62
             : Math.random() * Math.PI * 2;
-          const spd = 38 + Math.pow(Math.random(), 0.68) * 195;
+          const spd = 34 + Math.pow(Math.random(), 0.70) * 175;
           const roll = Math.random();
-          const isAsh = roll < 0.34;
-          const isCrimson = !isAsh && roll < 0.66;
-          const isEmber = !isAsh && !isCrimson && roll > 0.85;
+          const isAsh = roll < 0.42;
+          const isEmber = !isAsh && roll < 0.76;
+          const isBronze = !isAsh && !isEmber && roll < 0.90;
           this.spawnParticle(
-            ev.pos.x + Math.cos(a) * (2 + Math.random() * 8),
-            ev.pos.y + Math.sin(a) * (2 + Math.random() * 8),
+            ev.pos.x + Math.cos(a) * (2 + Math.random() * 7),
+            ev.pos.y + Math.sin(a) * (2 + Math.random() * 7),
             6 + Math.random() * 14,
-            Math.cos(a) * spd + ev.dir.x * (65 + Math.random() * 95),
-            Math.sin(a) * spd + ev.dir.y * (65 + Math.random() * 95),
-            55 + Math.random() * 115,
-            isAsh ? 145 : 245,
-            isAsh ? 0.92 : 0.94,
-            0.40 + Math.random() * 0.42,
-            isAsh ? 0.58 : isEmber ? 2.5 : isCrimson ? 2.05 : 1.38,
-            isAsh ? 0.54 : isEmber ? 1.15 : isCrimson ? 0.16 : 0.92,
-            isAsh ? 0.52 : isEmber ? 0.20 : isCrimson ? 0.18 : 0.36,
-            isAsh ? 3.5 : 2.5 + Math.random() * 1.3
+            Math.cos(a) * spd + ev.dir.x * (55 + Math.random() * 85),
+            Math.sin(a) * spd + ev.dir.y * (55 + Math.random() * 85),
+            52 + Math.random() * 105,
+            isAsh ? 135 : 235,
+            isAsh ? 0.91 : 0.93,
+            0.40 + Math.random() * 0.44,
+            isAsh ? 0.36 : isEmber ? 2.15 : isBronze ? 0.92 : 1.35,
+            isAsh ? 0.33 : isEmber ? 0.68 : isBronze ? 0.62 : 0.14,
+            isAsh ? 0.31 : isEmber ? 0.10 : isBronze ? 0.28 : 0.14,
+            isAsh ? 3.3 : 2.3 + Math.random() * 1.2
           );
         }
       } else if (ev.kind === VisualEventKind.LolFlash) {
@@ -930,7 +928,21 @@ export class WebGLEngine {
       this.charMetaBuf[o + 0] = npc.radius;
       this.charMetaBuf[o + 1] = npc.animPhase;
       this.charMetaBuf[o + 2] = 1;
-      this.charMetaBuf[o + 3] = (npc.id % 3) | (npc.inWater ? 256 : 0);
+      this.charMetaBuf[o + 3] = (npc.id % 3) | (((npc.id * 37) & 63) << 2) | (npc.inWater ? 256 : 0);
+      ++charCount;
+    }
+    for (const dn of world.dyingNpcs) {
+      if (charCount >= kMaxChars) break;
+      const o = charCount * 4;
+      const deathByte = Math.max(0, Math.min(255, Math.round((dn.age / Math.max(0.01, dn.duration)) * 255)));
+      this.charPosBuf[o + 0] = dn.pos.x;
+      this.charPosBuf[o + 1] = dn.pos.y;
+      this.charPosBuf[o + 2] = dn.facing.x;
+      this.charPosBuf[o + 3] = dn.facing.y;
+      this.charMetaBuf[o + 0] = dn.radius;
+      this.charMetaBuf[o + 1] = dn.animPhase;
+      this.charMetaBuf[o + 2] = 1;
+      this.charMetaBuf[o + 3] = (dn.id % 3) | (((dn.id * 37) & 63) << 2) | 512 | (deathByte << 10);
       ++charCount;
     }
 

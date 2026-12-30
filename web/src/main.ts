@@ -226,19 +226,20 @@ async function bootstrap(): Promise<void> {
         engine.renderFrame(world, world.consumeEvents(), { x: 620, y: 220 }, 1 / 60, false);
       }
     } else if (demoMode === "blast") {
-      world.spawnNpcAt({ x: 350, y: 230 });
-      world.spawnNpcAt({ x: 365, y: 255 });
-      world.spawnNpcAt({ x: 615, y: 215 });
-      world.tryCastQ({ x: 355, y: 242 });
-      for (let f = 0; f < 18; ++f) {
+      // Show all 3 stages simultaneously: hit-recoil burn (right), climax detonation (upper-left), post-ash (lower-left)!
+      world.spawnNpcAt({ x: 350, y: 270 });
+      world.tryCastQ({ x: 350, y: 270 });
+      for (let f = 0; f < 17; ++f) {
         world.step(1 / 60, noopIn());
-        engine.renderFrame(world, world.consumeEvents(), { x: 320, y: 235 }, 1 / 60, false);
+        engine.renderFrame(world, world.consumeEvents(), { x: 350, y: 270 }, 1 / 60, false);
         for (const n of world.consumeHudNotices()) hud.pushNotice(n);
       }
-      world.tryCastQ({ x: 615, y: 215 });
-      for (let f = 0; f < 10; ++f) {
+      world.player.qCooldownLeft = 0;
+      world.spawnNpcAt({ x: 565, y: 255 });
+      world.tryCastQ({ x: 565, y: 255 });
+      for (let f = 0; f < 9; ++f) {
         world.step(1 / 60, noopIn());
-        engine.renderFrame(world, world.consumeEvents(), { x: 615, y: 215 }, 1 / 60, false);
+        engine.renderFrame(world, world.consumeEvents(), { x: 615, y: 255 }, 1 / 60, false);
         for (const n of world.consumeHudNotices()) hud.pushNotice(n);
       }
     } else if (demoMode === "gameover") {

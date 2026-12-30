@@ -592,6 +592,20 @@ int main(int argc, char** argv) {
             ge.flags = (npc.id % 3u) | (((npc.id * 37u) & 63u) << 2u) | (npc.inWater ? 256u : 0u);
             gpuEntities.push_back(ge);
         }
+        for (const auto& dn : world.dyingNpcs()) {
+            if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;
+            const std::uint32_t deathByte = static_cast<std::uint32_t>(
+                std::clamp(std::lround((dn.age / std::max(0.01f, dn.duration)) * 255.0f), 0L, 255L)
+            );
+            sandshot::sim::GpuEntity ge{};
+            ge.pos = dn.pos;
+            ge.facing = dn.facing;
+            ge.radius = dn.radius;
+            ge.animPhase = dn.animPhase;
+            ge.kind = 1u;
+            ge.flags = (dn.id % 3u) | (((dn.id * 37u) & 63u) << 2u) | 512u | (deathByte << 10u);
+            gpuEntities.push_back(ge);
+        }
         for (const auto& proj : world.projectiles()) {
             if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;
             sandshot::sim::GpuEntity ge{};

@@ -1274,14 +1274,6 @@ void main() {
 
   vel *= pow(0.32, uDt);
 
-  // Gentle organic woodland breeze gusts (drifts ashes, bends grass & Hero cape!)
-  {
-    float gustWave = smoothstep(0.32, 0.88, valueNoise(arenaPos * 0.0055 - vec2(uTime * 0.24, uTime * 0.11)));
-    float gustPulse = 0.35 + 0.65 * (0.5 + 0.5 * sin(uTime * 0.42 + arenaPos.y * 0.006));
-    vec2 breezeDir = vec2(0.86 + 0.24 * sin(uTime * 0.27), 0.32 + 0.34 * cos(uTime * 0.21));
-    vel += breezeDir * (2.8 * gustWave * gustPulse) * fluidScale;
-  }
-
   // Waterfall plunge splash current
   vec2 dFall = arenaPos - vec2(238.0, 76.0);
   float dFallSq = dot(dFall, dFall);
@@ -1339,12 +1331,12 @@ void main() {
 
     if (kind == EV_FIREBALL_TRAIL) {
       vec2 perp = vec2(-eDir.y, eDir.x);
-      vel += (eDir * 21.0 + perp * sign(dot(fromC, perp)) * 7.5) * g * str * fluidScale;
+      float gTight = exp(-(d * d) / (2.0 * (r * 0.42) * (r * 0.42)));
+      vel += (eDir * 14.0 + perp * sign(dot(fromC, perp)) * 4.5) * gTight * str * fluidScale;
     } else if (kind == EV_FIREBALL_EXPLODE || kind == EV_PLAYER_HIT) {
-      float turb = 0.45 + 0.95 * fbm(arenaPos * 0.065 + vec2(curP.x * 0.07, -curP.y * 0.07));
-      float ring = exp(-pow((distC - r * 0.48) / (r * 0.36), 2.0)) * turb;
-      vec2 tang = vec2(-radial.y, radial.x);
-      vel += (radial * 42.0 * (g + ring * 0.85) + eDir * 26.0 * g + tang * 14.0 * (turb - 0.85)) * str * fluidScale;
+      float turb = 0.50 + 0.85 * fbm(arenaPos * 0.075 + vec2(curP.x * 0.07, -curP.y * 0.07));
+      float ring = exp(-pow((distC - r * 0.46) / (r * 0.32), 2.0)) * turb;
+      vel += (radial * 28.0 * (g + ring * 0.65) + eDir * 22.0 * g) * str * fluidScale;
     } else if (kind == EV_CHAOS_EXPLOSION) {
       float ring = exp(-pow((distC - r * 0.62) / (r * 0.26), 2.0));
       float core = exp(-(distC * distC) / (2.0 * (r * 0.30) * (r * 0.30)));
@@ -1388,7 +1380,7 @@ void main() {
         vel += (frad * 30.0 * fring + ftang * 14.0 * fg) * str * fluidScale;
       }
     } else if (kind == EV_FOOTSTEP) {
-      vel += (eDir * 11.5 + radial * 12.0) * g * str * fluidScale;
+      vel += (eDir * 8.0 + radial * 9.5) * g * str * fluidScale;
     }
   }
 
@@ -1491,13 +1483,14 @@ void main() {
     float distC = length(arenaPos - curP);
 
     if (kind == EV_FIREBALL_TRAIL) {
-      dye.rgb += vec3(2.4, 0.78, 0.14) * g * str;
-      dye.a   += 1.25 * g * str;
+      float gTight = exp(-(d * d) / (2.0 * (r * 0.42) * (r * 0.42)));
+      dye.rgb += vec3(1.85, 0.46, 0.07) * gTight * str;
+      dye.a   += 0.72 * gTight * str;
     } else if (kind == EV_FIREBALL_EXPLODE || kind == EV_PLAYER_HIT) {
-      float turb = 0.45 + 0.95 * fbm(arenaPos * 0.065 + vec2(curP.x * 0.07, -curP.y * 0.07));
-      float ring = exp(-pow((distC - r * 0.48) / (r * 0.36), 2.0)) * turb;
-      dye.rgb += mix(vec3(2.9, 0.78, 0.12), vec3(2.4, 1.35, 0.32), turb * 0.5) * (g * 0.85 + ring * 0.55) * str;
-      dye.a   += 1.85 * (g + ring * 0.65) * turb * str;
+      float turb = 0.50 + 0.85 * fbm(arenaPos * 0.075 + vec2(curP.x * 0.07, -curP.y * 0.07));
+      float ring = exp(-pow((distC - r * 0.46) / (r * 0.32), 2.0)) * turb;
+      dye.rgb += mix(vec3(2.3, 0.52, 0.07), vec3(2.2, 0.96, 0.18), turb * 0.45) * (g * 0.72 + ring * 0.42) * str;
+      dye.a   += 1.25 * (g + ring * 0.50) * turb * str;
     } else if (kind == EV_CHAOS_EXPLOSION) {
       float ring = exp(-pow((distC - r * 0.62) / (r * 0.26), 2.0));
       float core = exp(-(distC * distC) / (2.0 * (r * 0.30) * (r * 0.30)));
@@ -1518,8 +1511,10 @@ void main() {
       dye.rgb += mix(vec3(2.8, 1.95, 0.36), vec3(2.6, 0.35, 0.72), ring) * (g + ring * 0.85) * str;
       dye.a   += 1.50 * (g + ring * 0.55) * str;
     } else if (kind == EV_NPC_DEATH) {
-      dye.rgb += vec3(1.9, 0.26, 0.14) * g * str;
-      dye.a   += 1.65 * g * str;
+      float turb = 0.48 + 0.88 * fbm(arenaPos * 0.07 + vec2(curP.y * 0.08, curP.x * 0.05));
+      float ring = exp(-pow((distC - r * 0.52) / (r * 0.34), 2.0)) * turb;
+      dye.rgb += mix(vec3(1.95, 0.34, 0.05), vec3(0.42, 0.16, 0.10), smoothstep(0.25, 0.90, distC / max(r, 1.0))) * (g + ring * 0.55) * str;
+      dye.a   += 1.75 * (g + ring * 0.65) * turb * str;
     } else if (kind == EV_WATER_EVAPORATE) {
       if (distC < r * 1.12 && evalWaterSdf(arenaPos) < 8.0) {
         float wFade = smoothstep(r * 1.12, r * 0.25, distC);
@@ -1587,7 +1582,7 @@ ${COMMON_GLSL}
 bool isInert(int m)     { return (m == MAT_CLIFF || m == MAT_SKULL); }
 bool isAnchored(int m)  { return isInert(m) || m == MAT_WATER || m == MAT_STONE_TILE || m == MAT_RUNE || m == MAT_SHORE; }
 bool isFlammable(int m) { return (m == MAT_GRASS || m == MAT_BUSH || m == MAT_MOSS); }
-bool isLoose(int m)     { return (m == MAT_FIRE || m == MAT_EMBER || m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER); }
+bool isLoose(int m)     { return (m == MAT_EMBER || m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER); }
 
 float organicBlastNormD(vec2 arenaPos, vec2 center, vec2 blastDir, float baseR) {
   vec2 rel = arenaPos - center;
@@ -1668,13 +1663,13 @@ void main() {
         }
 
         if (kind == EV_FIREBALL_TRAIL) {
-          if (normD < 0.72) {
+          if (normD < 0.52) {
             if (mat == MAT_WATER) {
               cell = packCell(MAT_WATER, 225, shade, aux6, 1); break;
             } else if (mat == MAT_STONE_TILE) {
-              cell = packCell(MAT_STONE_TILE, int(clamp((1.0 - normD) * 210.0, 70.0, 220.0)), shade, aux6, 1); break;
-            } else if (rnd < 0.52) {
-              cell = packCell(MAT_FIRE, int(clamp((1.0 - normD) * 235.0 + 40.0 * rnd, 90.0, 255.0)), shade, aux6, 1); break;
+              cell = packCell(MAT_STONE_TILE, int(clamp((1.0 - normD) * 190.0, 60.0, 200.0)), shade, aux6, 1); break;
+            } else if (rnd < 0.34) {
+              cell = packCell(MAT_FIRE, int(clamp((1.0 - normD) * 215.0 + 35.0 * rnd, 85.0, 240.0)), shade, aux6, 1); break;
             }
           }
         } else if (kind == EV_FIREBALL_EXPLODE || kind == EV_PLAYER_HIT || kind == EV_CHAOS_EXPLOSION) {
@@ -1833,17 +1828,17 @@ void main() {
     }
   }
 
-  // --- 3b. Fluid-coupled Ash & Ember Scattering (footstep kicks + ambient wind gusts!) ---
+  // --- 3b. Fluid-coupled Ash & Shard Scattering (footstep kicks & blast wakes!) ---
   {
     vec2 fVel = (texture(uVelTex, vUv).rg - 0.5) * 84.0;
     float fSpd = length(fVel);
-    if (fSpd > 1.35 && !isAnchored(cellMat(cell))) {
+    if (fSpd > 1.85 && !isAnchored(cellMat(cell))) {
       ivec2 stepDir = ivec2(
         (abs(fVel.x) > abs(fVel.y) * 0.45) ? (fVel.x > 0.0 ? 1 : -1) : 0,
         (abs(fVel.y) > abs(fVel.x) * 0.45) ? (fVel.y > 0.0 ? 1 : -1) : 0
       );
       if (stepDir != ivec2(0)) {
-        float advProb = clamp((fSpd - 1.15) * 0.11 * dtScale, 0.0, 0.72);
+        float advProb = clamp((fSpd - 1.65) * 0.11 * dtScale, 0.0, 0.72);
         vec4 upwind = readCell(coord - stepDir);
         int upMat = cellMat(upwind);
         int curMat = cellMat(cell);
@@ -2392,6 +2387,15 @@ vec4 evalAtlasCharacter(
   int runFr = int(floor(animPhase / 6.2831853 * 8.0)) & 7;
   bool isHero = (kind == 0);
   bool isBackFacing = (facing.y < -0.35);
+  bool isDying = (!isHero && (flags & 512) != 0);
+  float deathT = isDying ? (float((flags >> 10) & 255) / 255.0) : 0.0;
+  if (isDying) {
+    float recoil = sin(min(deathT / 0.38, 1.0) * 1.5708);
+    float shiver = sin(deathT * 92.0) * (1.8 * (1.0 - deathT));
+    ftx -= recoil * max(tz, 0.0) * 0.22 - shiver;
+    float joltY = (deathT < 0.28) ? (-sin(deathT / 0.28 * 3.14159) * 2.4) : ((deathT - 0.28) * 3.2);
+    tz -= joltY;
+  }
   ivec2 cell = ivec2(0, 0);
 
   if (isHero) {
@@ -2536,6 +2540,32 @@ vec4 evalAtlasCharacter(
     }
   }
 
+  // Pixel-Voxel Hit-Flash & Incandescent Burn-Through Dissolve for Dying Lancers!
+  if (isDying && alb.a > 0.32) {
+    float seedF = float((flags >> 2) & 63);
+    vec2 torsoRel = vec2(tx, tz - 19.0);
+    float dTorso = length(torsoRel);
+    float coreBias = 1.0 - clamp(dTorso / 24.0, 0.0, 1.0);
+    float burnN = valueNoise(vec2(ftx + 32.0, tz + 8.0) * 0.30 + vec2(seedF * 5.7, 2.3)) * 0.66
+                + coreBias * 0.34;
+    float dissolve = smoothstep(0.24, 0.90, deathT);
+    if (burnN < dissolve) {
+      alb = vec4(0.0);
+      emMask = 0.0;
+    } else {
+      float hitFlash = smoothstep(0.30, 0.0, deathT);
+      float edgeBand = 1.0 - smoothstep(0.0, 0.28, burnN - dissolve);
+      float charAmt = smoothstep(0.18, 0.68, deathT);
+      vec3 charred = mix(alb.rgb, vec3(0.025, 0.018, 0.020), charAmt * 0.82);
+      vec3 edgeFire = fireColour(clamp(0.45 + 0.55 * edgeBand, 0.0, 1.0)) * (1.55 + 0.85 * edgeBand);
+      vec3 col = mix(charred, edgeFire, edgeBand * smoothstep(0.14, 0.36, deathT));
+      col = mix(col, vec3(2.85, 2.25, 1.25), hitFlash * 0.92);
+      alb.rgb = col;
+      emMask = max(emMask, max(hitFlash, edgeBand * smoothstep(0.14, 0.36, deathT)));
+      if (hitFlash > 0.25 || edgeBand > 0.35) matTag = 1.0;
+    }
+  }
+
   return alb;
 }
 
@@ -2600,6 +2630,11 @@ vec3 shadeAtlasEntity(
     float spec = pow(max(0.0, dot(nrm, keyD)), 6.0);
     outEmissive = max(0.75, emMask);
     return alb.rgb * (0.95 + 0.85 * emMask) + vec3(1.5, 1.0, 1.1) * spec * 0.55;
+  }
+
+  if (matTag >= 0.96 && emMask > 0.20) {
+    outEmissive = emMask;
+    return alb.rgb;
   }
 
   vec3 keyDir = normalize(vec3(kToKeyLight.x, -kToKeyLight.y, 0.68));
@@ -3090,6 +3125,52 @@ void main() {
       if (bestIsHero) {
         plCover = bestCol.a;
         heroFigure = bestCol.rgb;
+      }
+    }
+  }
+
+  // Silky Additive HDR Kinetic Impact Shock-Ring (Stage 1) & Smooth Fiery Detonation (Stage 3)!
+  for (int i = 0; i < 24; ++i) {
+    if (i >= uCharCount) break;
+    int kind = int(uCharMeta[i].z + 0.5);
+    int flg  = int(uCharMeta[i].w + 0.5);
+    if (kind != 1 || (flg & 512) == 0) continue;
+    float deathT = float((flg >> 10) & 255) / 255.0;
+    float seedF  = float((flg >> 2) & 63);
+    float dInvD;
+    vec2 tUv = projectArenaToScreenUv(uCharPos[i].xy, 16.5, dInvD);
+    vec2 dT = vec2((suv.x - tUv.x) * kArenaW / (kCamScaleX * dInvD),
+                   (suv.y - tUv.y) * kArenaH / (kCamLiftZ  * dInvD));
+    float rSq = dot(dT, dT);
+    if (rSq > 34.0 * 34.0) continue;
+    float rD = sqrt(rSq);
+
+    if (deathT < 0.38) {
+      float p1 = deathT / 0.38;
+      float ringR = mix(3.5, 22.0, sqrt(p1));
+      float ring = smoothstep(3.0, 0.0, abs(rD - ringR)) * (1.0 - p1);
+      float core = exp(-rSq / 52.0) * (1.0 - p1);
+      vec3 impC = mix(vec3(2.4, 0.92, 0.16), vec3(3.2, 2.75, 1.75), core);
+      hdr += impC * (ring * 1.15 + core * 1.25);
+      bloomMask = max(bloomMask, clamp(ring + core, 0.0, 1.0));
+    }
+
+    if (deathT > 0.50) {
+      float p3 = clamp((deathT - 0.50) / 0.50, 0.0, 1.0);
+      float ang = atan(dT.y, dT.x);
+      float wob = 0.80 + 0.22 * sin(ang * 4.0 + seedF) + 0.14 * cos(ang * 6.0 - seedF * 1.7);
+      float blastR = mix(5.0, 29.0, pow(p3, 0.62)) * wob;
+      float normR = rD / max(blastR, 1.0);
+      if (normR < 1.15) {
+        float env = sin(p3 * 3.14159265);
+        float coreF = exp(-(normR * normR) * 2.8) * env;
+        float shock = smoothstep(0.28, 0.0, abs(normR - 0.84)) * (1.0 - p3);
+        float smoke = smoothstep(1.12, 0.35, normR) * smoothstep(0.25, 0.85, p3) * (1.0 - p3) * 0.42;
+        hdr = mix(hdr, vec3(0.05, 0.04, 0.045), smoke);
+        float temp = clamp((1.0 - normR * 0.85) * (1.15 - p3 * 0.55), 0.0, 1.0);
+        vec3 fCol = fireColour(temp) * (1.45 + 0.75 * coreF);
+        hdr += fCol * (coreF * 1.15 + shock * 0.95);
+        bloomMask = max(bloomMask, clamp((coreF + shock) * 0.95, 0.0, 1.0));
       }
     }
   }

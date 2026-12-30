@@ -40,6 +40,7 @@ public:
     ArenaConfig& configMut() { return m_config; }
     const Player& player() const { return m_player; }
     const std::vector<Npc>& npcs() const { return m_npcs; }
+    const std::vector<DyingNpc>& dyingNpcs() const { return m_dyingNpcs; }
     const std::vector<Projectile>& projectiles() const { return m_projectiles; }
     const std::vector<RockObstacle>& rocks() const { return m_rocks; }
     const HeartPickup& heartPickup() const { return m_heart; }
@@ -76,7 +77,8 @@ public:
 
 private:
     void applyDifficultyConfig(Difficulty diff);
-    void registerNpcKill(Vec2 npcPos, Vec2 awayDir, float audioGain = 0.88f, bool emitDeathSfx = true);
+    void registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain = 0.88f, bool emitDeathSfx = true);
+    void updateDyingNpcs(float dt);
     void checkHeartMilestone();
     void spawnHeartPickup();
     void triggerReviveExplosion();
@@ -93,6 +95,7 @@ private:
     ArenaConfig m_config;
     Player m_player;
     std::vector<Npc> m_npcs;
+    std::vector<DyingNpc> m_dyingNpcs;
     std::vector<Projectile> m_projectiles;
     std::vector<RockObstacle> m_rocks; // Intentionally empty (destructible rocks removed)
     std::vector<VisualEvent> m_events;

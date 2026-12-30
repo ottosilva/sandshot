@@ -185,6 +185,20 @@ export interface Npc {
   inWater: boolean;
 }
 
+export interface DyingNpc {
+  id: number;
+  pos: Vec2;
+  vel: Vec2;
+  facing: Vec2;
+  impactDir: Vec2;
+  radius: number;
+  animPhase: number;
+  age: number;
+  duration: number;
+  skidAccum: number;
+  detonated: boolean;
+}
+
 export interface Projectile {
   id: number;
   prevPos: Vec2;

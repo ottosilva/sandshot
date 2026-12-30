@@ -231,6 +231,21 @@ struct Npc {
     bool inWater{false};
 };
 
+// Non-colliding visual death state: kinetic knockback -> fiery burn-through -> climax detonation
+struct DyingNpc {
+    std::uint32_t id{0};
+    Vec2 pos{0.0f, 0.0f};
+    Vec2 vel{0.0f, 0.0f};
+    Vec2 facing{1.0f, 0.0f};
+    Vec2 impactDir{1.0f, 0.0f};
+    float radius{13.5f};
+    float animPhase{0.0f};
+    float age{0.0f};
+    float duration{0.25f};
+    float skidAccum{0.0f};
+    bool detonated{false};
+};
+
 struct Projectile {
     std::uint32_t id{0};
     SkillKind kind{SkillKind::FireballQ};

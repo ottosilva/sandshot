@@ -140,24 +140,18 @@ void main() {
                     pt.life = pt.maxLife;
                     pt.color = vec4(clamp(fireColour(0.45 + 0.45 * r3) * 0.74, 0.0, 1.0), 0.0);
                 } else if (e.kind == EV_FIREBALL_EXPLODE || e.kind == EV_PLAYER_HIT) {
-                    // Randomized multi-jet starburst explosion + directional forward shrapnel scatter!
+                    // Tight, punchy kinetic impact sparks at collision point (not confetti!)
                     float jetSeed = fract(sin(dot(floor(e.pos * 0.5), vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-                    float jetSlot = floor(r0 * 6.0);
-                    float jetAng = jetSeed + jetSlot * 1.0471975 + (r1 - 0.5) * 0.62;
-                    vec2 burstDir = (r2 < 0.65) ? vec2(cos(jetAng), sin(jetAng)) : randDir;
-                    float spd = 55.0 + pow(r2, 0.72) * 245.0;
-                    pt.pos = spawnArena + burstDir * (e.radius * (0.12 + 0.52 * r1));
-                    pt.vel = burstDir * spd + e.dir * (65.0 + 95.0 * r3);
-                    pt.z = 8.0 + 14.0 * r3;
-                    pt.vz = 58.0 + 135.0 * r2;
-                    pt.maxLife = 0.42 + 0.56 * r3;
+                    float jetAng = jetSeed + floor(r0 * 5.0) * 1.256637 + (r1 - 0.5) * 0.55;
+                    vec2 burstDir = (r2 < 0.70) ? vec2(cos(jetAng), sin(jetAng)) : randDir;
+                    float spd = 48.0 + pow(r2, 0.75) * 175.0;
+                    pt.pos = spawnArena + burstDir * (e.radius * (0.08 + 0.36 * r1));
+                    pt.vel = burstDir * spd + e.dir * (85.0 + 95.0 * r3);
+                    pt.z = 10.0 + 10.0 * r3;
+                    pt.vz = 42.0 + 95.0 * r2;
+                    pt.maxLife = 0.24 + 0.30 * r3;
                     pt.life = pt.maxLife;
-                    if (r3 < 0.26) {
-                        // Dark smoking blast cinders that scatter into random ash grains where they land!
-                        pt.color = vec4(vec3(0.32, 0.28, 0.26), float(MAT_ASH));
-                    } else {
-                        pt.color = vec4(clamp(fireColour(0.18 + 0.78 * r3) * 0.78, 0.0, 1.0), float(MAT_EMBER));
-                    }
+                    pt.color = vec4(clamp(fireColour(0.28 + 0.65 * r3) * 0.78, 0.0, 1.0), float(MAT_EMBER));
                 } else if (e.kind == EV_CHAOS_EXPLOSION) {
                     // Rich warm blackbody fire shower (no lemon-yellow washout!)
                     pt.pos = spawnArena + randDir * (e.radius * 0.65 * sqrt(r2));
@@ -211,26 +205,29 @@ void main() {
                     vec3 cPure = vec3(1.0, 0.95, 0.84);
                     pt.color = vec4((r3 < 0.48) ? cGold : ((r3 < 0.80) ? cRose : cPure), 0.0);
                 } else if (e.kind == EV_NPC_DEATH) {
-                    // Randomized kinetic blast: ash flakes, bronze-steel plates, crimson crests & sparks flying forward!
+                    // Cohesive fiery detonation: charred soot/ash flakes + molten fire cinders + scorched steel shards!
                     float jetSeed = fract(sin(dot(floor(e.pos * 0.5), vec2(41.13, 93.71))) * 43758.5453) * 6.2831853;
-                    float jetAng = jetSeed + floor(r0 * 5.0) * 1.256637 + (r1 - 0.5) * 0.72;
-                    vec2 scatterDir = (r2 < 0.58) ? vec2(cos(jetAng), sin(jetAng)) : randDir;
-                    float speed = 42.0 + pow(r2, 0.65) * 235.0;
-                    pt.pos = spawnArena + scatterDir * (e.radius * (0.10 + 0.46 * r1));
-                    pt.vel = scatterDir * speed + e.dir * (75.0 + 120.0 * r3);
-                    pt.z = 6.0 + 20.0 * r1;
-                    pt.vz = 68.0 + 148.0 * r2;
-                    pt.maxLife = 0.58 + 0.72 * r3;
+                    float jetAng = jetSeed + floor(r0 * 5.0) * 1.256637 + (r1 - 0.5) * 0.65;
+                    vec2 scatterDir = (r2 < 0.64) ? vec2(cos(jetAng), sin(jetAng)) : randDir;
+                    float speed = 38.0 + pow(r2, 0.70) * 195.0;
+                    pt.pos = spawnArena + scatterDir * (e.radius * (0.08 + 0.38 * r1));
+                    pt.vel = scatterDir * speed + e.dir * (60.0 + 105.0 * r3);
+                    pt.z = 6.0 + 18.0 * r1;
+                    pt.vz = 58.0 + 125.0 * r2;
+                    pt.maxLife = 0.48 + 0.58 * r3;
                     pt.life = pt.maxLife;
-                    if (r3 < 0.34) {
-                        // Light drifting enemy ashes that settle randomly over a wide footprint!
-                        pt.color = vec4(vec3(0.36 + 0.20 * r1, 0.34 + 0.18 * r1, 0.32 + 0.16 * r1), float(MAT_ASH));
-                    } else if (r3 < 0.60) {
-                        pt.color = vec4(mix(vec3(0.55, 0.44, 0.34), vec3(0.76, 0.62, 0.44), r1), float(MAT_ARMOR_SHARD));
-                    } else if (r3 < 0.84) {
-                        pt.color = vec4(vec3(0.92, 0.12, 0.14), float(MAT_ARMOR_SHARD));
+                    if (r3 < 0.42) {
+                        // Dark charcoal & warm grey ash flakes settling organically
+                        pt.color = vec4(vec3(0.26 + 0.16 * r1, 0.24 + 0.15 * r1, 0.23 + 0.14 * r1), float(MAT_ASH));
+                    } else if (r3 < 0.74) {
+                        // Molten fiery embers (deep red -> burning orange, cohesive fire look!)
+                        pt.color = vec4(clamp(fireColour(0.16 + 0.62 * r1) * 0.76, 0.0, 1.0), float(MAT_EMBER));
+                    } else if (r3 < 0.88) {
+                        // Burnt bronze armor fragments
+                        pt.color = vec4(mix(vec3(0.40, 0.29, 0.20), vec3(0.58, 0.42, 0.26), r1), float(MAT_ARMOR_SHARD));
                     } else {
-                        pt.color = vec4(vec3(1.0, 0.62, 0.14), float(MAT_EMBER));
+                        // Scorched deep crimson crest remnants
+                        pt.color = vec4(vec3(0.68, 0.08, 0.09), float(MAT_ARMOR_SHARD));
                     }
                 } else if (e.kind == EV_ROCK_DESTROY) {
                     // Shattered rune monolith: stone blocks + emerald moss + glittering amber crystal shards!

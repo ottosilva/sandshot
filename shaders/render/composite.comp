@@ -642,6 +642,17 @@ vec4 evalAtlasEntity(
     ivec2 cell = ivec2(0, 0);
     bool isHero = (e.kind == 0u);
     bool isBackFacing = (e.facing.y < -0.35);
+    bool isDying = (!isHero && (e.flags & 512u) != 0u);
+    float deathT = isDying ? (float((e.flags >> 10u) & 255u) / 255.0) : 0.0;
+    if (isDying) {
+        // Stage 1-2 kinetic stagger: violent recoil lean + high-frequency impact shiver!
+        float recoil = sin(min(deathT / 0.38, 1.0) * 1.5708);
+        float shiver = sin(deathT * 92.0) * (1.8 * (1.0 - deathT));
+        ftx -= recoil * max(tz, 0.0) * 0.22 - shiver;
+        // Slight vertical hit-jolt squash during initial impact, then slight lift before detonation
+        float joltY = (deathT < 0.28) ? (-sin(deathT / 0.28 * 3.14159) * 2.4) : ((deathT - 0.28) * 3.2);
+        tz -= joltY;
+    }
 
     if (isHero) {
         bool casting = (e.flags & 1u) != 0u;
@@ -798,6 +809,33 @@ vec4 evalAtlasEntity(
         }
     }
 
+    // 5. Pixel-Voxel Hit-Flash & Incandescent Burn-Through Dissolve for Dying Lancers!
+    // (Silky additive kinetic shock-ring & fiery detonation bloom run right after depth sort.)
+    if (isDying && alb.a > 0.32) {
+        float seedF = float((e.flags >> 2u) & 63u);
+        vec2 torsoRel = vec2(tx, tz - 19.0);
+        float dTorso = length(torsoRel);
+        float coreBias = 1.0 - clamp(dTorso / 24.0, 0.0, 1.0);
+        float burnN = valueNoise(vec2(ftx + 32.0, tz + 8.0) * 0.30 + vec2(seedF * 5.7, 2.3)) * 0.66
+                    + coreBias * 0.34;
+        float dissolve = smoothstep(0.24, 0.90, deathT);
+        if (burnN < dissolve) {
+            alb = vec4(0.0);
+            emMask = 0.0;
+        } else {
+            float hitFlash = smoothstep(0.30, 0.0, deathT);
+            float edgeBand = 1.0 - smoothstep(0.0, 0.28, burnN - dissolve);
+            float charAmt = smoothstep(0.18, 0.68, deathT);
+            vec3 charred = mix(alb.rgb, vec3(0.025, 0.018, 0.020), charAmt * 0.82);
+            vec3 edgeFire = fireColour(clamp(0.45 + 0.55 * edgeBand, 0.0, 1.0)) * (1.55 + 0.85 * edgeBand);
+            vec3 col = mix(charred, edgeFire, edgeBand * smoothstep(0.14, 0.36, deathT));
+            col = mix(col, vec3(2.85, 2.25, 1.25), hitFlash * 0.92);
+            alb.rgb = col;
+            emMask = max(emMask, max(hitFlash, edgeBand * smoothstep(0.14, 0.36, deathT)));
+            if (hitFlash > 0.25 || edgeBand > 0.35) matTag = 1.0;
+        }
+    }
+
     return alb;
 }
 
@@ -902,6 +940,12 @@ vec3 shadeAtlasEntity(
         float spec = pow(max(0.0, dot(nrm, keyD)), 6.0);
         outEmissive = max(0.75, emBoost);
         return baseCol * (0.95 + 0.85 * emBoost) + vec3(1.5, 1.0, 1.1) * spec * 0.55;
+    }
+
+    // Pure HDR emissive bursts (impact flash, molten burn rim, detonation core) bypass dim diffuse attenuation!
+    if (matTag >= 0.96 && emBoost > 0.20) {
+        outEmissive = emBoost;
+        return baseCol;
     }
 
     // 4-step cel directional twilight key light + warm perimeter brazier fill + dynamic combat light!
@@ -1734,6 +1778,52 @@ void main() {
             }
             // Characters only contribute their true emissive elements (visor, eyes, gems, Awakened trim) to bloom!
             bloomMask = mix(bloomMask, bestEm, bestCol.a);
+        }
+    }
+
+    // 4a. Silky Additive HDR Kinetic Impact Shock-Ring (Stage 1) & Smooth Fiery Detonation (Stage 3)!
+    for (uint si = 0u; si < tileSpriteCount; ++si) {
+        GpuEntity e = entities[sTileSprites[si]];
+        if (e.kind != 1u || (e.flags & 512u) == 0u) continue;
+        float deathT = float((e.flags >> 10u) & 255u) / 255.0;
+        float seedF  = float((e.flags >> 2u) & 63u);
+        float dInvD;
+        vec2 tUv = projectArenaToScreenUv(e.pos, 16.5, dInvD);
+        vec2 dT = vec2((suv.x - tUv.x) * uParams.arenaWidth  / (kCamScaleX * dInvD),
+                       (suv.y - tUv.y) * uParams.arenaHeight / (kCamLiftZ  * dInvD));
+        float rSq = dot(dT, dT);
+        if (rSq > 34.0 * 34.0) continue;
+        float rD = sqrt(rSq);
+
+        // Stage 1 (0.00..0.38): crisp kinetic impact flash + expanding hit shock-ring!
+        if (deathT < 0.38) {
+            float p1 = deathT / 0.38;
+            float ringR = mix(3.5, 22.0, sqrt(p1));
+            float ring = smoothstep(3.0, 0.0, abs(rD - ringR)) * (1.0 - p1);
+            float core = exp(-rSq / 52.0) * (1.0 - p1);
+            vec3 impC = mix(vec3(2.4, 0.92, 0.16), vec3(3.2, 2.75, 1.75), core);
+            hdr += impC * (ring * 1.15 + core * 1.25);
+            bloomMask = max(bloomMask, clamp(ring + core, 0.0, 1.0));
+        }
+
+        // Stage 3 (0.50..1.00): smooth fiery detonation core + irregular expanding blast wave!
+        if (deathT > 0.50) {
+            float p3 = clamp((deathT - 0.50) / 0.50, 0.0, 1.0);
+            float ang = atan(dT.y, dT.x);
+            float wob = 0.80 + 0.22 * sin(ang * 4.0 + seedF) + 0.14 * cos(ang * 6.0 - seedF * 1.7);
+            float blastR = mix(5.0, 29.0, pow(p3, 0.62)) * wob;
+            float normR = rD / max(blastR, 1.0);
+            if (normR < 1.15) {
+                float env = sin(p3 * 3.14159265);
+                float coreF = exp(-(normR * normR) * 2.8) * env;
+                float shock = smoothstep(0.28, 0.0, abs(normR - 0.84)) * (1.0 - p3);
+                float smoke = smoothstep(1.12, 0.35, normR) * smoothstep(0.25, 0.85, p3) * (1.0 - p3) * 0.42;
+                hdr = mix(hdr, vec3(0.05, 0.04, 0.045), smoke);
+                float temp = clamp((1.0 - normR * 0.85) * (1.15 - p3 * 0.55), 0.0, 1.0);
+                vec3 fCol = fireColour(temp) * (1.45 + 0.75 * coreF);
+                hdr += fCol * (coreF * 1.15 + shock * 0.95);
+                bloomMask = max(bloomMask, clamp((coreF + shock) * 0.95, 0.0, 1.0));
+            }
         }
     }
 

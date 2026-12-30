@@ -30,7 +30,7 @@ void writeSand(ivec2 c, ivec2 dim, uint val) {
 bool isInert(uint m)     { return (m == MAT_CLIFF || m == MAT_SKULL); }
 bool isAnchored(uint m)  { return isInert(m) || m == MAT_WATER || m == MAT_STONE_TILE || m == MAT_RUNE || m == MAT_SHORE; }
 bool isFlammable(uint m) { return (m == MAT_GRASS || m == MAT_BUSH || m == MAT_MOSS); }
-bool isLoose(uint m)     { return (m == MAT_FIRE || m == MAT_EMBER || m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER); }
+bool isLoose(uint m)     { return (m == MAT_EMBER || m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER); }
 
 // Organic non-circular blast distance: unique per impact, directional cone + jagged splatter lobes!
 float organicBlastNormD(vec2 arenaPos, vec2 center, vec2 blastDir, float baseR) {
@@ -92,15 +92,15 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
         }
 
         if (e.kind == EV_FIREBALL_TRAIL || e.kind == EV_VOLLEY_TRAIL) {
-            if (normD < 0.72) {
+            if (normD < 0.52) {
                 if (mat == MAT_WATER) {
                     // Boiling water -> injects bright steam into Navier-Stokes!
                     return packCell(MAT_WATER, 225u, shade, aux, 1u);
                 } else if (mat == MAT_STONE_TILE) {
                     // Stone tiles keep their carved geometry and glow hot briefly!
-                    return packCell(MAT_STONE_TILE, uint(clamp((1.0 - normD) * 210.0, 70.0, 220.0)), shade, aux, 1u);
-                } else if (rnd < (e.kind == EV_FIREBALL_TRAIL ? 0.52 : 0.28)) {
-                    uint h = uint(clamp((1.0 - normD) * 235.0 + 40.0 * rnd, 90.0, 255.0));
+                    return packCell(MAT_STONE_TILE, uint(clamp((1.0 - normD) * 190.0, 60.0, 200.0)), shade, aux, 1u);
+                } else if (rnd < (e.kind == EV_FIREBALL_TRAIL ? 0.34 : 0.24)) {
+                    uint h = uint(clamp((1.0 - normD) * 215.0 + 35.0 * rnd, 85.0, 240.0));
                     return packCell(MAT_FIRE, h, shade, aux, 1u);
                 }
             }
@@ -401,16 +401,16 @@ void main() {
     vec2 fluidVel = texture(sVel0, clamp(fuv, vec2(0.001), vec2(0.999))).xy;
     float fluidSpeedSq = dot(fluidVel, fluidVel);
 
-    if (anyActive || fluidSpeedSq > 1.80) {
+    if (anyActive || fluidSpeedSq > 3.20) {
         v[0] = evolveCell(v[0], maxFireHeat, maxElecHeat, anyWater, r0, dtScale);
         v[1] = evolveCell(v[1], maxFireHeat, maxElecHeat, anyWater, r1, dtScale);
         v[2] = evolveCell(v[2], maxFireHeat, maxElecHeat, anyWater, r2, dtScale);
         v[3] = evolveCell(v[3], maxFireHeat, maxElecHeat, anyWater, r3, dtScale);
 
-        // Directional fluid-coupled advection: footsteps & ambient wind gusts sweep & part ashes/embers!
-        if (fluidSpeedSq > 1.80) {
+        // Directional fluid-coupled advection: footsteps & blast wakes kick loose ashes/shards without smearing fire!
+        if (fluidSpeedSq > 3.20) {
             float fluidSpeed = sqrt(fluidSpeedSq);
-            float prob = clamp((fluidSpeed - 1.15) * 0.14 * dtScale, 0.0, 0.86);
+            float prob = clamp((fluidSpeed - 1.65) * 0.12 * dtScale, 0.0, 0.78);
 
             if (abs(fluidVel.x) > abs(fluidVel.y) * 0.45 && r0 < prob) {
                 bool moveRight = (fluidVel.x > 0.0);

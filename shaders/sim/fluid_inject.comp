@@ -59,14 +59,6 @@ void main() {
     vec2 arenaPos = fluidToArena(vec2(coord) + 0.5);
     float fluidScale = float(uParams.fluidWidth) / uParams.arenaWidth;
 
-    // 0. Gentle organic woodland breeze gusts (drifts fallen ashes, sways grass & Hero cape!)
-    {
-        float gustWave = smoothstep(0.32, 0.88, valueNoise(arenaPos * 0.0055 - vec2(uParams.time * 0.24, uParams.time * 0.11)));
-        float gustPulse = 0.35 + 0.65 * (0.5 + 0.5 * sin(uParams.time * 0.42 + arenaPos.y * 0.006));
-        vec2 breezeDir = vec2(0.86 + 0.24 * sin(uParams.time * 0.27), 0.32 + 0.34 * cos(uParams.time * 0.21));
-        vel += breezeDir * (2.6 * gustWave * gustPulse) * fluidScale;
-    }
-
     // 1. Continuous localized waterfall splash current & delicate mist (vulkan-fluid externalForce!)
     {
         vec2 dFall = arenaPos - vec2(238.0, 76.0);
@@ -148,21 +140,21 @@ void main() {
         if (e.kind == EV_FIREBALL_TRAIL) {
             vec2 perp = vec2(-e.dir.y, e.dir.x);
             float side = sign(dot(fromCenter, perp));
-            vel += (e.dir * 21.0 + perp * side * 7.5) * g * e.strength * fluidScale;
-            dye.rgb += vec3(2.4, 0.78, 0.14) * g * e.strength;
-            dye.a   += 1.25 * g * e.strength;
+            float gTight = exp(-(d * d) / (2.0 * (r * 0.42) * (r * 0.42)));
+            vel += (e.dir * 14.0 + perp * side * 4.5) * gTight * e.strength * fluidScale;
+            dye.rgb += vec3(1.85, 0.46, 0.07) * gTight * e.strength;
+            dye.a   += 0.72 * gTight * e.strength;
         } else if (e.kind == EV_VOLLEY_TRAIL) {
             vel += e.dir * 16.0 * g * e.strength * fluidScale;
             dye.rgb += vec3(1.9, 0.96, 0.20) * g * e.strength;
             dye.a   += 0.85 * g * e.strength;
         } else if (e.kind == EV_FIREBALL_EXPLODE || e.kind == EV_PLAYER_HIT) {
-            float turb = 0.45 + 0.95 * fbm(arenaPos * 0.065 + vec2(e.pos.x * 0.07, -e.pos.y * 0.07));
-            float fwd = 0.65 + 0.65 * max(dot(radial, e.dir), 0.0);
-            float ring = exp(-pow((distC - r * 0.48) / (r * 0.36), 2.0)) * turb;
-            vec2 tang = vec2(-radial.y, radial.x);
-            vel += (radial * 42.0 * (g + ring * 0.85) + e.dir * 26.0 * g + tang * 14.0 * (turb - 0.85)) * e.strength * fluidScale;
-            dye.rgb += mix(vec3(2.9, 0.78, 0.12), vec3(2.4, 1.35, 0.32), turb * 0.5) * (g * 0.85 + ring * 0.55) * fwd * e.strength;
-            dye.a   += 1.85 * (g + ring * 0.65) * turb * e.strength;
+            float turb = 0.50 + 0.85 * fbm(arenaPos * 0.075 + vec2(e.pos.x * 0.07, -e.pos.y * 0.07));
+            float fwd = 0.70 + 0.55 * max(dot(radial, e.dir), 0.0);
+            float ring = exp(-pow((distC - r * 0.46) / (r * 0.32), 2.0)) * turb;
+            vel += (radial * 28.0 * (g + ring * 0.65) + e.dir * 22.0 * g) * e.strength * fluidScale;
+            dye.rgb += mix(vec3(2.3, 0.52, 0.07), vec3(2.2, 0.96, 0.18), turb * 0.45) * (g * 0.72 + ring * 0.42) * fwd * e.strength;
+            dye.a   += 1.25 * (g + ring * 0.50) * turb * e.strength;
         } else if (e.kind == EV_CHAOS_EXPLOSION) {
             float ring = exp(-pow((distC - r * 0.62) / (r * 0.26), 2.0));
             float core = exp(-(distC * distC) / (2.0 * (r * 0.30) * (r * 0.30)));
@@ -205,9 +197,11 @@ void main() {
             dye.rgb += vec3(0.45, 0.38, 0.28) * (g + ring * 0.4) * e.strength;
             dye.a   += 1.65 * (g + ring * 0.45) * e.strength;
         } else if (e.kind == EV_NPC_DEATH) {
-            vel += (radial * 29.0 + e.dir * 12.0) * g * e.strength * fluidScale;
-            dye.rgb += vec3(1.9, 0.26, 0.14) * g * e.strength;
-            dye.a   += 1.65 * g * e.strength;
+            float turb = 0.48 + 0.88 * fbm(arenaPos * 0.07 + vec2(e.pos.y * 0.08, e.pos.x * 0.05));
+            float ring = exp(-pow((distC - r * 0.52) / (r * 0.34), 2.0)) * turb;
+            vel += (radial * 32.0 * (g + ring * 0.7) + e.dir * 18.0 * g) * e.strength * fluidScale;
+            dye.rgb += mix(vec3(1.95, 0.34, 0.05), vec3(0.42, 0.16, 0.10), smoothstep(0.25, 0.90, distC / max(r, 1.0))) * (g + ring * 0.55) * e.strength;
+            dye.a   += 1.75 * (g + ring * 0.65) * turb * e.strength;
         } else if (e.kind == EV_WATER_EVAPORATE) {
             // Instant billowing white steam eruption where Chaos R flash-boils the water channel!
             if (distC < r * 1.12 && evalWaterSdf(arenaPos) < 8.0) {
@@ -245,10 +239,10 @@ void main() {
                 dye.a   += 1.35 * (fg + fring * 0.55) * e.strength;
             }
         } else if (e.kind == EV_FOOTSTEP) {
-            // Running feet kick loose ashes & dust outward in a tactile wake!
-            vel += (e.dir * 11.5 + radial * 12.0) * g * e.strength * fluidScale;
-            dye.rgb += vec3(0.14, 0.13, 0.10) * g * e.strength;
-            dye.a   += 0.26 * g * e.strength;
+            // Running feet & skidding knocked-back enemies kick loose ashes outward in a crisp local wake!
+            vel += (e.dir * 8.0 + radial * 9.5) * g * e.strength * fluidScale;
+            dye.rgb += vec3(0.11, 0.10, 0.08) * g * e.strength;
+            dye.a   += 0.20 * g * e.strength;
         }
     }
 
