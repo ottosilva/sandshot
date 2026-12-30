@@ -1,0 +1,770 @@
+#version 460
+#include "common/types.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// ============================================================================
+// High-Detail HD-2D Pixel-Voxel Sprite Atlas Baker (1024x512 = 16x8 cells of 64x64)
+// Baked ONCE at startup into:
+//   uSpriteAlbedo (RGBA8): sRGB-encoded albedo + alpha coverage
+//   uSpriteNormal (RGBA8): RG = normal.xy [-1..1]->[0..1], B = emissiveMask, A = matTag
+//     matTag: 0.00 = outline, 0.25 = cloth/leather, 0.50 = steel/bronze,
+//             0.75 = gold/solar-crest (shifts to electric cyan when Awakened!), 1.00 = pure emissive
+//
+// Atlas Cell Layout (16 cols x 8 rows, each cell 64x64 with origin at (32, 8)):
+//   Row 0: Hero Run 8f Front-3/4 (cols 0..7)  | Hero Run 8f Side (cols 8..15)
+//   Row 1: Hero Run 8f Back-3/4  (cols 0..7)  | Hero Idle 4f SE (8..11) | Hero Idle 4f NE (12..15)
+//   Row 2: Hero Cast Q 3f SE (0..2) | Q 3f NE (3..5) | Cast W 3f (6..8) | Cast R 4f (9..12) | Flash E 3f (13..15)
+//   Row 3: Lancer Var 0 (Crested Hoplite)   Run 8f SE (0..7) | Run 8f NE (8..15)
+//   Row 4: Lancer Var 1 (Hooded Penitent)   Run 8f SE (0..7) | Run 8f NE (8..15)
+//   Row 5: Lancer Var 2 (Horned Executioner) Run 8f SE (0..7) | Run 8f NE (8..15)
+//   Row 6: Faceted Ruby Heart 8f Spin (0..7) | Perimeter Iron Brazier Bowl (col 8)
+//   Row 7: Hero Run 8f Front-S (cols 0..7)   | Hero Run 8f Back-N (cols 8..15)
+// ============================================================================
+
+struct PixOut {
+    vec3 col;   // linear albedo
+    float a;    // 0 or 1
+    vec2 nxy;   // normal xy in [-1, 1]
+    float em;   // emissive 0..1
+    float tag;  // material tag 0..1
+};
+
+PixOut emptyPix() {
+    PixOut o;
+    o.col = vec3(0.0);
+    o.a = 0.0;
+    o.nxy = vec2(0.0);
+    o.em = 0.0;
+    o.tag = 0.0;
+    return o;
+}
+
+float sdBox2D(vec2 p, vec2 b) {
+    vec2 d = abs(p) - b;
+    return length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0);
+}
+
+float sdCapsule2D(vec2 p, vec2 a, vec2 b, float r) {
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+    return length(pa - ba * h) - r;
+}
+
+float sdEllipseApprox(vec2 p, vec2 r) {
+    vec2 q = p / max(r, vec2(0.01));
+    return (length(q) - 1.0) * min(r.x, r.y);
+}
+
+void paintShape(inout PixOut o, float d, vec2 rel, vec2 rad, vec3 col, float em, float tag) {
+    if (d <= 0.0) {
+        vec2 n = clamp(rel / max(rad, vec2(0.5)), vec2(-0.92), vec2(0.92));
+        // Subtle 4-step tactile bevel in albedo so sprites read crisply even before dynamic lighting
+        float bevel = 0.86 + 0.14 * clamp(-n.x * 0.45 + n.y * 0.55 + 0.35, 0.0, 1.0);
+        o.col = col * bevel;
+        o.a   = 1.0;
+        o.nxy = n;
+        o.em  = em;
+        o.tag = tag;
+    }
+}
+
+void paintSeg(inout PixOut o, vec2 p, vec2 a, vec2 b, float r, vec3 col, float em, float tag) {
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+    vec2 diff = pa - ba * h;
+    float d = length(diff) - r;
+    if (d <= 0.0) {
+        vec2 n = clamp(diff / max(r, 0.5), vec2(-0.92), vec2(0.92));
+        float bevel = 0.86 + 0.14 * clamp(-n.x * 0.4 + n.y * 0.6 + 0.3, 0.0, 1.0);
+        o.col = col * bevel;
+        o.a   = 1.0;
+        o.nxy = n;
+        o.em  = em;
+        o.tag = tag;
+    }
+}
+
+// ============================================================================
+// HERO: Arcane Solar Sentinel Knight (faithful to concept sheet, ~42 px tall!)
+// viewMode: 0=Front-S, 1=Front-3/4 (SE), 2=Side (E), 3=Back-3/4 (NE), 4=Back-N
+// poseMode: 0=Run, 1=Idle, 2=CastQ, 3=CastW, 4=CastR, 5=FlashE
+// ============================================================================
+PixOut evalHero(vec2 p, int viewMode, int poseMode, int frameIdx) {
+    PixOut o = emptyPix();
+
+    // Rich calibrated linear palette (grounded cobalt-steel so it pops in calm AND chaos!)
+    vec3 steelDark = vec3(0.048, 0.088, 0.165);
+    vec3 steelMid  = vec3(0.145, 0.240, 0.375);
+    vec3 steelHi   = vec3(0.300, 0.420, 0.550);
+    vec3 cobaltDk  = vec3(0.018, 0.052, 0.195);
+    vec3 cobalt    = vec3(0.045, 0.140, 0.450);
+    vec3 cobaltLin = vec3(0.040, 0.250, 0.420);
+    vec3 goldDark  = vec3(0.280, 0.155, 0.025);
+    vec3 gold      = vec3(0.680, 0.420, 0.068);
+    vec3 ivory     = vec3(0.460, 0.440, 0.390);
+    vec3 visorCyan = vec3(0.18, 0.92, 1.00);
+    vec3 fireGlow  = vec3(1.00, 0.52, 0.08);
+
+    bool isBack = (viewMode == 3 || viewMode == 4);
+    bool isSide = (viewMode == 2);
+    bool isFrontPure = (viewMode == 0);
+    bool isBackPure  = (viewMode == 4);
+
+    // Horizontal foreshortening & facing offset by view
+    float turnX = isFrontPure ? 0.0 : (isBackPure ? 0.0 : (isSide ? 1.0 : 0.62));
+    float frontSign = isBack ? -1.0 : 1.0;
+
+    // Animation kinematics
+    float phase = float(frameIdx) * (6.2831853 / 8.0);
+    float stride = 0.0;
+    float bob = 0.0;
+    float lean = 0.0;
+    float capeSway = 0.0;
+    float crouch = 0.0;
+
+    if (poseMode == 0) { // Run (8f)
+        stride = sin(phase);
+        bob = abs(cos(phase)) * 2.1;
+        lean = 2.0 * turnX;
+        capeSway = sin(phase - 0.9) * 2.8 + 4.0 * turnX;
+    } else if (poseMode == 1) { // Idle (4f)
+        float ip = float(frameIdx) * (6.2831853 / 4.0);
+        bob = sin(ip) * 0.75;
+        capeSway = sin(ip) * 1.1 + 1.4 * turnX;
+    } else if (poseMode == 2) { // Cast Q (3f: coil -> thrust -> recover)
+        float t = float(frameIdx) / 2.0;
+        lean = mix(-1.8, 3.4, t) * max(turnX, 0.5);
+        stride = mix(-0.4, 0.75, t);
+        bob = (frameIdx == 1) ? 1.2 : 0.0;
+        capeSway = mix(1.0, 5.5, t);
+    } else if (poseMode == 3) { // Cast W fan sweep (3f)
+        float t = float(frameIdx) / 2.0;
+        lean = mix(-1.2, 2.8, t);
+        stride = 0.45;
+        capeSway = 3.5 + t * 3.0;
+    } else if (poseMode == 4) { // Cast R ground slam (4f)
+        if (frameIdx == 0)      { crouch = 2.5; bob = 2.0; capeSway = 2.0; }
+        else if (frameIdx == 1) { crouch = 6.5; lean = 2.5; capeSway = 6.5; }
+        else if (frameIdx == 2) { crouch = 5.5; lean = 3.0; capeSway = 8.0; }
+        else                    { crouch = 1.8; lean = 1.0; capeSway = 4.0; }
+    } else if (poseMode == 5) { // Flash E aerodynamic dash (3f)
+        lean = 4.8;
+        stride = 0.9;
+        bob = 2.2;
+        capeSway = 8.5;
+    }
+
+    vec2 hip = vec2(lean * 0.35, 13.0 + bob - crouch * 0.55);
+    vec2 chest = vec2(lean * 0.85, 22.0 + bob - crouch * 0.75);
+    vec2 headC = vec2(lean * 1.15, 32.5 + bob - crouch * 0.85);
+
+    // 1. Flowing Torn Royal-Cobalt Cape behind hero (drawn FIRST when facing front!)
+    if (!isBack) {
+        vec2 cTop = chest + vec2(-3.2 * turnX, 2.5);
+        vec2 cBot = vec2(cTop.x - 5.2 - capeSway * 0.85, 3.5 + bob * 0.4);
+        float tCape = clamp((cTop.y - p.y) / max(cTop.y - cBot.y, 1.0), 0.0, 1.0);
+        float capeMidX = mix(cTop.x, cBot.x, tCape) - sin(tCape * 3.14159) * (1.8 + capeSway * 0.25);
+        float capeHalfW = mix(5.8 - 1.5 * turnX, 8.2, tCape);
+        float hemCut = sin((p.x - capeMidX) * 0.95) * 1.4;
+        if (p.y <= cTop.y && p.y >= cBot.y + hemCut && abs(p.x - capeMidX) < capeHalfW) {
+            bool isHem = (p.y < cBot.y + hemCut + 1.8);
+            bool isFold = (sin((p.x - capeMidX) * 1.15 + tCape * 2.2) > 0.42);
+            vec3 cc = isHem ? gold : (isFold ? cobaltLin : cobaltDk);
+            float ct = isHem ? 0.75 : 0.25;
+            paintShape(o, -1.0, vec2(p.x - capeMidX, (p.y - cTop.y) * 0.25), vec2(capeHalfW, 8.0), cc, 0.0, ct);
+        }
+    }
+
+    // 2. Back Shield (in front views when turned sideways, kite shield sits on off-hand left flank!)
+    vec2 shCenter = chest + vec2(-7.8 * max(turnX, 0.75) - (isFrontPure ? 1.5 : 0.0), -2.0);
+    if (isSide) shCenter = chest + vec2(-5.5, -1.5);
+    if (!isBack && !isSide) {
+        vec2 sp = p - shCenter;
+        float shW = (sp.y < 0.0) ? max(0.0, 5.8 + sp.y * 0.56) : 5.8;
+        float dSh = max(abs(sp.x) - shW, max(sp.y - 6.8, -8.5 - sp.y));
+        if (dSh <= 0.0) {
+            bool border = (abs(sp.x) > shW - 1.5 || sp.y > 5.3 || sp.y < -6.8);
+            float sr = length(sp - vec2(0.0, -0.4));
+            float sa = atan(sp.y + 0.4, sp.x);
+            float sunRays = 0.5 + 0.5 * cos(sa * 8.0);
+            bool emblem = (sr < 2.1) || (sr < 4.2 && sunRays > 0.72);
+            vec3 sc = (border || emblem) ? gold : cobalt;
+            paintShape(o, dSh, sp, vec2(6.0, 7.5), sc, 0.0, (border || emblem) ? 0.75 : 0.50);
+        }
+    }
+
+    // 3. Articulated Armored Legs (far leg darkened for clean silhouette readability!)
+    float legSep = isSide ? 1.2 : (3.6 - 1.4 * turnX);
+    float sAmpX = (poseMode == 0) ? (5.2 * max(turnX, 0.35)) : (stride * 4.5);
+    float sLiftL = max(0.0, -stride) * 2.8;
+    float sLiftR = max(0.0,  stride) * 2.8;
+
+    vec2 hipL  = hip + vec2(-legSep, 0.0);
+    vec2 footL = vec2(hipL.x - stride * sAmpX, 1.5 + sLiftL);
+    vec2 kneeL = mix(hipL, footL, 0.50) + vec2(1.6 * turnX, 0.5);
+
+    vec2 hipR  = hip + vec2( legSep, 0.0);
+    vec2 footR = vec2(hipR.x + stride * sAmpX, 1.5 + sLiftR);
+    vec2 kneeR = mix(hipR, footR, 0.50) + vec2(1.6 * turnX, 0.5);
+
+    // Draw far leg first
+    paintSeg(o, p, hipL, kneeL, 2.5, steelDark, 0.0, 0.50);
+    paintSeg(o, p, kneeL, footL, 2.4, steelDark * 1.15, 0.0, 0.50);
+    paintShape(o, sdBox2D(p - (footL + vec2(0.8 * turnX, -0.4)), vec2(3.0, 1.6)), p - footL, vec2(3.2, 2.0), steelDark * 0.85, 0.0, 0.50);
+    paintShape(o, sdEllipseApprox(p - kneeL, vec2(2.3, 1.8)), p - kneeL, vec2(2.4, 2.0), goldDark, 0.0, 0.75);
+
+    // Draw near leg second
+    paintSeg(o, p, hipR, kneeR, 2.6, steelMid, 0.0, 0.50);
+    paintSeg(o, p, kneeR, footR, 2.5, steelMid * 1.10, 0.0, 0.50);
+    paintShape(o, sdBox2D(p - (footR + vec2(1.0 * turnX, -0.4)), vec2(3.2, 1.7)), p - footR, vec2(3.4, 2.0), steelDark, 0.0, 0.50);
+    paintShape(o, sdEllipseApprox(p - kneeR, vec2(2.4, 1.9)), p - kneeR, vec2(2.5, 2.0), gold, 0.0, 0.75);
+
+    // 4. Layered Waist Fauld & Split Ivory/Cobalt Tabard (z: 10..17)
+    {
+        vec2 tp = p - (hip + vec2(0.4 * turnX, 1.5));
+        float tabW = isSide ? 4.4 : 6.4;
+        float dTab = sdBox2D(tp, vec2(tabW, 4.2));
+        if (dTab <= 0.0) {
+            bool centerCloth = (abs(tp.x - 0.6 * turnX) < 2.6);
+            bool goldHem = (tp.y < -2.6 || abs(tp.y - 3.2) < 1.1);
+            vec3 tc = goldHem ? gold : (centerCloth ? ivory : cobalt);
+            paintShape(o, dTab, tp, vec2(tabW, 4.5), tc, 0.0, goldHem ? 0.75 : 0.25);
+        }
+    }
+
+    // 5. Keeled Steel-Blue Cuirass + Gold Trim + Glowing Cyan Chest Gem!
+    {
+        vec2 cp = p - chest;
+        float cw = isSide ? 5.2 : 7.4;
+        float taper = mix(0.76, 1.08, clamp((cp.y + 5.5) / 11.0, 0.0, 1.0));
+        float dTorso = sdBox2D(vec2(cp.x / taper, cp.y), vec2(cw, 6.2));
+        if (dTorso <= 0.0) {
+            bool belt = (cp.y < -4.2);
+            bool collar = (cp.y > 4.6 && abs(cp.x) < 4.6);
+            bool keel = (abs(cp.x - 0.8 * turnX) < 1.1 && cp.y > -3.5 && cp.y < 3.5);
+            vec3 col = belt || collar ? gold : (keel ? steelHi : steelMid);
+            // Ornate chest diamond trim
+            if (!isBack && abs(cp.x - 0.8 * turnX) + abs(cp.y - 0.8) < 2.6) {
+                col = gold;
+            }
+            paintShape(o, dTorso, cp, vec2(cw, 6.5), col, 0.0, (belt || collar) ? 0.75 : 0.50);
+            // Glowing cyan arcane heart gem on chest!
+            if (!isBack) {
+                float dGem = length(cp - vec2(0.8 * turnX, 0.8)) - 1.5;
+                if (dGem <= 0.0) {
+                    paintShape(o, dGem, cp - vec2(0.8 * turnX, 0.8), vec2(1.5, 1.5), visorCyan, 0.90, 1.00);
+                }
+            }
+        }
+    }
+
+    // 6. Asymmetrical Laminated Pauldrons (gold under-rim + steel-blue upper dome!)
+    {
+        float pOff = isSide ? 1.5 : 7.6;
+        vec2 pL = chest + vec2(-pOff + 1.0 * turnX, 3.6);
+        vec2 pR = chest + vec2( pOff - 0.6 * turnX, 3.9);
+
+        if (!isSide) {
+            float dPL = sdEllipseApprox(p - pL, vec2(4.4, 3.6));
+            if (dPL <= 0.0) {
+                bool rim = (p.y < pL.y - 1.4 || length((p - pL) / vec2(4.4, 3.6)) > 0.78);
+                paintShape(o, dPL, p - pL, vec2(4.4, 3.6), rim ? gold : steelMid, 0.0, rim ? 0.75 : 0.50);
+            }
+        }
+        // Dominant right casting shoulder pauldron (slightly larger & laminated!)
+        float dPR = sdEllipseApprox(p - pR, vec2(4.9, 4.0));
+        if (dPR <= 0.0) {
+            bool rim = (p.y < pR.y - 1.6 || abs(p.y - pR.y + 0.2) < 0.75);
+            paintShape(o, dPR, p - pR, vec2(4.9, 4.0), rim ? gold : steelHi, 0.0, rim ? 0.75 : 0.50);
+        }
+    }
+
+    // 7. Casting Forearm & Arcane Gauntlet (poses Q/W/R extend dynamically!)
+    {
+        vec2 shR = chest + vec2((isSide ? 1.5 : 7.0) - 0.5 * turnX, 1.8);
+        vec2 hand = shR + vec2(4.5 * max(turnX, 0.45), -4.5);
+        bool litGauntlet = false;
+        vec3 gCol = visorCyan;
+        if (poseMode == 2) { // Q thrust
+            float t = float(frameIdx) / 2.0;
+            hand = shR + mix(vec2(-2.0, 2.0), vec2(10.5, 1.5), t);
+            litGauntlet = (frameIdx >= 1);
+            gCol = fireGlow;
+        } else if (poseMode == 3) { // W sweep
+            float t = float(frameIdx) / 2.0;
+            hand = shR + vec2(mix(3.0, 10.0, t), mix(4.5, -2.5, t));
+            litGauntlet = true;
+            gCol = fireGlow;
+        } else if (poseMode == 4) { // R ground slam
+            hand = (frameIdx == 0) ? (shR + vec2(4.0, 8.5))
+                                   : (frameIdx <= 2 ? (hip + vec2(5.0, -7.5)) : (shR + vec2(7.0, 2.5)));
+            litGauntlet = (frameIdx >= 1);
+            gCol = fireGlow;
+        } else {
+            hand.y += stride * 1.6;
+            litGauntlet = !isBack;
+        }
+        vec2 elbow = mix(shR, hand, 0.48) + vec2(0.0, -1.6);
+        paintSeg(o, p, shR, elbow, 2.3, steelMid, 0.0, 0.50);
+        paintSeg(o, p, elbow, hand, 2.5, litGauntlet ? mix(steelHi, gCol, 0.45) : steelHi, litGauntlet ? 0.45 : 0.0, 0.50);
+        float dFist = length(p - hand) - 2.6;
+        if (dFist <= 0.0) {
+            paintShape(o, dFist, p - hand, vec2(2.6, 2.6), litGauntlet ? gCol : gold, litGauntlet ? 0.95 : 0.0, litGauntlet ? 1.00 : 0.75);
+        }
+    }
+
+    // 8. Upright Knight Helmet + Distinctive Radiant Golden Sunburst Crest + Glowing Cyan T-Visor!
+    {
+        vec2 hp = p - headC;
+
+        // Radiant 7-ray golden sunburst crest crowning the helmet (unmistakable hero signature!)
+        vec2 cp = hp - vec2(-0.5 * turnX, 2.2);
+        float cr = length(cp);
+        float ca = atan(cp.y, cp.x);
+        if (cp.y > -1.0 && cr > 4.2 && cr < 12.2) {
+            // 7 crisp solar spikes radiating from the crown arc
+            float spikeWave = pow(max(0.0, cos((ca - 1.5708) * 6.0)), 1.65);
+            float outerR = 7.4 + 4.4 * spikeWave;
+            if (cr <= outerR) {
+                bool innerBand = (cr < 7.1);
+                paintShape(o, cr - outerR, cp, vec2(10.0, 10.0), innerBand ? goldDark : gold, 0.18, 0.75);
+            }
+        }
+
+        // Main sculpted steel helmet dome
+        float dHead = sdEllipseApprox(hp, vec2(5.6, 6.0));
+        if (dHead <= 0.0) {
+            vec3 hCol = (hp.y > 2.2) ? steelHi : steelMid;
+            paintShape(o, dHead, hp, vec2(5.8, 6.2), hCol, 0.0, 0.50);
+
+            // Golden brow & nasal T-bar
+            float vx = hp.x - 1.5 * turnX * frontSign;
+            if (!isBack) {
+                if (abs(hp.y - 1.8) < 1.0 && abs(vx) < 4.5) {
+                    paintShape(o, -1.0, hp, vec2(5.5, 5.5), gold, 0.0, 0.75);
+                }
+                // Dark T-visor recess
+                bool visorH = (abs(hp.y - 0.1) < 1.35 && abs(vx) < 3.9);
+                bool visorV = (abs(vx) < 0.95 && hp.y < 0.8 && hp.y > -4.2);
+                if (visorH || visorV) {
+                    paintShape(o, -1.0, hp, vec2(4.0, 4.0), vec3(0.015, 0.028, 0.055), 0.0, 0.0);
+                }
+                // Glowing electric-cyan eye slit!
+                if (abs(hp.y - 0.15) < 0.95 && abs(vx) < 3.3 && abs(vx) > 0.55) {
+                    paintShape(o, -1.0, vec2(vx, hp.y), vec2(3.5, 1.2), visorCyan, 1.00, 1.00);
+                }
+                // Gold nose ridge separating the two eyes
+                if (abs(vx) < 0.65 && hp.y < 2.2 && hp.y > -2.8) {
+                    paintShape(o, -1.0, hp, vec2(3.0, 4.0), gold, 0.0, 0.75);
+                }
+            } else {
+                // Back of helmet: reinforced steel ridge + gold neck guard
+                if (abs(hp.x) < 1.1 && hp.y > -2.5) {
+                    paintShape(o, -1.0, hp, vec2(4.0, 5.0), gold, 0.0, 0.75);
+                }
+            }
+        }
+    }
+
+    // 9. In Back views (NE / N), draw the flowing Royal-Cobalt Cape WITH golden sun embroidery ON TOP of torso!
+    if (isBack) {
+        vec2 cTop = chest + vec2(0.0, 4.5);
+        vec2 cBot = vec2(cTop.x - capeSway * 0.75, 4.0 + bob * 0.4);
+        float tCape = clamp((cTop.y - p.y) / max(cTop.y - cBot.y, 1.0), 0.0, 1.0);
+        float capeMidX = mix(cTop.x, cBot.x, tCape) - sin(tCape * 3.14159) * (1.2 + capeSway * 0.20);
+        float capeHalfW = mix(7.2, 10.2, tCape);
+        float hemCut = sin((p.x - capeMidX) * 0.9) * 1.4;
+        if (p.y <= cTop.y && p.y >= cBot.y + hemCut && abs(p.x - capeMidX) < capeHalfW) {
+            bool isHem = (p.y < cBot.y + hemCut + 1.9);
+            bool isFold = (sin((p.x - capeMidX) * 1.1 + tCape * 2.4) > 0.48);
+            vec2 embP = p - vec2(capeMidX, mix(cTop.y, cBot.y, 0.48));
+            float er = length(embP);
+            bool sunEmb = (abs(er - 3.0) < 0.95) || (er < 4.8 && er > 2.2 && cos(atan(embP.y, embP.x) * 8.0) > 0.72);
+            vec3 cc = (isHem || sunEmb) ? gold : (isFold ? cobaltLin : cobalt);
+            paintShape(o, -1.0, vec2(p.x - capeMidX, (p.y - cTop.y) * 0.25), vec2(capeHalfW, 9.0), cc, 0.0, (isHem || sunEmb) ? 0.75 : 0.25);
+        }
+    }
+
+    // Side view shield drawn on top of near flank
+    if (isSide) {
+        vec2 sp = p - (chest + vec2(-2.2, -1.5));
+        float shW = (sp.y < 0.0) ? max(0.0, 4.6 + sp.y * 0.45) : 4.6;
+        float dSh = max(abs(sp.x) - shW, max(sp.y - 6.5, -8.2 - sp.y));
+        if (dSh <= 0.0) {
+            bool border = (abs(sp.x) > shW - 1.4 || sp.y > 5.0 || sp.y < -6.5);
+            float sr = length(sp - vec2(0.0, -0.4));
+            bool emblem = (sr < 2.2);
+            paintShape(o, dSh, sp, vec2(5.0, 7.2), (border || emblem) ? gold : cobalt, 0.0, (border || emblem) ? 0.75 : 0.50);
+        }
+    }
+
+    return o;
+}
+
+// ============================================================================
+// ENEMY LANCERS: 3 Distinct Visual Variants (identical height, mass & hitbox!)
+// variant: 0 = Crested Hoplite (bronze + tall crimson crest + round shield)
+//          1 = Hooded Penitent (dark steel hood + long crimson tabard + seals)
+//          2 = Horned Executioner (iron horns + spiked pauldrons + torn cape)
+// ============================================================================
+PixOut evalLancer(vec2 p, int variant, bool isBack, int frameIdx) {
+    PixOut o = emptyPix();
+
+    vec3 bronzeDk  = vec3(0.145, 0.095, 0.055);
+    vec3 bronzeMid = vec3(0.360, 0.235, 0.120);
+    vec3 bronzeHi  = vec3(0.540, 0.380, 0.195);
+    vec3 ironDk    = vec3(0.055, 0.060, 0.075);
+    vec3 ironMid   = vec3(0.155, 0.168, 0.195);
+    vec3 ironHi    = vec3(0.275, 0.295, 0.330);
+    vec3 crimsonDk = vec3(0.200, 0.012, 0.022);
+    vec3 crimson   = vec3(0.620, 0.028, 0.042);
+    vec3 ivory     = vec3(0.580, 0.530, 0.440);
+    vec3 eyeRed    = vec3(1.00, 0.14, 0.08);
+
+    // Variant base armor material
+    vec3 plateDk  = (variant == 0) ? bronzeDk  : ((variant == 1) ? ironDk  : mix(bronzeDk, ironDk, 0.55));
+    vec3 plateMid = (variant == 0) ? bronzeMid : ((variant == 1) ? ironMid : mix(bronzeMid, ironMid, 0.45));
+    vec3 plateHi  = (variant == 0) ? bronzeHi  : ((variant == 1) ? ironHi  : mix(bronzeHi, ironHi, 0.45));
+
+    float phase = float(frameIdx) * (6.2831853 / 8.0);
+    float stride = sin(phase);
+    float bob = abs(cos(phase)) * 2.0;
+    float lean = 2.6; // aggressive forward charge!
+
+    vec2 hip   = vec2(lean * 0.35, 11.5 + bob);
+    vec2 chest = vec2(lean * 0.90, 20.0 + bob);
+    vec2 headC = vec2(lean * 1.25, 29.2 + bob);
+
+    // Variant 2: Tattered short crimson cape streaming behind the Executioner!
+    if (variant == 2 && !isBack) {
+        vec2 cTop = chest + vec2(-3.5, 2.5);
+        float sway = 5.0 + sin(phase - 1.1) * 2.8;
+        vec2 cBot = vec2(cTop.x - 5.5 - sway, 7.5 + bob * 0.5);
+        float tc = clamp((cTop.y - p.y) / max(cTop.y - cBot.y, 1.0), 0.0, 1.0);
+        float mx = mix(cTop.x, cBot.x, tc);
+        float hw = mix(4.2, 6.2, tc);
+        float tat = sin((p.x - mx) * 1.4) * 1.6;
+        if (p.y <= cTop.y && p.y >= cBot.y + tat && abs(p.x - mx) < hw) {
+            paintShape(o, -1.0, vec2(p.x - mx, 0.0), vec2(hw, 6.0), (p.y < cBot.y + 3.0) ? crimsonDk : crimson, 0.0, 0.25);
+        }
+    }
+
+    // Variant 0: Round bronze-and-crimson hoplite buckler held on back flank!
+    if (variant == 0 && !isBack) {
+        vec2 sc = chest + vec2(-7.0, -1.8);
+        float dSc = sdEllipseApprox(p - sc, vec2(5.2, 6.2));
+        if (dSc <= 0.0) {
+            float nr = length((p - sc) / vec2(5.2, 6.2));
+            bool rim = (nr > 0.74 || nr < 0.26);
+            paintShape(o, dSc, p - sc, vec2(5.2, 6.2), rim ? bronzeHi : crimson, 0.0, 0.50);
+        }
+    }
+
+    // 1. Sleek Athletic Running Legs (wide aggressive stride!)
+    vec2 hipL  = hip + vec2(-2.6, 0.0);
+    vec2 footL = vec2(hipL.x - stride * 5.6, 1.4 + max(0.0, -stride) * 3.0);
+    vec2 kneeL = mix(hipL, footL, 0.50) + vec2(1.8, 0.6);
+
+    vec2 hipR  = hip + vec2( 2.6, 0.0);
+    vec2 footR = vec2(hipR.x + stride * 5.6, 1.4 + max(0.0,  stride) * 3.0);
+    vec2 kneeR = mix(hipR, footR, 0.50) + vec2(1.8, 0.6);
+
+    paintSeg(o, p, hipL, kneeL, 2.2, plateDk, 0.0, 0.50);
+    paintSeg(o, p, kneeL, footL, 2.1, plateDk * 1.15, 0.0, 0.50);
+    paintShape(o, sdBox2D(p - (footL + vec2(0.8, -0.3)), vec2(2.8, 1.4)), p - footL, vec2(2.8, 1.8), ironDk, 0.0, 0.50);
+
+    paintSeg(o, p, hipR, kneeR, 2.3, plateMid, 0.0, 0.50);
+    paintSeg(o, p, kneeR, footR, 2.2, plateMid * 1.1, 0.0, 0.50);
+    paintShape(o, sdBox2D(p - (footR + vec2(1.0, -0.3)), vec2(2.9, 1.5)), p - footR, vec2(3.0, 1.8), ironDk, 0.0, 0.50);
+
+    // 2. Crimson Skirt / Long Penitent Tabard (z: 6..15)
+    {
+        float tabLen = (variant == 1) ? 5.6 : 3.6;
+        vec2 tp = p - (hip + vec2(0.6, 0.8 - (variant == 1 ? 1.5 : 0.0)));
+        float dTab = sdBox2D(tp, vec2(5.4, tabLen));
+        if (dTab <= 0.0) {
+            bool trim = (tp.y > tabLen - 1.3) || (variant == 1 && abs(tp.x) < 1.1 && tp.y < 1.5);
+            paintShape(o, dTab, tp, vec2(5.5, tabLen), trim ? bronzeHi : crimson, 0.0, trim ? 0.50 : 0.25);
+        }
+    }
+
+    // 3. Sculpted Tapered Armored Torso (V-shape athletic silhouette, NOT boxy!)
+    {
+        vec2 cp = p - chest;
+        float taper = mix(0.72, 1.08, clamp((cp.y + 5.0) / 10.0, 0.0, 1.0));
+        float dT = sdBox2D(vec2(cp.x / taper, cp.y), vec2(6.2, 5.4));
+        if (dT <= 0.0) {
+            bool sash = (cp.y < -3.6);
+            bool tabChest = (variant == 1 && abs(cp.x - 0.6) < 2.6);
+            vec3 tc = sash ? crimson : (tabChest ? crimson : plateMid);
+            // Subtle wax seal on Penitent chest
+            if (variant == 1 && !isBack && length(cp - vec2(0.8, 0.6)) < 1.6) tc = ivory;
+            paintShape(o, dT, cp, vec2(6.5, 5.8), tc, 0.0, tabChest ? 0.25 : 0.50);
+        }
+    }
+
+    // 4. Compact Shaped Pauldrons (sleek, NEVER bulky boxer globes!)
+    {
+        vec2 pL = chest + vec2(-6.0, 3.0);
+        vec2 pR = chest + vec2( 5.6, 3.2);
+        vec2 pRad = (variant == 2) ? vec2(3.8, 3.2) : vec2(3.4, 2.8);
+
+        float dPL = sdEllipseApprox(p - pL, pRad);
+        if (dPL <= 0.0) {
+            paintShape(o, dPL, p - pL, pRad, (variant == 0) ? crimson : plateMid, 0.0, 0.50);
+        }
+        float dPR = sdEllipseApprox(p - pR, pRad);
+        if (dPR <= 0.0) {
+            paintShape(o, dPR, p - pR, pRad, (variant == 0) ? crimson : plateHi, 0.0, 0.50);
+        }
+        // Variant 2: Crisp metallic shoulder spikes!
+        if (variant == 2) {
+            paintSeg(o, p, pL + vec2(-1.5, 1.5), pL + vec2(-4.5, 4.8), 1.1, ironHi, 0.0, 0.50);
+            paintSeg(o, p, pR + vec2( 1.5, 1.5), pR + vec2( 4.2, 4.8), 1.1, ironHi, 0.0, 0.50);
+        }
+    }
+
+    // 5. Bent Forearms gripping the spear shaft cleanly at chest level
+    {
+        vec2 armSh = chest + vec2(4.2, 1.2);
+        vec2 handF = chest + vec2(7.6, -2.6 + stride * 0.8);
+        paintSeg(o, p, armSh, handF, 1.85, plateMid, 0.0, 0.50);
+        paintShape(o, length(p - handF) - 1.9, p - handF, vec2(2.0, 2.0), ironDk, 0.0, 0.50);
+    }
+
+    // 6. Variant-Specific Helmet + Glowing Crimson Eyes!
+    {
+        vec2 hp = p - headC;
+
+        if (variant == 0) {
+            // Hoplite: Tall Sweeping Crimson Horsehair Crest!
+            vec2 crP = hp - vec2(-1.8, 4.4);
+            float dCrest = sdEllipseApprox(crP, vec2(6.5, 3.6));
+            if (dCrest <= 0.0 && hp.y > 1.5) {
+                paintShape(o, dCrest, crP, vec2(6.5, 3.6), (crP.y > 1.0) ? crimson : crimsonDk, 0.0, 0.25);
+            }
+        } else if (variant == 2) {
+            // Executioner: Short Curved Ivory-Iron Horns!
+            paintSeg(o, p, headC + vec2(-3.5, 2.5), headC + vec2(-7.0, 7.2), 1.35, ivory, 0.0, 0.50);
+            paintSeg(o, p, headC + vec2( 3.2, 2.5), headC + vec2( 6.6, 7.0), 1.35, ivory, 0.0, 0.50);
+        }
+
+        // Main helmet / Penitent pointed steel-cloth cowl
+        vec2 hRad = (variant == 1) ? vec2(5.6, 6.2) : vec2(4.9, 5.2);
+        float dH = sdEllipseApprox(hp, hRad);
+        if (variant == 1) {
+            // Pointed hood peak at top-back
+            float dPeak = sdCapsule2D(hp, vec2(-0.5, 2.5), vec2(-2.8, 6.8), 2.4);
+            dH = min(dH, dPeak);
+        }
+        if (dH <= 0.0) {
+            vec3 hc = (variant == 1) ? mix(ironDk, ironMid, clamp((hp.y + 4.0) / 9.0, 0.0, 1.0)) : plateHi;
+            paintShape(o, dH, hp, hRad, hc, 0.0, (variant == 1) ? 0.25 : 0.50);
+
+            if (!isBack) {
+                float vx = hp.x - 1.4;
+                bool visorH = (abs(hp.y - 0.1) < 1.45 && abs(vx) < 3.4);
+                bool visorV = (abs(vx) < 0.85 && hp.y < 0.6 && hp.y > -3.8);
+                if (visorH || visorV) {
+                    paintShape(o, -1.0, hp, vec2(4.0, 4.0), vec3(0.015, 0.008, 0.012), 0.0, 0.0);
+                }
+                // Vivid glowing red eyes!
+                if (abs(hp.y - 0.2) < 0.90 && abs(vx) < 2.9 && abs(vx) > 0.55) {
+                    paintShape(o, -1.0, vec2(vx, hp.y), vec2(3.0, 1.0), eyeRed, 1.00, 1.00);
+                }
+            }
+        }
+    }
+
+    // Back-view variant capes/shields on top of back
+    if (isBack) {
+        if (variant == 2) {
+            vec2 cTop = chest + vec2(0.0, 3.8);
+            float sway = 2.0 + sin(phase) * 2.2;
+            vec2 cBot = vec2(cTop.x - sway, 8.5 + bob * 0.4);
+            float tc = clamp((cTop.y - p.y) / max(cTop.y - cBot.y, 1.0), 0.0, 1.0);
+            float mx = mix(cTop.x, cBot.x, tc);
+            float hw = mix(5.8, 7.6, tc);
+            if (p.y <= cTop.y && p.y >= cBot.y && abs(p.x - mx) < hw) {
+                paintShape(o, -1.0, vec2(p.x - mx, 0.0), vec2(hw, 6.0), crimson, 0.0, 0.25);
+            }
+        } else if (variant == 0) {
+            vec2 sc = chest + vec2(-2.2, -0.5);
+            float dSc = sdEllipseApprox(p - sc, vec2(5.2, 5.8));
+            if (dSc <= 0.0) {
+                float nr = length((p - sc) / vec2(5.2, 5.8));
+                paintShape(o, dSc, p - sc, vec2(5.2, 5.8), (nr > 0.74 || nr < 0.24) ? bronzeHi : crimson, 0.0, 0.50);
+            }
+        }
+    }
+
+    return o;
+}
+
+// ============================================================================
+// FACETED RUBY HEART PICKUP (Row 6, cols 0..7: 8-frame 360-deg gem spin!)
+// ============================================================================
+PixOut evalHeartCell(vec2 p, int frameIdx) {
+    PixOut o = emptyPix();
+    // Center of heart in cell local coords (origin at (32, 8), so center is around (0, 24))
+    vec2 q = p - vec2(0.0, 24.0);
+    float spin = float(frameIdx) * (6.2831853 / 8.0);
+    float squeezeX = 0.74 + 0.26 * abs(cos(spin));
+    vec2 hq = vec2(abs(q.x) / squeezeX, q.y) / 14.5;
+    hq.y += 0.30;
+    float h = hq.x * hq.x + pow(hq.y - sqrt(max(hq.x, 0.0)) * 0.72, 2.0);
+
+    // Ornate Gold Claw Setting cradling bottom & flanks
+    if (h < 0.98 && h >= 0.72) {
+        vec3 goldSet = vec3(0.76, 0.50, 0.08);
+        vec2 gn = normalize(vec2(q.x, q.y) + vec2(1e-4));
+        paintShape(o, h - 0.98, gn * 4.0, vec2(4.0, 4.0), goldSet, 0.35, 0.75);
+    }
+
+    // Multi-faceted deep crimson-ruby gem interior!
+    if (h < 0.75) {
+        // Compute crisp angular crystal facets with distinct surface normals!
+        float fAng = atan(q.y - 1.5, q.x) + spin;
+        float sector = floor((fAng + 3.14159265) / (6.2831853 / 8.0));
+        float fRad = length(q * vec2(1.0 / squeezeX, 1.0));
+        bool tableFace = (fRad < 5.5 && q.y > -3.5 && q.y < 5.5);
+
+        float secAng = (sector + 0.5) * (6.2831853 / 8.0) - 3.14159265;
+        vec2 fn = tableFace ? vec2(-0.12, 0.25) : vec2(cos(secAng), sin(secAng)) * 0.72;
+        float glint = pow(max(0.0, dot(normalize(vec3(fn, 0.7)), normalize(vec3(-0.55, 0.65, 0.52)))), 4.0);
+
+        vec3 deepRuby   = vec3(0.32, 0.004, 0.032);
+        vec3 brightRuby = vec3(0.92, 0.014, 0.095);
+        vec3 ruby = mix(deepRuby, brightRuby, tableFace ? 0.85 : (0.35 + 0.65 * clamp(fn.y * 0.5 + 0.5, 0.0, 1.0)));
+        ruby += vec3(1.0, 0.55, 0.68) * glint * 0.85;
+
+        // Sharp upper-left specular sparkle
+        if (q.x < -1.0 && q.x > -7.0 && q.y > 2.0 && q.y < 7.5 && tableFace) {
+            ruby = vec3(1.0, 0.88, 0.92);
+        }
+
+        o.col = ruby;
+        o.a   = 1.0;
+        o.nxy = fn;
+        o.em  = tableFace ? 0.92 : (0.58 + 0.35 * glint);
+        o.tag = 1.00;
+    }
+
+    // Gold claw tips gripping the gem
+    vec2 clawL = vec2(-7.8 * squeezeX, -2.5);
+    vec2 clawR = vec2( 7.8 * squeezeX, -2.5);
+    vec2 clawB = vec2(0.0, -13.5);
+    paintSeg(o, q, clawL + vec2(-2.2, -3.0), clawL + vec2(0.8, 2.2), 1.3, vec3(0.86, 0.62, 0.12), 0.30, 0.75);
+    paintSeg(o, q, clawR + vec2( 2.2, -3.0), clawR + vec2(-0.8, 2.2), 1.3, vec3(0.86, 0.62, 0.12), 0.30, 0.75);
+    paintShape(o, sdEllipseApprox(q - clawB, vec2(2.6, 2.0)), q - clawB, vec2(2.6, 2.0), vec3(0.86, 0.62, 0.12), 0.30, 0.75);
+
+    return o;
+}
+
+// ============================================================================
+// PERIMETER IRON & STONE BRAZIER BOWL (Row 6, col 8)
+// ============================================================================
+PixOut evalBrazierCell(vec2 p) {
+    PixOut o = emptyPix();
+    vec3 stoneDk = vec3(0.09, 0.10, 0.11);
+    vec3 stoneHi = vec3(0.22, 0.23, 0.24);
+    vec3 ironDk  = vec3(0.045, 0.048, 0.055);
+    vec3 ironMid = vec3(0.14, 0.145, 0.16);
+    vec3 bronze  = vec3(0.45, 0.28, 0.09);
+
+    // Sculpted stone pedestal base (z: 0..6)
+    paintShape(o, sdBox2D(p - vec2(0.0, 2.8), vec2(8.5, 2.8)), p - vec2(0.0, 2.8), vec2(8.5, 2.8), stoneDk, 0.0, 0.50);
+    paintShape(o, sdBox2D(p - vec2(0.0, 6.2), vec2(6.5, 1.8)), p - vec2(0.0, 6.2), vec2(6.5, 1.8), stoneHi, 0.0, 0.50);
+
+    // Wrought-iron tripod legs & wide fire bowl (z: 6..15)
+    paintSeg(o, p, vec2(-5.5, 5.5), vec2(-8.2, 12.0), 1.6, ironDk, 0.0, 0.50);
+    paintSeg(o, p, vec2( 5.5, 5.5), vec2( 8.2, 12.0), 1.6, ironDk, 0.0, 0.50);
+    float bowlD = sdEllipseApprox(p - vec2(0.0, 12.2), vec2(10.8, 5.0));
+    if (bowlD <= 0.0 && p.y <= 14.5) {
+        bool band = (abs(p.y - 12.8) < 1.15);
+        paintShape(o, bowlD, p - vec2(0.0, 12.2), vec2(10.8, 5.0), band ? bronze : ironMid, 0.0, band ? 0.75 : 0.50);
+    }
+    // Glowing coal bed sitting right inside the bowl mouth (z: 12..16)!
+    float coalD = sdEllipseApprox(p - vec2(0.0, 14.2), vec2(8.2, 2.6));
+    if (coalD <= 0.0) {
+        float cr = length((p - vec2(0.0, 14.2)) / vec2(8.2, 2.6));
+        vec3 cCol = mix(vec3(1.0, 0.85, 0.28), vec3(0.85, 0.20, 0.02), cr);
+        paintShape(o, coalD, p - vec2(0.0, 14.2), vec2(8.2, 2.6), cCol, 0.95, 1.00);
+    }
+    return o;
+}
+
+PixOut dispatchCell(ivec2 cell, vec2 p) {
+    int cx = cell.x;
+    int cy = cell.y;
+
+    if (cy == 0) {
+        return (cx < 8) ? evalHero(p, 1, 0, cx) : evalHero(p, 2, 0, cx - 8);
+    }
+    if (cy == 1) {
+        if (cx < 8)  return evalHero(p, 3, 0, cx);
+        if (cx < 12) return evalHero(p, 1, 1, cx - 8);
+        return evalHero(p, 3, 1, cx - 12);
+    }
+    if (cy == 2) {
+        if (cx < 3)  return evalHero(p, 1, 2, cx);
+        if (cx < 6)  return evalHero(p, 3, 2, cx - 3);
+        if (cx < 9)  return evalHero(p, 1, 3, cx - 6);
+        if (cx < 13) return evalHero(p, 1, 4, cx - 9);
+        return evalHero(p, 1, 5, cx - 13);
+    }
+    if (cy == 3) return evalLancer(p, 0, cx >= 8, cx & 7);
+    if (cy == 4) return evalLancer(p, 1, cx >= 8, cx & 7);
+    if (cy == 5) return evalLancer(p, 2, cx >= 8, cx & 7);
+    if (cy == 6) {
+        if (cx < 8)  return evalHeartCell(p, cx);
+        if (cx == 8) return evalBrazierCell(p);
+        return emptyPix();
+    }
+    if (cy == 7) {
+        return (cx < 8) ? evalHero(p, 0, 0, cx) : evalHero(p, 4, 0, cx - 8);
+    }
+    return emptyPix();
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= 1024 || coord.y >= 512) return;
+
+    ivec2 cell = coord / 64;
+    ivec2 local = coord - cell * 64;
+    // Local pixel coordinates: x in [-32, 31], z in [-8, 55] (foot anchor at y = 8)
+    vec2 p = vec2(float(local.x) - 32.0, float(local.y) - 8.0);
+
+    PixOut cur = dispatchCell(cell, p);
+
+    // Crisp automatic 1-pixel dark pixel-art outline around every silhouette!
+    if (cur.a < 0.5) {
+        bool nearSolid =
+            (dispatchCell(cell, p + vec2( 1.0,  0.0)).a > 0.5) ||
+            (dispatchCell(cell, p + vec2(-1.0,  0.0)).a > 0.5) ||
+            (dispatchCell(cell, p + vec2( 0.0,  1.0)).a > 0.5) ||
+            (dispatchCell(cell, p + vec2( 0.0, -1.0)).a > 0.5);
+
+        if (nearSolid) {
+            vec3 outCol = (cell.y >= 3 && cell.y <= 5) ? vec3(0.018, 0.004, 0.008)
+                        : ((cell.y == 6 && cell.x < 8) ? vec3(0.006, 0.003, 0.010) : vec3(0.008, 0.014, 0.026));
+            cur.col = outCol;
+            cur.a   = 0.96;
+            cur.nxy = vec2(0.0, 0.0);
+            cur.em  = 0.0;
+            cur.tag = 0.0;
+        }
+    }
+
+    // Store gamma-encoded albedo in RGBA8 for maximum dark-tone precision (decoded by col*col in composite)
+    vec3 encCol = sqrt(clamp(cur.col, vec3(0.0), vec3(1.0)));
+    vec4 outA = vec4(encCol, cur.a);
+    vec4 outN = vec4(cur.nxy * 0.5 + 0.5, clamp(cur.em, 0.0, 1.0), clamp(cur.tag, 0.0, 1.0));
+
+    imageStore(uSpriteAlbedo, coord, outA);
+    imageStore(uSpriteNormal, coord, outN);
+}

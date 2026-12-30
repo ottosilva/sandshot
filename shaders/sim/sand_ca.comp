@@ -27,13 +27,14 @@ void writeSand(ivec2 c, ivec2 dim, uint val) {
     else                    imageStore(uSand0, c, uvec4(val, 0u, 0u, 0u));
 }
 
-bool isImmovable(uint m) { return (m == MAT_CLIFF || m == MAT_SKULL); }
-bool isFlammable(uint m) { return (m == MAT_GRASS || m == MAT_BUSH); }
-bool isLoose(uint m)     { return (m == MAT_FIRE || m == MAT_EMBER || m == MAT_ASH || m == MAT_WATER || m == MAT_ARMOR_SHARD); }
+bool isInert(uint m)     { return (m == MAT_CLIFF || m == MAT_SKULL); }
+bool isAnchored(uint m)  { return isInert(m) || m == MAT_WATER || m == MAT_STONE_TILE || m == MAT_RUNE || m == MAT_SHORE; }
+bool isFlammable(uint m) { return (m == MAT_GRASS || m == MAT_BUSH || m == MAT_MOSS); }
+bool isLoose(uint m)     { return (m == MAT_FIRE || m == MAT_EMBER || m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER); }
 
 uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCount) {
     uint mat = cellMat(cell);
-    if (isImmovable(mat)) return cell;
+    if (isInert(mat)) return cell;
 
     vec2 arenaPos = simToArena(vec2(coord) + 0.5);
     uint shade = cellShade(cell);
@@ -46,11 +47,38 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
         if (d > r * 1.45) continue;
         float normD = d / r;
 
+        // Water evaporation from Chaos R always takes absolute priority (independent of parallel sTileEmitters order!)
+        if (e.kind == EV_WATER_EVAPORATE && mat == MAT_WATER && normD < 1.02) {
+            uint h = uint(clamp(250.0 - normD * 35.0, 200.0, 255.0));
+            return packCell(MAT_SHORE, h, shade, aux, 1u);
+        }
+    }
+
+    for (uint ti = 0u; ti < tileEmitterCount; ++ti) {
+        GpuEmitter e = emitters[sTileEmitters[ti]];
+        float r = max(e.radius, 2.0);
+        float d = sdSegment(arenaPos, e.prevPos, e.pos);
+        if (d > r * 1.45) continue;
+        float normD = d / r;
+
+        // Sanctuary runes surge with luminous energy whenever magic passes near!
+        if (mat == MAT_RUNE) {
+            if (e.kind != EV_FOOTSTEP && normD < 1.35) {
+                uint surgeFlag = (e.kind == EV_REVIVE_EXPLOSION || e.kind == EV_RICOCHET_TRAIL) ? 2u : 1u;
+                return packCell(MAT_RUNE, 255u, shade, aux, surgeFlag);
+            }
+            continue;
+        }
+
         if (e.kind == EV_FIREBALL_TRAIL || e.kind == EV_VOLLEY_TRAIL) {
             if (normD < 0.72) {
                 if (mat == MAT_WATER) {
-                    return packCell(MAT_WATER, 220u, min(255u, shade + 40u), aux, 1u);
-                } else if (rnd < (e.kind == EV_FIREBALL_TRAIL ? 0.54 : 0.30)) {
+                    // Boiling water -> injects bright steam into Navier-Stokes!
+                    return packCell(MAT_WATER, 225u, shade, aux, 1u);
+                } else if (mat == MAT_STONE_TILE) {
+                    // Stone tiles keep their carved geometry and glow hot briefly!
+                    return packCell(MAT_STONE_TILE, uint(clamp((1.0 - normD) * 210.0, 70.0, 220.0)), shade, aux, 1u);
+                } else if (rnd < (e.kind == EV_FIREBALL_TRAIL ? 0.52 : 0.28)) {
                     uint h = uint(clamp((1.0 - normD) * 235.0 + 40.0 * rnd, 90.0, 255.0));
                     return packCell(MAT_FIRE, h, shade, aux, 1u);
                 }
@@ -58,80 +86,111 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
         } else if (e.kind == EV_FIREBALL_EXPLODE || e.kind == EV_PLAYER_HIT || e.kind == EV_CHAOS_EXPLOSION) {
             if (normD < 1.05) {
                 if (mat == MAT_WATER) {
-                    return packCell(MAT_WATER, 252u, 240u, aux, 1u);
-                } else if (normD < 0.48 && rnd < 0.88) {
+                    if (e.kind == EV_CHAOS_EXPLOSION) {
+                        return packCell(MAT_SHORE, 250u, shade, aux, 1u);
+                    }
+                    return packCell(MAT_WATER, 250u, shade, aux, 1u);
+                } else if (mat == MAT_STONE_TILE) {
+                    return packCell(MAT_STONE_TILE, uint(clamp((1.0 - normD) * 245.0, 90.0, 250.0)), shade, aux, 1u);
+                } else if (normD < 0.48 && rnd < 0.84) {
                     return packCell(MAT_SCORCH, uint(200.0 * (1.0 - normD)), uint(40.0 + 35.0 * rnd), aux, 0u);
-                } else if (rnd < 0.78) {
+                } else if (rnd < 0.74) {
                     return packCell(MAT_FIRE, uint(225.0 + 30.0 * rnd), shade, aux, 1u);
                 }
             }
         } else if (e.kind == EV_REVIVE_EXPLOSION) {
-            // Electrified smoke crater + crackling cyan plasma embers (aux == 254u) in the pixel-sand!
             if (normD < 1.15) {
                 if (mat == MAT_WATER) {
-                    return packCell(MAT_WATER, 255u, 250u, aux, 1u);
-                } else if (normD < 0.42 && rnd < 0.80) {
-                    return packCell(MAT_SCORCH, uint(190.0 * (1.0 - normD)), uint(45.0 + 40.0 * rnd), aux, 0u);
+                    // Electrified water! flags == 2 propagates crackling cyan arcs along the entire stream!
+                    return packCell(MAT_WATER, 255u, shade, aux, 2u);
+                } else if (mat == MAT_STONE_TILE) {
+                    return packCell(MAT_STONE_TILE, 240u, shade, aux, 2u);
+                } else if (normD < 0.42 && rnd < 0.75) {
+                    return packCell(MAT_SCORCH, uint(180.0 * (1.0 - normD)), uint(45.0 + 40.0 * rnd), aux, 0u);
                 } else if (rnd < 0.72) {
                     return packCell(MAT_EMBER, uint(215.0 + 40.0 * rnd), uint(200.0 + 55.0 * rnd), 254u, 1u);
                 }
             }
         } else if (e.kind == EV_RICOCHET_TRAIL) {
-            if (normD < 0.78 && mat != MAT_WATER && rnd < 0.45) {
-                return packCell(MAT_EMBER, uint(190.0 + 60.0 * rnd), 230u, 254u, 1u);
+            if (normD < 0.85) {
+                if (mat == MAT_WATER) {
+                    // Awakened bouncing Q electrifies the connected waterfall stream & pools!
+                    return packCell(MAT_WATER, 255u, shade, aux, 2u);
+                } else if (rnd < 0.45) {
+                    return packCell(MAT_EMBER, uint(195.0 + 58.0 * rnd), 230u, 254u, 1u);
+                }
             }
         } else if (e.kind == EV_HEART_PICKUP) {
-            // Golden celestial embers glittering in a ring around the grabbed Heart!
             if (normD < 1.0 && normD > 0.28 && mat != MAT_WATER && rnd < 0.42) {
                 return packCell(MAT_EMBER, uint(205.0 + 50.0 * rnd), 245u, 255u, 1u);
             }
         } else if (e.kind == EV_VOLLEY_HIT) {
-            if (normD < 0.85 && mat != MAT_WATER && rnd < 0.60) {
+            if (normD < 0.85 && mat != MAT_WATER && mat != MAT_STONE_TILE && rnd < 0.56) {
                 return packCell(MAT_EMBER, uint(180.0 + 60.0 * rnd), shade, aux, 1u);
             }
         } else if (e.kind == EV_ROCK_DESTROY) {
-            // Shattered boulder leaves scorched rocky rubble & mossy debris on the clearing floor!
-            if (normD < 1.0 && mat != MAT_WATER) {
-                if (rnd < 0.45) {
+            // Shattered rune monolith leaves glittering MAT_AMBER crystal shards & warm rubble!
+            if (normD < 1.0 && mat != MAT_WATER && mat != MAT_STONE_TILE) {
+                if (rnd < 0.28) {
+                    return packCell(MAT_AMBER, uint(175.0 + 75.0 * rnd), uint(110.0 + 140.0 * rnd), 180u, 0u);
+                } else if (rnd < 0.62) {
                     return packCell(MAT_ASH, 0u, uint(75.0 + 95.0 * rnd), 120u, 0u);
-                } else if (normD < 0.65 && rnd < 0.80) {
+                } else if (normD < 0.65 && rnd < 0.85) {
                     return packCell(MAT_DIRT, 0u, uint(65.0 + 65.0 * rnd), aux, 0u);
                 }
             }
         } else if (e.kind == EV_ROCK_SPAWN) {
-            if (normD < 1.1 && normD > 0.55 && mat == MAT_GRASS && rnd < 0.55) {
+            if (normD < 1.1 && normD > 0.55 && mat == MAT_GRASS && rnd < 0.50) {
                 return packCell(MAT_DIRT, 0u, uint(80.0 + 75.0 * rnd), aux, 0u);
             }
         } else if (e.kind == EV_NPC_DEATH) {
-            if (normD < 0.92 && mat != MAT_WATER) {
-                if (rnd < 0.34) {
-                    uint isCrimson = (rnd < 0.12) ? 240u : 40u;
-                    return packCell(MAT_ARMOR_SHARD, uint(120.0 + 80.0 * rnd), uint(150.0 + 100.0 * rnd), isCrimson, 0u);
-                } else if (rnd < 0.65) {
+            if (normD < 0.92 && mat != MAT_WATER && mat != MAT_STONE_TILE) {
+                if (rnd < 0.36) {
+                    // Bronze-dark steel (aux 40) or scarlet crimson cloth/crest shard (aux 240)
+                    uint isCrimson = (rnd < 0.16) ? 240u : 40u;
+                    return packCell(MAT_ARMOR_SHARD, uint(110.0 + 70.0 * rnd), uint(120.0 + 110.0 * rnd), isCrimson, 0u);
+                } else if (rnd < 0.64) {
                     return packCell(MAT_FIRE, uint(175.0 + 75.0 * rnd), shade, aux, 1u);
                 } else if (normD < 0.55) {
-                    return packCell(MAT_SCORCH, 150u, uint(40.0 + 40.0 * rnd), aux, 0u);
+                    return packCell(MAT_SCORCH, 145u, uint(40.0 + 40.0 * rnd), aux, 0u);
                 }
+            }
+        } else if (e.kind == EV_WATER_EVAPORATE) {
+            if (mat == MAT_WATER && normD < 1.02) {
+                // Chaos R evaporates all water it touches into hot steaming dry river stones!
+                uint h = uint(clamp(250.0 - normD * 35.0, 200.0, 255.0));
+                return packCell(MAT_SHORE, h, shade, aux, 1u);
+            }
+        } else if (e.kind == EV_LOL_FLASH) {
+            float dOrig = length(arenaPos - e.prevPos);
+            float dDest = length(arenaPos - e.pos);
+            float fd = min(dOrig, dDest);
+            if (fd < r * 0.88 && rnd < 0.48) {
+                if (mat == MAT_WATER) {
+                    return packCell(MAT_WATER, 225u, shade, aux, 1u);
+                }
+                return packCell(MAT_EMBER, uint(215.0 + 40.0 * rnd), 250u, 255u, 1u);
             }
         } else if (e.kind == EV_FLASH_ORIGIN || e.kind == EV_FLASH_DEST) {
             vec2 fp = (e.kind == EV_FLASH_ORIGIN) ? e.prevPos : e.pos;
             float fd = length(arenaPos - fp);
             if (fd < r * 0.92 && abs(fd - r * 0.55) < r * 0.34 && rnd < 0.45) {
                 if (mat == MAT_WATER) {
-                    return packCell(MAT_WATER, 240u, 245u, aux, 1u);
+                    return packCell(MAT_WATER, 240u, shade, aux, (uParams.playerAwakened != 0u) ? 2u : 1u);
                 }
-                return packCell(MAT_EMBER, uint(200.0 + 55.0 * rnd), uint(200.0 + 55.0 * rnd), 255u, 1u);
+                return packCell(MAT_EMBER, uint(200.0 + 55.0 * rnd), uint(200.0 + 55.0 * rnd),
+                                (uParams.playerAwakened != 0u) ? 254u : 255u, 1u);
             }
         } else if (e.kind == EV_FOOTSTEP) {
-            if (normD < 0.85 && mat == MAT_GRASS && rnd < 0.25) {
-                return packCell(MAT_DIRT, 0u, uint(95.0 + 60.0 * rnd), aux, 0u);
+            if (normD < 0.85 && mat == MAT_GRASS && rnd < 0.22) {
+                return packCell(MAT_DIRT, 0u, uint(90.0 + 55.0 * rnd), aux, 0u);
             }
         }
     }
     return cell;
 }
 
-uint evolveCell(uint cell, uint maxNeighborFireHeat, bool touchesWater, float rnd) {
+uint evolveCell(uint cell, uint maxNeighborFireHeat, uint maxNeighborElecHeat, bool touchesWater, float rnd, float dtScale) {
     uint mat   = cellMat(cell);
     uint heat  = cellHeat(cell);
     uint shade = cellShade(cell);
@@ -139,27 +198,66 @@ uint evolveCell(uint cell, uint maxNeighborFireHeat, bool touchesWater, float rn
     uint flags = cellFlags(cell);
 
     if (mat == MAT_FIRE) {
+        // vulkan-sands reaction.hpp: Water + Fire -> Steam + Ash!
         if (touchesWater) return packCell(MAT_ASH, 40u, 70u, aux, 0u);
-        uint cool = uint(4.0 + 8.0 * rnd);
+        uint cool = uint(max(1.0, (4.0 + 7.5 * rnd) * dtScale));
         if (heat <= cool) return packCell(MAT_EMBER, uint(160.0 + 75.0 * rnd), shade, aux, 0u);
         return packCell(MAT_FIRE, heat - cool, shade, aux, flags);
     }
     if (mat == MAT_EMBER) {
         if (touchesWater) return packCell(MAT_ASH, 20u, 60u, aux, 0u);
-        uint cool = uint(2.0 + 4.0 * rnd);
+        uint cool = uint(max(1.0, (2.2 + 4.0 * rnd) * dtScale));
         if (heat <= cool) return packCell(MAT_ASH, 0u, uint(45.0 + 45.0 * rnd), aux, 0u);
         return packCell(MAT_EMBER, heat - cool, shade, aux, flags);
     }
     if (mat == MAT_WATER) {
-        uint newHeat = (heat > 3u) ? (heat - 3u) : 0u;
-        return packCell(MAT_WATER, newHeat, shade, aux, 0u);
+        // Propagate crackling cyan electricity across connected waterfall stream & pools!
+        if (maxNeighborElecHeat > 28u && heat < maxNeighborElecHeat - 10u) {
+            uint nextElec = maxNeighborElecHeat - 10u;
+            return packCell(MAT_WATER, nextElec, shade, aux, 2u);
+        }
+        if (flags == 2u) {
+            uint cool = uint(max(1.0, 9.0 * dtScale));
+            if (heat <= cool) return packCell(MAT_WATER, 0u, shade, aux, 0u);
+            return packCell(MAT_WATER, heat - cool, shade, aux, 2u);
+        }
+        uint cool = uint(max(1.0, 3.2 * dtScale));
+        uint newHeat = (heat > cool) ? (heat - cool) : 0u;
+        uint newFlags = (newHeat > 24u) ? flags : 0u;
+        return packCell(MAT_WATER, newHeat, shade, aux, newFlags);
+    }
+    if (mat == MAT_SHORE && flags == 1u && heat > 0u) {
+        // Hot steaming dried riverbed cools smoothly before waterfall front pours back in
+        uint cool = uint(max(1.0, 3.6 * dtScale));
+        uint nh = (heat > cool) ? (heat - cool) : 0u;
+        return packCell(MAT_SHORE, nh, shade, aux, (nh > 0u) ? 1u : 0u);
+    }
+    if (mat == MAT_STONE_TILE) {
+        if (heat > 0u) {
+            uint cool = uint(max(1.0, 4.5 * dtScale));
+            uint nh = (heat > cool) ? (heat - cool) : 0u;
+            return packCell(MAT_STONE_TILE, nh, shade, aux, (nh > 0u) ? flags : 0u);
+        }
+        return cell;
+    }
+    if (mat == MAT_RUNE) {
+        if (heat > 64u) {
+            uint cool = uint(max(1.0, 3.0 * dtScale));
+            uint nh = (heat > 64u + cool) ? (heat - cool) : 64u;
+            return packCell(MAT_RUNE, nh, shade, aux, (nh > 70u) ? flags : 0u);
+        }
+        return cell;
     }
     if (mat == MAT_SCORCH) {
-        uint newHeat = (heat > 1u && rnd < 0.35) ? (heat - 1u) : heat;
+        uint newHeat = (heat > 1u && rnd < 0.35 * dtScale) ? (heat - 1u) : heat;
         return packCell(MAT_SCORCH, newHeat, shade, aux, 0u);
     }
+    if (mat == MAT_AMBER) {
+        uint cool = (heat > 40u && rnd < 0.25 * dtScale) ? 1u : 0u;
+        return packCell(MAT_AMBER, heat - cool, shade, aux, 0u);
+    }
     if (isFlammable(mat) && maxNeighborFireHeat > 110u) {
-        float chance = uParams.fireSpreadRate * (mat == MAT_BUSH ? 0.55 : 0.22);
+        float chance = uParams.fireSpreadRate * (mat == MAT_BUSH ? 0.50 : 0.20) * dtScale;
         if (rnd < chance) {
             return packCell(MAT_FIRE, uint(155.0 + 90.0 * rnd), shade, aux, 1u);
         }
@@ -174,8 +272,6 @@ void main() {
     ivec2 offset = kOffsets[pc.passIndex & 3u];
     ivec2 p = blockId * 2 - offset;
 
-    // Cooperative 8x8 workgroup AABB culling of emitters (16x16 sim pixels per workgroup!)
-    // Must execute before any early return so every invocation reaches barrier().
     uint localIdx = gl_LocalInvocationIndex;
     uint totalEmitters = uParams.emitterCount;
     uint tileEmitterCount = 0u;
@@ -236,57 +332,154 @@ void main() {
     }
 
     uint maxFireHeat = 0u;
+    uint maxElecHeat = 0u;
     bool anyWater = false;
+    bool allWater = true;
     bool anyActive = false;
     for (int i = 0; i < 4; ++i) {
         uint m = cellMat(v[i]);
+        if (m != MAT_WATER) allWater = false;
         if (m == MAT_FIRE) {
             maxFireHeat = max(maxFireHeat, cellHeat(v[i]));
             anyActive = true;
-        } else if (m == MAT_EMBER || m == MAT_SCORCH || m == MAT_ARMOR_SHARD || m == MAT_ASH) {
+        } else if (m == MAT_EMBER || m == MAT_SCORCH || m == MAT_ARMOR_SHARD || m == MAT_ASH || m == MAT_AMBER) {
             anyActive = true;
         } else if (m == MAT_WATER) {
             anyWater = true;
-            if (cellHeat(v[i]) > 0u) anyActive = true;
+            if (cellFlags(v[i]) == 2u) {
+                maxElecHeat = max(maxElecHeat, cellHeat(v[i]));
+                anyActive = true;
+            } else if (cellHeat(v[i]) > 0u) {
+                anyActive = true;
+            }
+        } else if (m == MAT_SHORE && cellFlags(v[i]) == 1u && cellHeat(v[i]) > 0u) {
+            anyActive = true;
+        } else if (m == MAT_STONE_TILE && cellHeat(v[i]) > 0u) {
+            anyActive = true;
+        } else if (m == MAT_RUNE && cellHeat(v[i]) > 64u) {
+            anyActive = true;
         }
     }
+
+    // Frame-rate independent scaling so CA behaves consistently from 60 FPS up to 240+ FPS!
+    float dtScale = clamp(uParams.dt * 60.0, 0.15, 2.0);
 
     vec2 fuv = (vec2(p) + 1.0) / vec2(dim);
     vec2 fluidVel = texture(sVel0, clamp(fuv, vec2(0.001), vec2(0.999))).xy;
     float fluidSpeedSq = dot(fluidVel, fluidVel);
 
     if (anyActive || fluidSpeedSq > 4.84) {
-        v[0] = evolveCell(v[0], maxFireHeat, anyWater, r0);
-        v[1] = evolveCell(v[1], maxFireHeat, anyWater, r1);
-        v[2] = evolveCell(v[2], maxFireHeat, anyWater, r2);
-        v[3] = evolveCell(v[3], maxFireHeat, anyWater, r3);
+        v[0] = evolveCell(v[0], maxFireHeat, maxElecHeat, anyWater, r0, dtScale);
+        v[1] = evolveCell(v[1], maxFireHeat, maxElecHeat, anyWater, r1, dtScale);
+        v[2] = evolveCell(v[2], maxFireHeat, maxElecHeat, anyWater, r2, dtScale);
+        v[3] = evolveCell(v[3], maxFireHeat, maxElecHeat, anyWater, r3, dtScale);
 
+        // Directional fluid-coupled advection respecting fluid velocity SIGN (Proposal C + sandengine mirror)!
         if (fluidSpeedSq > 4.84) {
             float fluidSpeed = sqrt(fluidSpeedSq);
-            float prob = clamp((fluidSpeed - 2.0) * 0.12, 0.0, 0.85);
-            if (abs(fluidVel.x) > abs(fluidVel.y) * 0.5 && r0 < prob) {
-                bool canSwapTop = !isImmovable(cellMat(v[0])) && !isImmovable(cellMat(v[1])) &&
-                                  (isLoose(cellMat(v[0])) || isLoose(cellMat(v[1])) || fluidSpeed > 9.0);
-                if (canSwapTop) { uint tmp = v[0]; v[0] = v[1]; v[1] = tmp; }
+            float prob = clamp((fluidSpeed - 2.0) * 0.11 * dtScale, 0.0, 0.80);
 
-                bool canSwapBot = !isImmovable(cellMat(v[2])) && !isImmovable(cellMat(v[3])) &&
-                                  (isLoose(cellMat(v[2])) || isLoose(cellMat(v[3])) || fluidSpeed > 9.0);
-                if (canSwapBot) { uint tmp = v[2]; v[2] = v[3]; v[3] = tmp; }
+            if (abs(fluidVel.x) > abs(fluidVel.y) * 0.45 && r0 < prob) {
+                bool moveRight = (fluidVel.x > 0.0);
+                // Top row (0 <-> 1)
+                uint srcT = moveRight ? v[0] : v[1];
+                uint dstT = moveRight ? v[1] : v[0];
+                if (!isAnchored(cellMat(srcT)) && !isAnchored(cellMat(dstT)) &&
+                    (isLoose(cellMat(srcT)) || fluidSpeed > 11.0)) {
+                    uint tmp = v[0]; v[0] = v[1]; v[1] = tmp;
+                }
+                // Bottom row (2 <-> 3)
+                uint srcB = moveRight ? v[2] : v[3];
+                uint dstB = moveRight ? v[3] : v[2];
+                if (!isAnchored(cellMat(srcB)) && !isAnchored(cellMat(dstB)) &&
+                    (isLoose(cellMat(srcB)) || fluidSpeed > 11.0)) {
+                    uint tmp = v[2]; v[2] = v[3]; v[3] = tmp;
+                }
             }
-            if (abs(fluidVel.y) > abs(fluidVel.x) * 0.5 && r1 < prob) {
-                bool canSwapL = !isImmovable(cellMat(v[0])) && !isImmovable(cellMat(v[2])) &&
-                                (isLoose(cellMat(v[0])) || isLoose(cellMat(v[2])) || fluidSpeed > 9.0);
-                if (canSwapL) { uint tmp = v[0]; v[0] = v[2]; v[2] = tmp; }
-
-                bool canSwapR = !isImmovable(cellMat(v[1])) && !isImmovable(cellMat(v[3])) &&
-                                (isLoose(cellMat(v[1])) || isLoose(cellMat(v[3])) || fluidSpeed > 9.0);
-                if (canSwapR) { uint tmp = v[1]; v[1] = v[3]; v[3] = tmp; }
+            if (abs(fluidVel.y) > abs(fluidVel.x) * 0.45 && r1 < prob) {
+                bool moveDown = (fluidVel.y > 0.0);
+                // Left col (0 <-> 2)
+                uint srcL = moveDown ? v[0] : v[2];
+                uint dstL = moveDown ? v[2] : v[0];
+                if (!isAnchored(cellMat(srcL)) && !isAnchored(cellMat(dstL)) &&
+                    (isLoose(cellMat(srcL)) || fluidSpeed > 11.0)) {
+                    uint tmp = v[0]; v[0] = v[2]; v[2] = tmp;
+                }
+                // Right col (1 <-> 3)
+                uint srcR = moveDown ? v[1] : v[3];
+                uint dstR = moveDown ? v[3] : v[1];
+                if (!isAnchored(cellMat(srcR)) && !isAnchored(cellMat(dstR)) &&
+                    (isLoose(cellMat(srcR)) || fluidSpeed > 11.0)) {
+                    uint tmp = v[1]; v[1] = v[3]; v[3] = tmp;
+                }
             }
-        } else if (anyWater && r2 < 0.12) {
-            if (cellMat(v[0]) == MAT_WATER && cellMat(v[1]) == MAT_WATER) {
+        } else if (anyWater && r2 < 0.14 * dtScale) {
+            if (cellMat(v[0]) == MAT_WATER && cellMat(v[1]) == MAT_WATER &&
+                cellFlags(v[0]) == cellFlags(v[1])) {
                 uint avgH = (cellHeat(v[0]) + cellHeat(v[1])) >> 1u;
-                v[0] = packCell(MAT_WATER, avgH, cellShade(v[0]), cellAux(v[0]), 0u);
-                v[1] = packCell(MAT_WATER, avgH, cellShade(v[1]), cellAux(v[1]), 0u);
+                v[0] = packCell(MAT_WATER, avgH, cellShade(v[0]), cellAux(v[0]), cellFlags(v[0]));
+                v[1] = packCell(MAT_WATER, avgH, cellShade(v[1]), cellAux(v[1]), cellFlags(v[1]));
+            }
+        }
+    }
+
+    // Progressive Waterfall Refill: waterfall plunge reseeds dried riverbed & water flows strictly downstream!
+    if (!allWater) {
+        vec2 blockArena = simToArena(vec2(p) + 1.0);
+        vec2 dFall = blockArena - vec2(238.0, 74.0);
+        bool inFallsPlunge = (dot(dFall, dFall) < 32.0 * 32.0);
+
+        if (inFallsPlunge || anyWater) {
+            // Allow gentle lateral/basin spreading inside the two wide pools, but strictly downstream (+X/+Y) along the stream!
+            vec2 dUpper = (blockArena - vec2(268.0, 96.0)) / vec2(68.0, 36.0);
+            vec2 dLower = (blockArena - vec2(692.0, 404.0)) / vec2(80.0, 42.0);
+            bool inPoolBasin = (dot(dUpper, dUpper) < 1.0) || (dot(dLower, dLower) < 1.0);
+
+            bool w0 = (cellMat(v[0]) == MAT_WATER);
+            bool w1 = (cellMat(v[1]) == MAT_WATER);
+            bool w2 = (cellMat(v[2]) == MAT_WATER);
+            ivec2 cs[4] = ivec2[4](c00, c10, c01, c11);
+            float rands[4] = float[4](r0, r1, r2, r3);
+
+            for (int k = 0; k < 4; ++k) {
+                uint m = cellMat(v[k]);
+                if (m == MAT_WATER || m == MAT_FIRE) continue;
+                ivec2 rc = cs[k];
+                if (rc.x < 0 || rc.y < 0 || rc.x >= dim.x || rc.y >= dim.y) continue;
+                uint baseCell = imageLoad(uGroundBase, rc).r;
+                if (cellMat(baseCell) != MAT_WATER) continue;
+
+                uint hCell = cellHeat(v[k]);
+                if (inFallsPlunge && hCell < 165u) {
+                    if (rands[k] < clamp(0.52 * dtScale, 0.10, 0.85)) {
+                        v[k] = packCell(MAT_WATER, 138u, cellShade(baseCell), cellAux(baseCell), 1u);
+                    }
+                } else if (anyWater && hCell < 105u) {
+                    // Downstream (+X / +Y from waterfall) flows continuously; lateral basin fill only in pools!
+                    bool hasUpstream = (k == 1 && w0) || (k == 2 && w0) || (k == 3 && (w0 || w1 || w2));
+                    float refillProb = hasUpstream
+                        ? clamp(0.46 * dtScale, 0.08, 0.78)
+                        : (inPoolBasin ? clamp(0.24 * dtScale, 0.04, 0.40) : 0.0);
+                    if (refillProb > 0.0 && rands[k] < refillProb) {
+                        v[k] = packCell(MAT_WATER, 128u, cellShade(baseCell), cellAux(baseCell), 1u);
+                    }
+                }
+            }
+        }
+    }
+
+    // Organic terrain regrowth (sandengine rule_grow): scorch/ash/amber heal back to uGroundBase (~18s mean)!
+    // NOTE: Never randomly regrow cells whose base material is MAT_WATER — water ONLY refills from the waterfall!
+    if (fract(r2 * 61.7 + r3 * 19.3) < uParams.dt * 0.115) {
+        int k = int(r3 * 4.0) & 3;
+        uint m = cellMat(v[k]);
+        if (m != MAT_FIRE && m != MAT_EMBER && m != MAT_WATER && cellHeat(v[k]) < 24u) {
+            ivec2 rc = p + ivec2(k & 1, k >> 1);
+            if (rc.x >= 0 && rc.y >= 0 && rc.x < dim.x && rc.y < dim.y) {
+                uint baseCell = imageLoad(uGroundBase, rc).r;
+                if (cellMat(baseCell) != MAT_WATER) {
+                    v[k] = baseCell;
+                }
             }
         }
     }

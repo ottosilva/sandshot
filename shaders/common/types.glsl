@@ -3,8 +3,8 @@
 
 const uint MAT_GRASS       = 0u;
 const uint MAT_DIRT        = 1u;
-const uint MAT_ROCK        = 2u;
-const uint MAT_WATER       = 3u;
+const uint MAT_STONE_TILE  = 2u; // Ancient sanctuary & trail flagstones (replaces unused MAT_ROCK)
+const uint MAT_WATER       = 3u; // Connected waterfall stream & twin shallow woodland pools
 const uint MAT_FIRE        = 4u;
 const uint MAT_EMBER       = 5u;
 const uint MAT_ASH         = 6u;
@@ -12,7 +12,11 @@ const uint MAT_SCORCH      = 7u;
 const uint MAT_ARMOR_SHARD = 8u;
 const uint MAT_SKULL       = 9u;
 const uint MAT_BUSH        = 10u;
-const uint MAT_CLIFF       = 11u;
+const uint MAT_CLIFF       = 11u; // Localized waterfall rocky outcrop in upper-left margin
+const uint MAT_RUNE        = 12u; // Carved arcane runes on the central sanctuary ring
+const uint MAT_MOSS        = 13u; // Lush emerald moss in stone seams & waterfall rocks
+const uint MAT_SHORE       = 14u; // Wet river pebbles & shoreline mud (anchored)
+const uint MAT_AMBER       = 15u; // Glittering amber crystal shards from shattered monoliths
 
 const uint EV_FOOTSTEP         = 0u;
 const uint EV_FIREBALL_TRAIL   = 1u;
@@ -31,6 +35,8 @@ const uint EV_HEART_SPAWN      = 13u;
 const uint EV_HEART_PICKUP     = 14u;
 const uint EV_REVIVE_EXPLOSION = 15u;
 const uint EV_RICOCHET_TRAIL   = 16u;
+const uint EV_LOL_FLASH        = 17u;
+const uint EV_WATER_EVAPORATE  = 18u;
 
 // --- Exact 2.5D Perspective Camera Constants (1:1 with VulkanEngine::screenToArena) ---
 const float kCamD0     = 1.24;
@@ -130,6 +136,14 @@ layout(std140, set = 0, binding = 0) uniform SimParamsUbo {
     vec2 heartGrabPos;
     float heartGrabAlpha;
     float heartGrabPad;
+
+    vec2 lolFlashOriginPos;
+    vec2 lolFlashDestPos;
+
+    float lolFlashAlpha;
+    float fRange;
+    float lolFlashPad0;
+    float lolFlashPad1;
 } uParams;
 
 layout(std430, set = 0, binding = 1) readonly buffer EmitterBuf  { GpuEmitter  emitters[];  };
@@ -158,6 +172,12 @@ layout(set = 0, binding = 22, rgba16f) uniform image2D   uBloomA;
 layout(set = 0, binding = 23)          uniform sampler2D sBloomA;
 layout(set = 0, binding = 24, rgba8)   uniform image2D   uOutput;
 layout(set = 0, binding = 25, rgba16f) uniform image2D   uJfaScratch;
+layout(set = 0, binding = 26)          uniform sampler2D sLight;
+layout(set = 0, binding = 27, r32ui)   uniform uimage2D  uGroundBase;
+layout(set = 0, binding = 28, rgba8)   uniform image2D   uSpriteAlbedo;
+layout(set = 0, binding = 29)          uniform sampler2D sSpriteAlbedo;
+layout(set = 0, binding = 30, rgba8)   uniform image2D   uSpriteNormal;
+layout(set = 0, binding = 31)          uniform sampler2D sSpriteNormal;
 
 layout(push_constant) uniform PushData {
     uint passIndex;
@@ -267,4 +287,125 @@ vec2 fluidToArena(vec2 fPos) {
 vec2 arenaToFluid(vec2 arenaPos) {
     return arenaPos * vec2(float(uParams.fluidWidth) / uParams.arenaWidth,
                            float(uParams.fluidHeight) / uParams.arenaHeight);
+}
+
+// ============================================================================
+// Option 3 Shared World Layout: Open 360-Degree Twilight-Emerald Waterfall Glade
+// ============================================================================
+const vec2 kSanctuaryCenter = vec2(480.0, 270.0);
+const vec2 kToKeyLight      = vec2(-0.780869, -0.624695); // Upper-left twilight sun/moon shafts
+
+// Localized mossy waterfall outcrop (upper-left outer edge ONLY — leaves 360° wide open!)
+const vec2 kWaterfallOrigin = vec2(215.0, 42.0);
+const vec2 kWaterfallDrop   = vec2(236.0, 56.0);
+
+// 6 Open Perimeter Braziers (strictly outside walkable margin AND 100% inside the 2.5D trapezoid!)
+// Group A (even indices 0,2,4) -> sLight.g, Group B (odd indices 1,3,5) -> sLight.b
+const vec2 kBrazierPos[6] = vec2[6](
+    vec2( 38.0, 162.0), // 0 (A): West-North glade edge
+    vec2(362.0,  26.0), // 1 (B): North edge beside waterfall stream
+    vec2(922.0, 162.0), // 2 (A): East-North glade edge
+    vec2(836.0, 496.0), // 3 (B): South-East glade edge near lower pool
+    vec2(126.0, 496.0), // 4 (A): South-West glade edge
+    vec2(586.0, 504.0)  // 5 (B): South edge flanking southern path
+);
+
+// 10 Corner / Outer Woodland Trees ONLY (including wide upper-outer flank trees visible at d=1.24,
+// leaving huge >= 220u open entryways on N, S, E, W for 360° enemy spawns!)
+const vec2 kGladeTreePos[10] = vec2[10](
+    vec2(-46.0,  42.0), // Far NW outer forest
+    vec2( 22.0,  16.0), // NW corner
+    vec2( 96.0, -14.0), // NNW outer woods
+    vec2(864.0, -14.0), // NNE outer woods
+    vec2(938.0,  16.0), // NE corner
+    vec2(1006.0, 42.0), // Far NE outer forest
+    vec2(898.0, 514.0), // SE corner
+    vec2(768.0, 540.0), // SSE outer woods
+    vec2(192.0, 540.0), // SSW outer woods
+    vec2( 62.0, 514.0)  // SW corner
+);
+
+// 2 Mossy Fallen Ruin Columns tucked on the outer perimeter (outside walkable margin)
+const vec2 kFallenColPos[2] = vec2[2](
+    vec2(902.0, 296.0), // East outer margin
+    vec2(268.0, 508.0)  // South-West outer margin
+);
+const vec2 kFallenColDir[2] = vec2[2](
+    vec2(0.28, 0.96),
+    vec2(0.95, 0.31)
+);
+
+// Smooth signed distance (< 0 inside water) for the continuous waterfall -> pool -> stream -> pool!
+float evalWaterSdf(vec2 a) {
+    // 1. Upper turquoise pool right beneath the waterfall
+    vec2 pTop = (a - vec2(268.0, 96.0)) / vec2(62.0, 30.0);
+    float dTop = (length(pTop) - 1.0) * 32.0;
+
+    // 2. Winding shallow walkable stream curving gracefully around the NE edge of the sanctuary plaza
+    float dS0 = sdSegment(a, vec2(298.0, 102.0), vec2(430.0, 120.0)) - 13.0;
+    float dS1 = sdSegment(a, vec2(430.0, 120.0), vec2(576.0, 152.0)) - 12.0;
+    float dS2 = sdSegment(a, vec2(576.0, 152.0), vec2(648.0, 242.0)) - 11.5;
+    float dS3 = sdSegment(a, vec2(648.0, 242.0), vec2(636.0, 344.0)) - 12.0;
+    float dS4 = sdSegment(a, vec2(636.0, 344.0), vec2(666.0, 376.0)) - 13.5;
+
+    // 3. Lower-right reflective stone-bedded pool
+    vec2 pBot = (a - vec2(692.0, 404.0)) / vec2(74.0, 36.0);
+    float dBot = (length(pBot) - 1.0) * 38.0;
+
+    float d = min(dTop, dBot);
+    d = min(d, min(min(dS0, dS1), min(dS2, min(dS3, dS4))));
+
+    // Organic rocky shoreline undulation
+    float wob = (valueNoise(a * 0.055 + vec2(3.1, 7.9)) - 0.5) * 9.5
+              + (valueNoise(a * 0.14  + vec2(11.4, 2.3)) - 0.5) * 3.5;
+    return d + wob;
+}
+
+// Smooth localized rocky outcrop footprint for the upper-left waterfall ONLY (z > 0)
+float evalWaterfallOutcropH(vec2 vp, out float isFallsFace) {
+    isFallsFace = 0.0;
+    vec2 d = vp - kWaterfallOrigin;
+    if (d.x < -82.0 || d.x > 74.0 || d.y < -62.0 || d.y > 42.0) return 0.0;
+
+    // Organic terraced rock bank hugging only upper-left-center (x ~ 135..275, y ~ -20..58)
+    vec2 ell = vec2(d.x / 66.0, (d.y + 12.0) / 42.0);
+    float n = valueNoise(vp * 0.065 + vec2(5.4, 1.8));
+    float mask = 1.0 - (length(ell) + (n - 0.5) * 0.34);
+    if (mask <= 0.0) return 0.0;
+
+    // Narrow carved water chute at x ~ 214..248 facing south into the upper pool
+    float chuteX = abs(vp.x - kWaterfallDrop.x) / 18.0;
+    bool inChute = (chuteX < 1.0 && vp.y > kWaterfallOrigin.y - 24.0 && vp.y < kWaterfallDrop.y + 20.0);
+    float rawH = 10.0 + mask * 26.0 + n * 6.0;
+    if (inChute) {
+        // Carve a stepped spillway trough for the cascading waterfall!
+        float dropT = clamp((vp.y - (kWaterfallOrigin.y - 8.0)) / 36.0, 0.0, 1.0);
+        rawH = mix(24.0, 4.0, dropT * dropT) + (1.0 - chuteX) * 2.0;
+        isFallsFace = 1.0;
+    }
+    return floor(max(3.0, rawH) / 2.5) * 2.5;
+}
+
+// Unified vulkan-sands testv.vert blackbody fire palette (linear HDR)
+vec3 fireColour(float t) {
+    t = clamp(t, 0.0, 1.0);
+    vec3 deepRed = vec3(0.45, 0.025, 0.005);
+    vec3 orange  = vec3(1.15, 0.34,  0.03);
+    vec3 gold    = vec3(1.45, 0.92,  0.22);
+    vec3 core    = vec3(1.90, 1.65,  0.95);
+    if (t < 0.38) return mix(deepRed, orange, t / 0.38);
+    if (t < 0.78) return mix(orange, gold, (t - 0.38) / 0.40);
+    return mix(gold, core, (t - 0.78) / 0.22);
+}
+
+// Proposal C hue-preserving flame compression (deep crimson-orange vortices, never chalky yellow!)
+vec3 flameTone(vec3 rgb) {
+    float m = max(rgb.r, max(rgb.g, rgb.b));
+    if (m < 1e-4) return vec3(0.0);
+    float I = m / (1.0 + m * 0.90);
+    vec3 norm = rgb / m;
+    float warmness = smoothstep(0.06, 0.38, (rgb.r - rgb.b) / m);
+    vec3 warmCol = fireColour(clamp(1.0 - exp(-m * 0.22), 0.0, 1.0)) * I * 0.88;
+    vec3 coolCol = pow(max(norm, vec3(0.0)), vec3(mix(1.30, 0.95, I * I))) * I * 1.18;
+    return mix(coolCol, warmCol, warmness);
 }

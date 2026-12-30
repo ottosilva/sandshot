@@ -15,10 +15,10 @@ namespace sandshot::core {
 
 struct KeyBindings {
     SDL_Scancode castQ{SDL_SCANCODE_Q};
-    SDL_Scancode castW{SDL_SCANCODE_W};
     SDL_Scancode castE{SDL_SCANCODE_E};
+    SDL_Scancode castF{SDL_SCANCODE_F};
     SDL_Scancode castR{SDL_SCANCODE_R};
-    SDL_Scancode stopMove{SDL_SCANCODE_S};
+    SDL_Scancode stopMove{SDL_SCANCODE_X};
     SDL_Scancode toggleHitboxes{SDL_SCANCODE_H};
     SDL_Scancode toggleMute{SDL_SCANCODE_M};
     SDL_Scancode restart{SDL_SCANCODE_F5};
@@ -47,8 +47,8 @@ struct UserSettings {
         if (!f) return;
         f << "difficulty=" << static_cast<int>(difficulty) << "\n"
           << "key_q=" << static_cast<int>(keys.castQ) << "\n"
-          << "key_w=" << static_cast<int>(keys.castW) << "\n"
           << "key_e=" << static_cast<int>(keys.castE) << "\n"
+          << "key_f=" << static_cast<int>(keys.castF) << "\n"
           << "key_r=" << static_cast<int>(keys.castR) << "\n"
           << "key_stop=" << static_cast<int>(keys.stopMove) << "\n"
           << "key_hitboxes=" << static_cast<int>(keys.toggleHitboxes) << "\n"
@@ -72,10 +72,18 @@ struct UserSettings {
             try {
                 if (k == "difficulty") difficulty = static_cast<game::Difficulty>(std::clamp(std::stoi(v), 0, 2));
                 else if (k == "key_q") keys.castQ = static_cast<SDL_Scancode>(std::stoi(v));
-                else if (k == "key_w") keys.castW = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "key_e") keys.castE = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "key_f") keys.castF = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "key_r") keys.castR = static_cast<SDL_Scancode>(std::stoi(v));
-                else if (k == "key_stop") keys.stopMove = static_cast<SDL_Scancode>(std::stoi(v));
+                else if (k == "key_stop") {
+                    const auto sc = static_cast<SDL_Scancode>(std::stoi(v));
+                    // Migrate old default S (or any WASD key) to X so WASD movement works out-of-the-box!
+                    if (sc == SDL_SCANCODE_W || sc == SDL_SCANCODE_A || sc == SDL_SCANCODE_S || sc == SDL_SCANCODE_D) {
+                        keys.stopMove = SDL_SCANCODE_X;
+                    } else {
+                        keys.stopMove = sc;
+                    }
+                }
                 else if (k == "key_hitboxes") keys.toggleHitboxes = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "key_mute") keys.toggleMute = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "key_restart") keys.restart = static_cast<SDL_Scancode>(std::stoi(v));

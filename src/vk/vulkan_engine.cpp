@@ -106,6 +106,7 @@ bool VulkanEngine::init(SDL_Window* window, bool enableValidation) {
     const auto& preset = sim::kQualityPresets[sim::kDefaultQualityPreset];
     createSimResources(preset.simWidth, preset.simHeight, preset.fluidWidth, preset.fluidHeight);
     updateDescriptorSets();
+    bakeSpriteAtlas();
 
     if (!initImGui()) return false;
 
@@ -127,6 +128,9 @@ void VulkanEngine::shutdown() {
     }
 
     destroySimResources();
+    destroyImage(m_spriteAlbedoImg);
+    destroyImage(m_spriteNormalImg);
+    destroyBuffer(m_particleSsbo);
 
     auto destroyPipe = [&](VkPipeline& p) {
         if (p != VK_NULL_HANDLE) {
@@ -144,6 +148,7 @@ void VulkanEngine::shutdown() {
     destroyPipe(m_pipeFluidGradient);
     destroyPipe(m_pipeSandCa);
     destroyPipe(m_pipeParticles);
+    destroyPipe(m_pipeSpriteBake);
     destroyPipe(m_pipeComposite);
     destroyPipe(m_pipeBloomH);
     destroyPipe(m_pipeBloomV);
@@ -549,6 +554,12 @@ bool VulkanEngine::initDescriptorsAndPipelines() {
     addBinding(23, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// sBloomA
     addBinding(24, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // uOutput
     addBinding(25, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // uJfaScratch
+    addBinding(26, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// sLight (baked SDF shadows + braziers + AO in uJfaScratch)
+    addBinding(27, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // uGroundBase (immutable terrain for organic regrowth)
+    addBinding(28, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // uSpriteAlbedo
+    addBinding(29, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// sSpriteAlbedo
+    addBinding(30, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // uSpriteNormal
+    addBinding(31, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// sSpriteNormal
 
     VkDescriptorSetLayoutCreateInfo dslInfo{};
     dslInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -559,8 +570,8 @@ bool VulkanEngine::initDescriptorsAndPipelines() {
     std::array<VkDescriptorPoolSize, 4> poolSizes{{
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4 * kFramesInFlight},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * kFramesInFlight},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 24 * kFramesInFlight},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12 * kFramesInFlight},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 32 * kFramesInFlight},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 20 * kFramesInFlight},
     }};
 
     VkDescriptorPoolCreateInfo dpInfo{};
@@ -606,13 +617,14 @@ bool VulkanEngine::initDescriptorsAndPipelines() {
     m_pipeFluidGradient   = createComputePipeline("sim/fluid_gradient.comp.spv");
     m_pipeSandCa          = createComputePipeline("sim/sand_ca.comp.spv");
     m_pipeParticles       = createComputePipeline("sim/particles.comp.spv");
+    m_pipeSpriteBake      = createComputePipeline("render/sprite_bake.comp.spv");
     m_pipeComposite       = createComputePipeline("render/composite.comp.spv");
     m_pipeBloomH          = createComputePipeline("render/bloom_h.comp.spv");
     m_pipeBloomV          = createComputePipeline("render/bloom_v.comp.spv");
 
     return m_pipeTerrainInit && m_pipeJfaSdf && m_pipeFluidInject && m_pipeFluidAdvect &&
            m_pipeFluidVorticity && m_pipeFluidDivergence && m_pipeFluidPressure &&
-           m_pipeFluidGradient && m_pipeSandCa && m_pipeParticles &&
+           m_pipeFluidGradient && m_pipeSandCa && m_pipeParticles && m_pipeSpriteBake &&
            m_pipeComposite && m_pipeBloomH && m_pipeBloomV;
 }
 
@@ -794,6 +806,7 @@ void VulkanEngine::createSimResources(std::uint32_t simW, std::uint32_t simH, st
 
     m_sandImg[0]         = createImage2D(simW, simH, VK_FORMAT_R32_UINT, kStorageClear);
     m_sandImg[1]         = createImage2D(simW, simH, VK_FORMAT_R32_UINT, kStorageClear);
+    m_groundBaseImg      = createImage2D(simW, simH, VK_FORMAT_R32_UINT, kStorageClear);
     m_particleOverlayImg = createImage2D(simW, simH, VK_FORMAT_R32_UINT, kStorageClear);
 
     m_velImg[0]          = createImage2D(fluidW, fluidH, VK_FORMAT_R16G16_SFLOAT, kStorageSampled);
@@ -804,13 +817,20 @@ void VulkanEngine::createSimResources(std::uint32_t simW, std::uint32_t simH, st
     m_pressImg[0]        = createImage2D(fluidW, fluidH, VK_FORMAT_R32_SFLOAT, kStorageClear);
     m_pressImg[1]        = createImage2D(fluidW, fluidH, VK_FORMAT_R32_SFLOAT, kStorageClear);
     m_obstacleSdfImg     = createImage2D(fluidW, fluidH, VK_FORMAT_R16G16B16A16_SFLOAT, kStorageClear);
-    m_jfaScratchImg      = createImage2D(fluidW, fluidH, VK_FORMAT_R16G16B16A16_SFLOAT, kStorageClear);
+    m_jfaScratchImg      = createImage2D(fluidW, fluidH, VK_FORMAT_R16G16B16A16_SFLOAT, kStorageSampled);
 
     m_hdrImg             = createImage2D(simW, simH, VK_FORMAT_R16G16B16A16_SFLOAT, kStorageSampled);
     m_bloomAImg          = createImage2D(std::max(1u, simW / 2), std::max(1u, simH / 2),
                                          VK_FORMAT_R16G16B16A16_SFLOAT, kStorageSampled);
     m_outputImg          = createImage2D(simW, simH, VK_FORMAT_R8G8B8A8_UNORM,
                                          VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+
+    bool createdAtlases = false;
+    if (m_spriteAlbedoImg.image == VK_NULL_HANDLE) {
+        m_spriteAlbedoImg = createImage2D(1024u, 512u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        m_spriteNormalImg = createImage2D(1024u, 512u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled);
+        createdAtlases = true;
+    }
 
     if (m_particleSsbo.buffer == VK_NULL_HANDLE) {
         m_particleSsbo = createBuffer(
@@ -833,6 +853,7 @@ void VulkanEngine::createSimResources(std::uint32_t simW, std::uint32_t simH, st
         };
         toGeneral(m_sandImg[0]);
         toGeneral(m_sandImg[1]);
+        toGeneral(m_groundBaseImg);
         toGeneral(m_particleOverlayImg);
         toGeneral(m_velImg[0]);
         toGeneral(m_velImg[1]);
@@ -846,12 +867,17 @@ void VulkanEngine::createSimResources(std::uint32_t simW, std::uint32_t simH, st
         toGeneral(m_hdrImg);
         toGeneral(m_bloomAImg);
         toGeneral(m_outputImg);
+        if (createdAtlases) {
+            toGeneral(m_spriteAlbedoImg);
+            toGeneral(m_spriteNormalImg);
+        }
     });
 }
 
 void VulkanEngine::destroySimResources() {
     destroyImage(m_sandImg[0]);
     destroyImage(m_sandImg[1]);
+    destroyImage(m_groundBaseImg);
     destroyImage(m_particleOverlayImg);
     destroyImage(m_velImg[0]);
     destroyImage(m_velImg[1]);
@@ -865,7 +891,18 @@ void VulkanEngine::destroySimResources() {
     destroyImage(m_hdrImg);
     destroyImage(m_bloomAImg);
     destroyImage(m_outputImg);
-    destroyBuffer(m_particleSsbo);
+}
+
+void VulkanEngine::bakeSpriteAtlas() {
+    immediateSubmit([&](VkCommandBuffer cmd) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_simPipelineLayout, 0, 1,
+                                &m_frames[0].simSet, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeSpriteBake);
+        sim::PushConstants pc{0, 0, 0, 0};
+        vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, divCeil(1024u, 8u), divCeil(512u, 8u), 1);
+        cmdComputeBarrier(cmd);
+    });
 }
 
 void VulkanEngine::updateDescriptorSets() {
@@ -874,7 +911,7 @@ void VulkanEngine::updateDescriptorSets() {
         std::vector<VkDescriptorBufferInfo> bufInfos;
         std::vector<VkDescriptorImageInfo> imgInfos;
         bufInfos.reserve(8);
-        imgInfos.reserve(24);
+        imgInfos.reserve(48);
 
         auto writeBuf = [&](std::uint32_t binding, VkDescriptorType type, const AllocatedBuffer& buf) {
             bufInfos.push_back({buf.buffer, 0, buf.size});
@@ -927,6 +964,12 @@ void VulkanEngine::updateDescriptorSets() {
         writeImg(23, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_bloomAImg,          m_linearClampSampler);
         writeImg(24, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_outputImg,          VK_NULL_HANDLE);
         writeImg(25, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_jfaScratchImg,      VK_NULL_HANDLE);
+        writeImg(26, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_jfaScratchImg,      m_linearClampSampler);
+        writeImg(27, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_groundBaseImg,      VK_NULL_HANDLE);
+        writeImg(28, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_spriteAlbedoImg,    VK_NULL_HANDLE);
+        writeImg(29, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_spriteAlbedoImg,    m_linearClampSampler);
+        writeImg(30, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_spriteNormalImg,    VK_NULL_HANDLE);
+        writeImg(31, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_spriteNormalImg,    m_linearClampSampler);
 
         vkUpdateDescriptorSets(m_device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
@@ -1131,6 +1174,12 @@ void VulkanEngine::resetTerrain(const std::vector<game::RockObstacle>& rocks) {
         pc = {0, parity, 2, initParams.entityCount};
         vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         vkCmdDispatch(cmd, gx, gy, 1);
+        cmdComputeBarrier(cmd);
+
+        // Bake directional light visibility + 6 braziers SDF shadows + multi-radius AO into uJfaScratch (sLight)!
+        pc = {0, 0, 3, initParams.entityCount};
+        vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, gx, gy, 1);
     });
 }
 
@@ -1279,6 +1328,12 @@ void VulkanEngine::renderFrame(
         }
 
         jpc = {0, jpar, 2, params.entityCount};
+        vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(jpc), &jpc);
+        vkCmdDispatch(cmd, fgx, fgy, 1);
+        cmdComputeBarrier(cmd);
+
+        // Re-bake static directional + brazier SDF lightmap into uJfaScratch (sLight) whenever boulders change!
+        jpc = {0, 0, 3, params.entityCount};
         vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(jpc), &jpc);
         vkCmdDispatch(cmd, fgx, fgy, 1);
         cmdComputeBarrier(cmd);
@@ -1552,6 +1607,117 @@ void VulkanEngine::renderFrame(
 
     m_frameIndex = (m_frameIndex + 1u) % kFramesInFlight;
     ++m_totalFrames;
+}
+
+bool VulkanEngine::dumpOutputToPpm(const std::string& path) {
+    if (!m_initialized || m_outputImg.image == VK_NULL_HANDLE) return false;
+    vkDeviceWaitIdle(m_device);
+    const std::uint32_t w = m_outputImg.extent.width;
+    const std::uint32_t h = m_outputImg.extent.height;
+    const VkDeviceSize byteSize = static_cast<VkDeviceSize>(w) * h * 4u;
+
+    AllocatedBuffer staging = createBuffer(
+        byteSize,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VMA_MEMORY_USAGE_AUTO,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT
+    );
+
+    immediateSubmit([&](VkCommandBuffer cmd) {
+        cmdImageBarrier(
+            cmd, m_outputImg.image,
+            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT
+        );
+        VkBufferImageCopy reg{};
+        reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        reg.imageExtent = {w, h, 1};
+        vkCmdCopyImageToBuffer(cmd, m_outputImg.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &reg);
+        cmdImageBarrier(
+            cmd, m_outputImg.image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+        );
+    });
+
+    vmaInvalidateAllocation(m_allocator, staging.allocation, 0, byteSize);
+    std::ofstream ofs(path, std::ios::binary);
+    if (!ofs) {
+        destroyBuffer(staging);
+        return false;
+    }
+    ofs << "P6\n" << w << " " << h << "\n255\n";
+    const auto* px = static_cast<const std::uint8_t*>(staging.allocInfo.pMappedData);
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(w) * h * 3u);
+    for (std::size_t i = 0; i < static_cast<std::size_t>(w) * h; ++i) {
+        rgb[i * 3 + 0] = px[i * 4 + 0];
+        rgb[i * 3 + 1] = px[i * 4 + 1];
+        rgb[i * 3 + 2] = px[i * 4 + 2];
+    }
+    ofs.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+    destroyBuffer(staging);
+    return true;
+}
+
+bool VulkanEngine::dumpSpriteAtlasToPpm(const std::string& path) {
+    if (!m_initialized || m_spriteAlbedoImg.image == VK_NULL_HANDLE) return false;
+    vkDeviceWaitIdle(m_device);
+    const std::uint32_t w = m_spriteAlbedoImg.extent.width;
+    const std::uint32_t h = m_spriteAlbedoImg.extent.height;
+    const VkDeviceSize byteSize = static_cast<VkDeviceSize>(w) * h * 4u;
+
+    AllocatedBuffer staging = createBuffer(
+        byteSize,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VMA_MEMORY_USAGE_AUTO,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT
+    );
+
+    immediateSubmit([&](VkCommandBuffer cmd) {
+        cmdImageBarrier(
+            cmd, m_spriteAlbedoImg.image,
+            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT
+        );
+        VkBufferImageCopy reg{};
+        reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        reg.imageExtent = {w, h, 1};
+        vkCmdCopyImageToBuffer(cmd, m_spriteAlbedoImg.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &reg);
+        cmdImageBarrier(
+            cmd, m_spriteAlbedoImg.image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+        );
+    });
+
+    vmaInvalidateAllocation(m_allocator, staging.allocation, 0, byteSize);
+    std::ofstream ofs(path, std::ios::binary);
+    if (!ofs) {
+        destroyBuffer(staging);
+        return false;
+    }
+    ofs << "P6\n" << w << " " << h << "\n255\n";
+    const auto* px = static_cast<const std::uint8_t*>(staging.allocInfo.pMappedData);
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(w) * h * 3u);
+    for (std::size_t y = 0; y < h; ++y) {
+        // Flip Y vertically when dumping atlas so feet are at bottom for easy human inspection!
+        const std::size_t srcY = (h - 1u - y);
+        for (std::size_t x = 0; x < w; ++x) {
+            const std::size_t si = (srcY * w + x) * 4u;
+            const std::size_t di = (y * w + x) * 3u;
+            const float a = static_cast<float>(px[si + 3]) / 255.0f;
+            rgb[di + 0] = static_cast<std::uint8_t>(std::clamp(px[si + 0] * a + 32.0f * (1.0f - a), 0.0f, 255.0f));
+            rgb[di + 1] = static_cast<std::uint8_t>(std::clamp(px[si + 1] * a + 44.0f * (1.0f - a), 0.0f, 255.0f));
+            rgb[di + 2] = static_cast<std::uint8_t>(std::clamp(px[si + 2] * a + 52.0f * (1.0f - a), 0.0f, 255.0f));
+        }
+    }
+    ofs.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+    destroyBuffer(staging);
+    return true;
 }
 
 } // namespace sandshot::vk

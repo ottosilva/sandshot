@@ -4,33 +4,22 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 // ============================================================================
-// Option 1: 2.5D Pixel-Voxel / Sprite-Stacking HDR Compositor (8x8 Tile-Culled)
-// - True ~50 deg tilted perspective camera over dark mossy Summoner's Rift clearing
-// - Cooperative 8x8 workgroup culling in shared memory for cliffs, pines, rocks,
-//   contact shadows, dynamic lights, 2.5D sprites, and elevated projectiles
-// - Stepped voxel heightmap raymarch + depth-sorted upright 2.5D voxel-art characters
-// - Real 2D SDF soft shadows (budgeted for Ulti bursts) + 2.5D particles + hitboxes [H]
+// Master Synthesis HD-2D Pixel-Voxel HDR Compositor (Option 3: Open 360° Waterfall Glade)
+// - 8x8 Tile-Culled raymarch (localized waterfall outcrop, corner trees, fallen cols, monoliths)
+// - Infinite woodland continuation beyond arena borders (no hard walls or empty blue bars!)
+// - Baked SDF directional + 6-brazier lightmap + multi-radius AO in sLight (0 extra VRAM)
+// - Pressure-driven water ripples, caustics, reflections, and propagating cyan water arcs
+// - Baked 1024x512 HD-2D Sprite Atlas + Normal Maps + Klems Pixel-Art AA (sandengine)
+// - Strict Y depth sorting + Depth-Y particles + Pure emissive bloom mask in uHdr.a
 // ============================================================================
 
-const vec2 kPinePositions[10] = vec2[10](
-    vec2(44.0,  58.0),
-    vec2(105.0, 26.0),
-    vec2(860.0, 26.0),
-    vec2(918.0, 62.0),
-    vec2(38.0,  220.0),
-    vec2(924.0, 215.0),
-    vec2(42.0,  472.0),
-    vec2(118.0, 506.0),
-    vec2(842.0, 504.0),
-    vec2(916.0, 466.0)
-);
-
-const uint kMaxTileRocks   = 12u;
-const uint kMaxTilePines   = 6u;
-const uint kMaxTileShadows = 32u;
-const uint kMaxTileLights  = 48u;
-const uint kMaxTileSprites = 32u;
-const uint kMaxTileProjs   = 48u;
+const uint kMaxTileRocks    = 12u;
+const uint kMaxTileTrees    = 6u;
+const uint kMaxTileBraziers = 6u;
+const uint kMaxTileShadows  = 40u;
+const uint kMaxTileLights   = 48u;
+const uint kMaxTileSprites  = 48u;
+const uint kMaxTileProjs    = 48u;
 
 shared vec2 sTileSuvMin;
 shared vec2 sTileSuvMax;
@@ -38,13 +27,17 @@ shared vec2 sTileGroundMin;
 shared vec2 sTileGroundMax;
 shared vec2 sTileRayMin;
 shared vec2 sTileRayMax;
-shared uint sTileNearCliff;
+shared uint sTileNearFalls;
+shared uint sTileColMask;
 
 shared uint sTileRocks[kMaxTileRocks];
 shared uint sTileRockCount;
 
-shared uint sTilePines[kMaxTilePines];
-shared uint sTilePineCount;
+shared uint sTileTrees[kMaxTileTrees];
+shared uint sTileTreeCount;
+
+shared uint sTileBraziers[kMaxTileBraziers];
+shared uint sTileBrazierCount;
 
 shared uint sTileShadows[kMaxTileShadows];
 shared uint sTileShadowCount;
@@ -59,6 +52,11 @@ shared uint sTileProjs[kMaxTileProjs];
 shared uint sTileProjCount;
 
 shared uint sHeartIdx;
+
+// Twilight-emerald key & fill lighting constants (calibrated for post-ACES figure-ground clarity!)
+const vec3 kKeyLightCol  = vec3(0.95, 0.92, 0.80); // Gentle golden-moon twilight beams from upper-left
+const vec3 kSkyFillCol   = vec3(0.18, 0.28, 0.38); // Cool twilight-emerald sky ambient
+const vec3 kBrazierCol   = vec3(1.85, 0.64, 0.12); // Warm flickering forge firelight contrast!
 
 float shadowRaySdf(vec2 originArena, vec2 lightArena) {
     vec2 origF = arenaToFluid(originArena);
@@ -86,11 +84,16 @@ float shadowRaySdf(vec2 originArena, vec2 lightArena) {
     return shade;
 }
 
-// Fast voxel scenery evaluator using 8x8 tile-culled cliff, pine, and rock lists
+// ============================================================================
+// 2.5D Stepped Voxel Scenery Evaluator (Open 360°: NO perimeter box walls!)
+// vKind: 1 = localized waterfall outcrop, 2 = corner woodland trees,
+//        3 = destructible rune monoliths, 4 = fallen mossy ruin columns
+// ============================================================================
 float evalVoxelScenery(
     vec2 p,
-    bool checkCliff,
-    uint tilePineCount,
+    bool checkFalls,
+    uint colMask,
+    uint tileTreeCount,
     uint tileRockCount,
     out uint vKind,
     out vec4 vInfo
@@ -99,81 +102,107 @@ float evalVoxelScenery(
     vInfo = vec4(0.0);
     float bestH = 0.0;
 
-    vec2 vp = floor(p / 3.2) * 3.2 + 1.6;
+    // 1. Localized Mossy Waterfall Rocky Outcrop (upper-left outer corner ONLY!)
+    if (checkFalls) {
+        vec2 vpF = floor(p / 2.4) * 2.4 + 1.2;
+        float isFalls = 0.0;
+        float fh = evalWaterfallOutcropH(vpF, isFalls);
+        if (fh > bestH) {
+            bestH = fh;
+            vKind = 1u;
+            vInfo = vec4(isFalls, (vpF.x - kWaterfallDrop.x) / 18.0, (vpF.y - kWaterfallOrigin.y) / 40.0, 0.0);
+        }
+    }
 
-    if (checkCliff) {
-        // 1. Stepped Voxel Perimeter Cliff Walls (top ridge + side ledges + top-center ruins steps!)
-        if (vp.y < 36.0 || vp.x < 24.0 || vp.x > uParams.arenaWidth - 24.0) {
-            float n = valueNoise(vp * 0.055 + vec2(4.2, 1.7));
-            float topWall = clamp((36.0 - vp.y) / 30.0, 0.0, 1.0);
-            float stairDist = abs(vp.x - uParams.arenaWidth * 0.36);
-            float sideL = clamp((24.0 - vp.x) / 22.0, 0.0, 1.0);
-            float sideR = clamp((vp.x - (uParams.arenaWidth - 24.0)) / 22.0, 0.0, 1.0);
-            float wallMask = max(topWall, max(sideL, sideR));
-            if (wallMask > 0.15) {
-                float rawH = (12.0 + 16.0 * wallMask + 7.0 * n);
-                if (topWall > 0.1 && stairDist < 28.0) {
-                    rawH = floor((38.0 - vp.y) * 0.55) * 3.0;
-                    vInfo = vec4(1.0, n, 0.0, 0.0);
-                } else {
-                    vInfo = vec4(0.0, n, 0.0, 0.0);
+    // 2. Two Mossy Fallen Ruin Columns tucked on outer perimeter margins
+    if (colMask != 0u) {
+        vec2 vpC = floor(p / 2.0) * 2.0 + 1.0;
+        for (uint ci = 0u; ci < 2u; ++ci) {
+            if ((colMask & (1u << ci)) == 0u) continue;
+            vec2 rel = vpC - kFallenColPos[ci];
+            vec2 dir = kFallenColDir[ci];
+            vec2 perp = vec2(-dir.y, dir.x);
+            float along = dot(rel, dir);
+            float across = dot(rel, perp);
+            if (abs(along) < 23.0 && abs(across) < 9.5) {
+                // Broken angled end + cylindrical barrel profile + carved flutes!
+                float endBreak = 22.0 + 2.5 * sin(across * 0.6 + float(ci) * 3.0);
+                if (abs(along) < endBreak) {
+                    float nr = abs(across) / 9.2;
+                    float cylH = sqrt(max(0.0, 1.0 - nr * nr)) * 12.0;
+                    float flute = sin(across * 1.45) * 0.65;
+                    float stepH = max(2.0, floor((cylH + flute) / 2.0) * 2.0);
+                    if (stepH > bestH) {
+                        bestH = stepH;
+                        vKind = 4u;
+                        vInfo = vec4(along / 23.0, across / 9.2, float(ci), flute);
+                    }
                 }
-                float stepH = floor(rawH / 3.0) * 3.0;
+            }
+        }
+    }
+
+    // 3. Layered Leafy Woodland Trees (strictly on the 8 outer corners -> wide 360° entryways!)
+    if (tileTreeCount > 0u) {
+        vec2 vpT = floor(p / 2.6) * 2.6 + 1.3;
+        for (uint ti = 0u; ti < tileTreeCount; ++ti) {
+            uint t = sTileTrees[ti];
+            vec2 dp = vpT - kGladeTreePos[t];
+            float rSq = dot(dp, dp);
+            if (rSq < 42.0 * 42.0) {
+                float r = sqrt(rSq);
+                float ang = atan(dp.y, dp.x);
+                float lobes = 1.0 + 0.14 * sin(ang * 5.0 + float(t) * 1.7) + 0.08 * cos(ang * 8.0 - float(t));
+                float tr = r / lobes;
+                float treeH = 0.0;
+                if (tr < 35.0) {
+                    float lump = hashFloat(uvec3(ivec2(floor(vpT / 7.5)) + 400, t));
+                    float dome = sqrt(max(0.0, 1.0 - (tr * tr) / (35.0 * 35.0)));
+                    treeH = 14.0 + floor((dome * 30.0 + lump * 6.0) / 2.5) * 2.5;
+                }
+                if (treeH > bestH) {
+                    bestH = treeH;
+                    vKind = 2u;
+                    vInfo = vec4(tr / 35.0, float(t), ang, 0.0);
+                }
+            }
+        }
+    }
+
+    // 4. Dynamic Destructible Carved Rune Monoliths (exact wobble footprint matching jfa_sdf.comp!)
+    if (tileRockCount > 0u) {
+        vec2 vpR = floor(p / 2.0) * 2.0 + 1.0;
+        for (uint k = 0u; k < tileRockCount; ++k) {
+            GpuEntity e = entities[sTileRocks[k]];
+            vec2 dp = vpR - e.pos;
+            float distSq = dot(dp, dp);
+            float maxR = e.radius * 1.18;
+            if (distSq > maxR * maxR) continue;
+
+            float seedF = float(e.flags & 63u);
+            float ang = atan(dp.y, dp.x);
+            float wobble = 0.88 + 0.13 * sin(ang * 3.0 + seedF * 2.1) + 0.08 * cos(ang * 5.0 - seedF);
+            float nr = sqrt(distSq) / (e.radius * wobble);
+            if (nr < 1.0) {
+                float hpFrac = clamp(e.facing.x, 0.15, 1.0);
+                float hitFlash = e.facing.y;
+
+                // Angular 6-sector fracture collapse as monolith takes damage (never shrinks base footprint!)
+                float sector = floor((ang + 3.14159265) / (6.2831853 / 6.0));
+                float secHash = hashFloat(uvec3(uint(sector) + 11u, uint(seedF), 37u));
+                float dmg = 1.0 - hpFrac;
+                float collapse = (dmg > 0.35 && secHash < dmg * 0.72) ? mix(1.0, 0.44, dmg) : 1.0;
+
+                // Sculpted tapered monolith silhouette (taller & more monumental than simple dome!)
+                float facet = 0.92 + 0.08 * cos(ang * 6.0 + seedF);
+                float profile = pow(max(0.0, 1.0 - pow(nr, 2.2) * 0.82), 0.55) * facet;
+                float baseH = (20.0 + e.radius * 0.42) * (0.64 + 0.36 * hpFrac) * collapse;
+                float stepH = max(2.0, floor((baseH * profile) / 2.0) * 2.0);
                 if (stepH > bestH) {
                     bestH = stepH;
-                    vKind = 1u;
+                    vKind = 3u;
+                    vInfo = vec4(hpFrac, hitFlash, nr, seedF);
                 }
-            }
-        }
-    }
-
-    // 2. Stepped Voxel Pine Trees (only tile-culled pines!)
-    for (uint pi = 0u; pi < tilePineCount; ++pi) {
-        uint t = sTilePines[pi];
-        vec2 dp = vp - kPinePositions[t];
-        float rSq = dot(dp, dp);
-        if (rSq < 34.0 * 34.0) {
-            float r = sqrt(rSq);
-            float ang = atan(dp.y, dp.x);
-            float branches = 1.0 + 0.16 * sin(ang * 6.0 + float(t) * 1.7);
-            float tr = r / branches;
-            float treeH = 0.0;
-            if (tr < 6.0) {
-                treeH = 44.0;
-            } else if (tr < 29.0) {
-                float cone = clamp((29.0 - tr) / 23.0, 0.0, 1.0);
-                treeH = 10.0 + floor(cone * 11.0) * 3.0;
-            }
-            if (treeH > bestH) {
-                bestH = treeH;
-                vKind = 2u;
-                vInfo = vec4(tr / 29.0, 0.0, float(t), ang);
-            }
-        }
-    }
-
-    // 3. Dynamic Destructible Stepped Voxel Boulders (only tile-culled rocks!)
-    for (uint k = 0u; k < tileRockCount; ++k) {
-        GpuEntity e = entities[sTileRocks[k]];
-        vec2 dp = vp - e.pos;
-        float distSq = dot(dp, dp);
-        float maxR = e.radius * 1.18;
-        if (distSq > maxR * maxR) continue;
-
-        float seedF = float(e.flags & 63u);
-        float ang = atan(dp.y, dp.x);
-        float wobble = 0.88 + 0.13 * sin(ang * 3.0 + seedF * 2.1) + 0.08 * cos(ang * 5.0 - seedF);
-        float nr = sqrt(distSq) / (e.radius * wobble);
-        if (nr < 1.0) {
-            float hpFrac = clamp(e.facing.x, 0.15, 1.0);
-            float hitFlash = e.facing.y;
-            float dome = sqrt(max(0.0, 1.0 - nr * nr * 0.88));
-            float baseHeight = (15.0 + e.radius * 0.36) * (0.58 + 0.42 * hpFrac);
-            float stepH = max(3.0, floor((baseHeight * dome) / 3.0) * 3.0);
-            if (stepH > bestH) {
-                bestH = stepH;
-                vKind = 3u;
-                vInfo = vec4(hpFrac, hitFlash, nr, seedF);
             }
         }
     }
@@ -181,140 +210,318 @@ float evalVoxelScenery(
     return bestH;
 }
 
-vec3 shadeTerrainCell(uint cell, vec2 arenaPos, out float emissive) {
+// Crisp animated water caustics web
+float evalCaustic(vec2 p, float t) {
+    p += 1.05 * vec2(sin(p.y * 0.85 + t), cos(p.x * 0.78 - t * 0.82));
+    float a = abs(sin(p.x * 0.88 + 0.65 * sin(p.y * 1.25 - t)));
+    float b = abs(sin(p.y * 1.02 + 0.75 * sin(p.x * 1.08 + t * 0.72)));
+    return 1.0 - min(a, b);
+}
+
+// Soft ground luminance ceiling (Proposal A: keeps non-emissive ground beneath figures even in Chaos!)
+vec3 clampGroundLuminance(vec3 c) {
+    float L = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    const float L0 = 0.14;
+    const float Lm = 0.28;
+    if (L > L0) {
+        float newL = L0 + (Lm - L0) * (1.0 - exp(-(L - L0) / (Lm - L0)));
+        c *= (newL / L);
+    }
+    return c;
+}
+
+// Material height rank for GPU-Falling-Sand-CA 1-px bevel (hig / dropSha)
+float matBevelRank(uint m) {
+    if (m == MAT_STONE_TILE || m == MAT_RUNE) return 2.0;
+    if (m == MAT_MOSS || m == MAT_BUSH || m == MAT_ARMOR_SHARD || m == MAT_AMBER) return 1.5;
+    if (m == MAT_GRASS) return 1.0;
+    if (m == MAT_DIRT || m == MAT_SHORE) return 0.5;
+    if (m == MAT_WATER) return 0.0;
+    return 1.0;
+}
+
+vec3 shadeTerrainCell(ivec2 sandCoord, ivec2 dim, uint cell, vec2 arenaPos, out float emissive, out vec3 pureEmissiveCol) {
     uint mat   = cellMat(cell);
     float heat = float(cellHeat(cell)) / 255.0;
     float sh   = float(cellShade(cell)) / 255.0;
     float aux  = float(cellAux(cell)) / 255.0;
+    uint flg   = cellFlags(cell);
     emissive = 0.0;
+    pureEmissiveCol = vec3(0.0);
 
     if (mat == MAT_GRASS) {
-        vec3 deep = vec3(0.09, 0.20, 0.11);
-        vec3 mid  = vec3(0.18, 0.33, 0.15);
-        vec3 tip  = vec3(0.28, 0.44, 0.18);
-        vec3 col  = mix(deep, mid, sh);
-        return mix(col, tip, smoothstep(0.66, 1.0, aux) * 0.40);
+        if (aux > 0.97) return vec3(0.46, 0.44, 0.34); // tiny ivory wildflower
+        if (aux > 0.93) return vec3(0.48, 0.30, 0.06); // tiny warm amber wildflower
+        float gust = 0.5 + 0.5 * sin(arenaPos.x * 0.022 + arenaPos.y * 0.032 - uParams.time * 1.35);
+        vec3 deep = vec3(0.016, 0.068, 0.046);
+        vec3 mid  = vec3(0.046, 0.145, 0.072);
+        vec3 tip  = vec3(0.095, 0.210, 0.092);
+        vec3 col  = mix(deep, mid, smoothstep(0.10, 0.85, sh));
+        col = mix(col, tip, smoothstep(0.62, 0.95, aux) * 0.45);
+        return col * (0.90 + 0.18 * gust * sh);
+    }
+    if (mat == MAT_MOSS) {
+        return mix(vec3(0.014, 0.056, 0.032), vec3(0.058, 0.155, 0.062), sh);
     }
     if (mat == MAT_DIRT) {
-        vec3 darkDirt  = vec3(0.28, 0.20, 0.13);
-        vec3 warmTrail = vec3(0.52, 0.38, 0.24);
+        vec3 darkDirt  = vec3(0.052, 0.042, 0.034);
+        vec3 warmTrail = vec3(0.165, 0.122, 0.082);
         return mix(darkDirt, warmTrail, sh * 0.84 + aux * 0.16);
     }
+    if (mat == MAT_SHORE) {
+        vec3 wetMud = vec3(0.036, 0.038, 0.035);
+        vec3 pebble = vec3(0.135, 0.128, 0.102);
+        vec3 col = mix(pebble, wetMud, aux * 0.65) * (0.72 + 0.36 * sh);
+        if (flg == 1u && heat > 0.03) {
+            // Steaming flash-dried riverbed cobbles after Chaos R evaporates water!
+            float wisp = valueNoise(arenaPos * 0.14 - vec2(0.0, uParams.time * 4.5));
+            col = mix(col, vec3(0.28, 0.32, 0.34), heat * (0.35 + 0.45 * wisp));
+            pureEmissiveCol = mix(vec3(0.32, 0.38, 0.42), vec3(0.85, 0.38, 0.12), smoothstep(0.60, 0.95, heat)) * heat * (0.35 + 0.45 * wisp);
+            emissive = heat * 0.25;
+        }
+        return col;
+    }
+    if (mat == MAT_STONE_TILE) {
+        // Grounded twilight slate flagstones with old-gold solar inlay (strong contrast under Hero!)
+        vec3 lo = vec3(0.048, 0.062, 0.082);
+        vec3 hi = vec3(0.145, 0.162, 0.178);
+        vec3 col = mix(lo, hi, sh);
+        if (aux > 0.72) {
+            // Worn old-gold 8-point central solar emblem!
+            col = mix(col, vec3(0.32, 0.20, 0.055), 0.80);
+        }
+        if (heat > 0.05) {
+            if (flg == 2u) {
+                pureEmissiveCol = vec3(0.15, 0.75, 1.15) * heat * 0.65;
+                emissive = heat * 0.55;
+            } else {
+                pureEmissiveCol = fireColour(heat * 0.55) * heat * 0.70;
+                emissive = heat * 0.50;
+            }
+        }
+        return col;
+    }
+    if (mat == MAT_RUNE) {
+        // Subtle arcane teal glyph ring that pulses brightly on Chaos R / Heart / Second Wind / spells!
+        float ambientPulse = 0.24 + 0.08 * sin(uParams.time * 2.2 + aux * 6.28);
+        float surge = clamp((heat - 0.25) / 0.75, 0.0, 1.0);
+        float globalEvent = max(uParams.chaosRingAlpha, max(uParams.reviveAlpha, uParams.heartGrabAlpha));
+        float glow = clamp(ambientPulse + surge * 1.15 + globalEvent * 0.95, 0.18, 1.65);
+        vec3 rCol = (flg == 2u || uParams.reviveAlpha > 0.05)
+            ? vec3(0.18, 0.92, 1.45)
+            : mix(vec3(0.04, 0.58, 0.68), vec3(0.95, 0.72, 0.18), uParams.heartGrabAlpha * 0.8 + uParams.chaosRingAlpha * 0.6);
+        pureEmissiveCol = rCol * glow;
+        emissive = glow * 0.85;
+        return vec3(0.06, 0.14, 0.18);
+    }
     if (mat == MAT_BUSH) {
-        return mix(vec3(0.07, 0.17, 0.08), vec3(0.16, 0.34, 0.13), sh);
+        return mix(vec3(0.010, 0.042, 0.028), vec3(0.042, 0.120, 0.052), sh);
+    }
+    if (mat == MAT_CLIFF) {
+        return mix(vec3(0.065, 0.075, 0.088), vec3(0.155, 0.168, 0.175), sh);
     }
     if (mat == MAT_WATER) {
-        float wave = sin(arenaPos.x * 0.25 + uParams.time * 2.8 + arenaPos.y * 0.20) * 0.5 + 0.5;
-        vec3 deepW = vec3(0.07, 0.20, 0.30);
-        vec3 shalW = vec3(0.15, 0.38, 0.52);
-        vec3 foam  = vec3(0.70, 0.92, 1.00);
-        vec3 col = mix(shalW, deepW, aux * 0.72) + vec3(0.04, 0.08, 0.11) * wave;
-        col = mix(col, foam, clamp(heat * 1.15, 0.0, 0.9));
-        emissive = heat * 0.35;
+        // Live pressure-gradient water normal (vulkan-fluid) + visible riverbed stones + caustics + electric arcs!
+        ivec2 f = clamp(ivec2(arenaToFluid(arenaPos)), ivec2(1), ivec2(uParams.fluidWidth, uParams.fluidHeight) - 2);
+        vec2 g = vec2(
+            imageLoad(uPress0, f + ivec2(1, 0)).x - imageLoad(uPress0, f - ivec2(1, 0)).x,
+            imageLoad(uPress0, f + ivec2(0, 1)).x - imageLoad(uPress0, f - ivec2(0, 1)).x
+        );
+        g = clamp(g * 0.40, vec2(-2.2), vec2(2.2));
+
+        // Gentle stream drift + pressure refraction
+        vec2 flowPos = arenaPos + vec2(-uParams.time * 9.0, -uParams.time * 6.0);
+        vec2 q = floor(arenaPos / 1.6) * 1.6 + g * 3.4;
+        float ca = smoothstep(0.78, 0.98, evalCaustic(flowPos * 0.21 + g * 1.5, uParams.time * 1.15));
+
+        // Submerged rounded river pebbles & faint temple stone floor so water reads as shallow & walkable!
+        vec2 pebCell = fract(q / 8.5) - 0.5;
+        float peb = smoothstep(0.46, 0.24, length(pebCell + (valueNoise(floor(q / 8.5) * 3.7) - 0.5) * 0.25));
+        vec3 bedCol = mix(vec3(0.04, 0.09, 0.11), vec3(0.15, 0.22, 0.20), peb * sh);
+        vec3 deepWater = vec3(0.014, 0.088, 0.135);
+        vec3 col = mix(bedCol * vec3(0.62, 1.05, 1.08), deepWater, smoothstep(0.05, 0.78, aux));
+        col += vec3(0.10, 0.34, 0.38) * ca * (1.0 - 0.35 * aux);
+
+        // Animated shoreline foam & waterfall plunge froth!
+        float rimFoam = smoothstep(0.16, 0.02, aux + 0.03 * sin(uParams.time * 2.2 + arenaPos.x * 0.14 + arenaPos.y * 0.10));
+        col = mix(col, vec3(0.42, 0.66, 0.70), rimFoam * 0.52);
+
+        // Pressure wave specular glint
+        float glint = smoothstep(0.45, 1.45, dot(g, kToKeyLight));
+        col += vec3(0.48, 0.64, 0.72) * glint * 0.65;
+
+        // Boiling steam foam OR crackling cyan electric Lichtenberg arcs propagating along the stream!
+        if (flg == 2u && heat > 0.08) {
+            // Stable 15 Hz jagged arc pattern (sandengine hash(frame/8) technique!)
+            float tick = floor(uParams.time * 16.0);
+            float nArc1 = abs(valueNoise(arenaPos * 0.13 + vec2(tick * 3.7, -tick * 2.3)) - 0.5);
+            float nArc2 = abs(valueNoise(arenaPos * 0.28 + vec2(-tick * 5.1, tick * 4.3)) - 0.5);
+            float bolt = smoothstep(0.075, 0.008, nArc1) * 0.85 + smoothstep(0.055, 0.005, nArc2) * 0.55;
+            vec3 elec = mix(vec3(0.16, 0.95, 1.65), vec3(1.25, 2.25, 2.85), clamp(bolt, 0.0, 1.0));
+            pureEmissiveCol = elec * (0.28 + bolt * 1.45) * heat;
+            emissive = (0.35 + bolt * 1.25) * heat;
+            col = mix(col, vec3(0.14, 0.52, 0.78), heat * 0.45);
+        } else if (heat > 0.04) {
+            col = mix(col, vec3(0.68, 0.86, 0.92), clamp(heat * 0.95, 0.0, 0.85));
+            pureEmissiveCol = vec3(0.18, 0.34, 0.40) * heat * 0.35;
+            emissive = heat * 0.18;
+        }
         return col;
+    }
+    if (mat == MAT_AMBER) {
+        // GPU-Falling-Sand-CA GLITTER sparkle for shattered rune monolith amber shards!
+        float tw = pow(0.5 + 0.5 * sin(uParams.time * 5.8 + sh * 42.0 + arenaPos.x * 0.3), 6.0);
+        vec3 amb = mix(vec3(0.58, 0.22, 0.025), vec3(1.35, 0.88, 0.22), tw);
+        pureEmissiveCol = amb * (0.35 + 1.15 * tw) * max(heat, 0.35);
+        emissive = (0.35 + 1.15 * tw) * max(heat, 0.35);
+        return vec3(0.45, 0.18, 0.02);
     }
     if (mat == MAT_FIRE) {
-        float flick = 0.85 + 0.30 * sin(uParams.time * 28.0 + arenaPos.x * 0.5 + arenaPos.y * 0.3);
-        vec3 col = mix(vec3(1.15, 0.22, 0.02), vec3(1.75, 0.96, 0.26), clamp(heat * flick, 0.0, 1.0));
-        emissive = 1.65 + heat * 1.5;
-        return col;
+        // vulkan-sands testv.vert neighbor-core coherence: white-gold interior -> orange -> red rim!
+        float core = 0.0;
+        ivec2 offs[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+        for (int i = 0; i < 4; ++i) {
+            ivec2 nc = clamp(sandCoord + offs[i], ivec2(0), dim - ivec2(1));
+            uint nm = cellMat((pc.srcParity == 0u) ? imageLoad(uSand0, nc).r : imageLoad(uSand1, nc).r);
+            if (nm == MAT_FIRE || nm == MAT_EMBER) core += 0.25;
+        }
+        float flick = 0.90 + 0.18 * sin(uParams.time * 24.0 + sh * 31.0);
+        float temp = clamp(0.18 + 0.52 * core + 0.32 * heat, 0.0, 1.0);
+        vec3 fCol = fireColour(temp) * (1.25 + 0.55 * temp) * flick;
+        pureEmissiveCol = fCol;
+        emissive = 1.20 + temp * 1.10;
+        return vec3(0.08, 0.03, 0.01);
     }
     if (mat == MAT_EMBER) {
-        vec3 col = mix(vec3(0.24, 0.08, 0.05), vec3(1.40, 0.48, 0.08), heat);
         uint auxRaw = cellAux(cell);
+        vec3 eCol;
         if (auxRaw == 255u) {
-            col = mix(vec3(0.35, 0.30, 0.08), vec3(1.55, 1.42, 0.30), heat); // golden Flash embers
+            eCol = mix(vec3(0.32, 0.24, 0.05), vec3(1.45, 1.25, 0.28), heat);
         } else if (auxRaw == 254u) {
-            // Crackling electric-cyan plasma embers from Second Wind Revive & Q Ricochet!
-            float spark = 0.72 + 0.45 * sin(uParams.time * 42.0 + arenaPos.x * 0.9 + arenaPos.y * 0.7);
-            col = mix(vec3(0.10, 0.25, 0.50), vec3(0.45, 1.55, 2.25) * spark, heat);
+            float spark = 0.72 + 0.40 * sin(uParams.time * 38.0 + arenaPos.x * 0.8 + arenaPos.y * 0.6);
+            eCol = mix(vec3(0.08, 0.24, 0.48), vec3(0.38, 1.48, 2.20) * spark, heat);
+        } else {
+            eCol = fireColour(heat * 0.68) * (0.65 + 0.85 * heat);
         }
-        emissive = heat * 1.45;
-        return col;
+        pureEmissiveCol = eCol * heat;
+        emissive = heat * 1.25;
+        return vec3(0.06, 0.03, 0.02);
     }
     if (mat == MAT_ASH) {
-        return mix(vec3(0.11, 0.12, 0.13), vec3(0.34, 0.36, 0.38), sh);
+        return mix(vec3(0.042, 0.045, 0.052), vec3(0.135, 0.138, 0.145), sh);
     }
     if (mat == MAT_SCORCH) {
-        vec3 base = mix(vec3(0.06, 0.05, 0.05), vec3(0.15, 0.11, 0.09), sh);
-        emissive = heat * 0.58;
-        return base + vec3(1.15, 0.32, 0.04) * heat * 0.65;
+        vec3 base = mix(vec3(0.022, 0.020, 0.024), vec3(0.058, 0.046, 0.042), sh);
+        if (heat > 0.08) {
+            pureEmissiveCol = fireColour(heat * 0.35) * heat * 0.65;
+            emissive = heat * 0.45;
+        }
+        return base;
     }
     if (mat == MAT_ARMOR_SHARD) {
         return (aux > 0.5)
-            ? vec3(0.86, 0.14, 0.16) * (0.65 + 0.35 * sh)
-            : vec3(0.80, 0.84, 0.90) * (0.65 + 0.35 * sh);
+            ? vec3(0.58, 0.04, 0.06) * (0.65 + 0.35 * sh)
+            : vec3(0.42, 0.32, 0.20) * (0.65 + 0.35 * sh);
     }
     if (mat == MAT_SKULL) {
-        return (aux < 0.2) ? vec3(0.05, 0.04, 0.04) : mix(vec3(0.56, 0.50, 0.38), vec3(0.88, 0.82, 0.68), sh);
+        return (aux < 0.2) ? vec3(0.02, 0.02, 0.025) : mix(vec3(0.32, 0.30, 0.24), vec3(0.56, 0.52, 0.42), sh);
     }
-    return vec3(0.18, 0.26, 0.14);
+    return vec3(0.04, 0.11, 0.06);
 }
 
-vec3 evalDynamicGroundLights(vec2 arenaPos, bool skipRockShadow, uint tileLightCount) {
+// Evaluates dynamic combat lights + dominant light direction for normal-mapped sprites!
+vec3 evalDynamicLights(vec2 arenaPos, bool skipRockShadow, uint tileLightCount, out vec2 domLightDir) {
     vec3 light = vec3(0.0);
+    vec2 dirAccum = vec2(0.0);
 
-    // Player subtle azure aura
+    // Subtle azure aura around Hero
     if (uParams.playerAlive != 0u) {
         vec2 dpV = arenaPos - uParams.playerPos;
         float dpSq = dot(dpV, dpV);
-        if (dpSq < 150.0 * 150.0) {
-            float att = 1.0 / (1.0 + dpSq / (48.0 * 48.0));
-            light += vec3(0.22, 0.54, 0.88) * att * 0.55;
+        if (dpSq < 140.0 * 140.0) {
+            float fade = smoothstep(140.0, 55.0, sqrt(dpSq));
+            float att = (1.0 / (1.0 + dpSq / (46.0 * 46.0))) * fade;
+            vec3 c = (uParams.playerAwakened != 0u) ? vec3(0.18, 0.65, 1.05) : vec3(0.14, 0.36, 0.62);
+            light += c * att * 0.42;
+            dirAccum += normalize(uParams.playerPos - arenaPos + vec2(1e-4)) * (att * 0.3);
         }
     }
 
-    // Flash golden burst light
+    // Flash golden/cyan burst light
     if (uParams.flashGhostAlpha > 0.02) {
+        vec3 fc = vec3(0.35, 1.45, 2.25);
         vec2 d1V = arenaPos - uParams.flashGhostPos;
         float d1Sq = dot(d1V, d1V);
-        if (d1Sq < 230.0 * 230.0) {
-            float att = (1.0 / (1.0 + d1Sq / (64.0 * 64.0))) * uParams.flashGhostAlpha;
-            float shd = (skipRockShadow || d1Sq > 165.0 * 165.0) ? 1.0 : shadowRaySdf(arenaPos, uParams.flashGhostPos);
-            light += vec3(1.65, 1.48, 0.32) * att * shd * 1.75;
+        if (d1Sq < 210.0 * 210.0) {
+            float fade = smoothstep(210.0, 70.0, sqrt(d1Sq));
+            float att = (1.0 / (1.0 + d1Sq / (58.0 * 58.0))) * fade * uParams.flashGhostAlpha;
+            float shd = (skipRockShadow || d1Sq > 160.0 * 160.0) ? 1.0 : shadowRaySdf(arenaPos, uParams.flashGhostPos);
+            light += fc * att * shd * 1.15;
+            dirAccum += normalize(-d1V + vec2(1e-4)) * (att * shd);
         }
         vec2 d2V = arenaPos - uParams.playerPos;
         float d2Sq = dot(d2V, d2V);
-        if (d2Sq < 230.0 * 230.0) {
-            float att = (1.0 / (1.0 + d2Sq / (66.0 * 66.0))) * uParams.flashGhostAlpha;
-            float shd = (skipRockShadow || d2Sq > 165.0 * 165.0) ? 1.0 : shadowRaySdf(arenaPos, uParams.playerPos);
-            light += vec3(1.70, 1.52, 0.40) * att * shd * 1.80;
+        if (d2Sq < 210.0 * 210.0) {
+            float fade = smoothstep(210.0, 70.0, sqrt(d2Sq));
+            float att = (1.0 / (1.0 + d2Sq / (60.0 * 60.0))) * fade * uParams.flashGhostAlpha;
+            float shd = (skipRockShadow || d2Sq > 160.0 * 160.0) ? 1.0 : shadowRaySdf(arenaPos, uParams.playerPos);
+            light += fc * att * shd * 1.15;
         }
     }
 
-    // Chaos R ultimate blazing supernova illumination
+    // LoL-style F Flash radiant golden-white light at origin & destination (smooth zero-seam falloff!)
+    if (uParams.lolFlashAlpha > 0.02) {
+        vec3 lfc = vec3(1.85, 1.55, 0.48);
+        for (int k = 0; k < 2; ++k) {
+            vec2 pt = (k == 0) ? uParams.lolFlashOriginPos : uParams.lolFlashDestPos;
+            vec2 dV = arenaPos - pt;
+            float dSq = dot(dV, dV);
+            if (dSq < 195.0 * 195.0) {
+                float fade = smoothstep(195.0, 52.0, sqrt(dSq));
+                float att = (1.0 / (1.0 + dSq / (48.0 * 48.0))) * fade * uParams.lolFlashAlpha;
+                light += lfc * att * 1.25;
+                dirAccum += normalize(-dV + vec2(1e-4)) * att;
+            }
+        }
+    }
+
+    // Chaos R illumination (smooth zero-seam falloff!)
     if (uParams.chaosRingAlpha > 0.02) {
         vec2 dcV = arenaPos - uParams.chaosRingPos;
-        float maxC = uParams.chaosBlastRadius * 1.45;
+        float maxC = uParams.chaosBlastRadius * 1.35;
         float dcSq = dot(dcV, dcV);
         if (dcSq < maxC * maxC) {
-            float att = (1.0 / (1.0 + dcSq / (120.0 * 120.0))) * uParams.chaosRingAlpha;
-            light += vec3(2.4, 0.72, 0.22) * att * 2.2;
+            float fade = smoothstep(maxC, maxC * 0.28, sqrt(dcSq));
+            float att = (1.0 / (1.0 + dcSq / (95.0 * 95.0))) * fade * uParams.chaosRingAlpha;
+            light += vec3(1.85, 0.52, 0.12) * att * 1.35;
+            dirAccum += normalize(-dcV + vec2(1e-4)) * (att * 1.4);
         }
     }
 
-    // Second Wind Electric-Smoke Revive illumination
+    // Second Wind Revive illumination (smooth zero-seam falloff!)
     if (uParams.reviveAlpha > 0.02) {
         vec2 drV = arenaPos - uParams.revivePos;
         float drSq = dot(drV, drV);
-        if (drSq < 520.0 * 520.0) {
-            float att = (1.0 / (1.0 + drSq / (185.0 * 185.0))) * uParams.reviveAlpha;
-            light += vec3(0.45, 1.65, 2.65) * att * 2.5;
+        if (drSq < 480.0 * 480.0) {
+            float fade = smoothstep(480.0, 140.0, sqrt(drSq));
+            float att = (1.0 / (1.0 + drSq / (155.0 * 155.0))) * fade * uParams.reviveAlpha;
+            light += vec3(0.32, 1.45, 2.35) * att * 1.75;
+            dirAccum += normalize(-drV + vec2(1e-4)) * (att * 1.6);
         }
     }
 
-    // Glorious full-arena golden-rose ambient light wave when grabbing the Heart!
+    // Heart grab glory wave light
     if (uParams.heartGrabAlpha > 0.01) {
         float progress = 1.0 - uParams.heartGrabAlpha;
         float waveR = mix(20.0, 840.0, progress);
         float dg = length(arenaPos - uParams.heartGrabPos);
-        float waveBand = exp(-pow((dg - waveR) / 96.0, 2.0));
-        float globalBloom = smoothstep(0.0, 0.85, uParams.heartGrabAlpha) * 0.60;
-        vec3 gloryCol = mix(vec3(1.65, 1.18, 0.36), vec3(1.85, 0.45, 0.72), 0.35 + 0.35 * sin(dg * 0.02 - uParams.time * 8.0));
-        light += gloryCol * (globalBloom + waveBand * 1.45 * uParams.heartGrabAlpha);
+        float waveBand = exp(-pow((dg - waveR) / 92.0, 2.0));
+        float globalBloom = smoothstep(0.0, 0.85, uParams.heartGrabAlpha) * 0.45;
+        vec3 gloryCol = mix(vec3(1.45, 1.02, 0.28), vec3(1.65, 0.35, 0.62), 0.35 + 0.35 * sin(dg * 0.02 - uParams.time * 8.0));
+        light += gloryCol * (globalBloom + waveBand * 1.25 * uParams.heartGrabAlpha);
     }
 
-    // Active Q, W, and Floating Heart dynamic lights (only tile-culled lights!)
+    // Active Q, W, and Heart dynamic lights
     for (uint ti = 0u; ti < tileLightCount; ++ti) {
         GpuEntity e = entities[sTileLights[ti]];
         vec2 dV = arenaPos - e.pos;
@@ -322,278 +529,414 @@ vec3 evalDynamicGroundLights(vec2 arenaPos, bool skipRockShadow, uint tileLightC
         if (e.kind == 2u || e.kind == 3u) {
             float maxR = (e.kind == 2u) ? 225.0 : 150.0;
             if (distSq < maxR * maxR) {
-                float falloff = (e.kind == 2u) ? 60.0 : 40.0;
-                float att = 1.0 / (1.0 + distSq / (falloff * falloff));
-
-                // Trace SDF soft shadows only for shadow-casting projectiles within meaningful shadow range
+                float dist = sqrt(distSq);
+                float falloff = (e.kind == 2u) ? 58.0 : 40.0;
+                float edgeFade = smoothstep(maxR, maxR * 0.24, dist);
+                float att = (1.0 / (1.0 + distSq / (falloff * falloff))) * edgeFade;
                 float shd = 1.0;
                 bool castShadow = !skipRockShadow && ((e.flags & 2u) == 0u);
                 if (castShadow) {
-                    float shMaxR = (e.kind == 2u) ? 155.0 : 105.0;
+                    float shMaxR = (e.kind == 2u) ? 150.0 : 100.0;
                     if (distSq < shMaxR * shMaxR) {
-                        float dist = sqrt(distSq);
                         float rawShd = shadowRaySdf(arenaPos, e.pos);
                         shd = mix(rawShd, 1.0, smoothstep(shMaxR * 0.72, shMaxR, dist));
                     }
                 }
-
                 vec3 lcol = (e.kind == 2u)
-                    ? (((e.flags & 1u) != 0u) ? vec3(0.45, 1.55, 2.20) : vec3(1.95, 0.80, 0.20))
-                    : vec3(1.50, 0.90, 0.25);
-                light += lcol * att * shd * (e.kind == 2u ? 1.55 : 0.92);
+                    ? (((e.flags & 1u) != 0u) ? vec3(0.32, 1.45, 2.25) : vec3(1.85, 0.68, 0.14))
+                    : vec3(1.45, 0.76, 0.18);
+                float strength = (e.kind == 2u ? 1.40 : 0.85) * att * shd;
+                light += lcol * strength;
+                dirAccum += normalize(-dV + vec2(1e-4)) * strength;
             }
         } else if (e.kind == 5u) {
-            if (distSq < 250.0 * 250.0) {
+            if (distSq < 240.0 * 240.0) {
                 float pulse = 0.85 + 0.35 * sin(uParams.time * 6.5);
-                float att = 1.0 / (1.0 + distSq / (78.0 * 78.0));
-                light += mix(vec3(2.20, 0.28, 0.58), vec3(2.05, 1.48, 0.36), 0.35) * att * pulse * 1.48;
+                float edgeFade = smoothstep(240.0, 65.0, sqrt(distSq));
+                float att = (1.0 / (1.0 + distSq / (75.0 * 75.0))) * edgeFade;
+                light += mix(vec3(1.95, 0.16, 0.42), vec3(1.85, 1.25, 0.25), 0.35) * att * pulse * 1.35;
+                dirAccum += normalize(-dV + vec2(1e-4)) * (att * 1.1);
             }
         }
     }
+
+    float dl = length(dirAccum);
+    domLightDir = (dl > 1e-3) ? (dirAccum / dl) : kToKeyLight;
     return light;
 }
 
-// ============================================================================
-// Upright 2.5D Pixel-Voxel Characters (standing vertically in +Z on the tilted arena!)
-// Local screen-pixel space around foot anchor: lx (right+), lz (up+ in arena-height units)
-// ============================================================================
-vec4 evalKnight25D(vec2 suv, GpuEntity e, out float sprEmissive) {
-    sprEmissive = 0.0;
-    float invD;
-    vec2 footUv = projectArenaToScreenUv(e.pos, 0.0, invD);
-
-    // Local coordinates in upright voxel units (x = horizontal, z = height above feet)
-    vec2 delta = suv - footUv;
-    float lx = (delta.x * uParams.arenaWidth)  / (kCamScaleX * invD);
-    float lz = (-delta.y * uParams.arenaHeight) / (kCamLiftZ  * invD);
-
-    if (abs(lx) > 26.0 || lz < -4.0 || lz > 38.0) return vec4(0.0);
-
-    // Crisp voxel pixel grid quantization!
-    float px = floor(lx / 1.45 + 0.5) * 1.45;
-    float pz = floor(lz / 1.45 + 0.5) * 1.45;
-
-    float faceSign = (e.facing.x >= -0.05) ? 1.0 : -1.0;
-    float fx = px * faceSign; // +fx = character front/right facing
-    float stride = sin(e.animPhase) * 3.0;
-    bool casting = (e.flags & 1u) != 0u;
-    bool invuln  = (e.flags & 2u) != 0u;
-
-    vec3 col = vec3(0.0);
-    float alpha = 0.0;
-
-    // 1. Armored Greaves & Boots (z: 0..10)
-    if (pz >= 0.0 && pz < 10.0) {
-        float legL = abs(fx - (-3.2 + stride * 0.7));
-        float legR = abs(fx - ( 3.2 - stride * 0.7));
-        if (legL < 2.6 || legR < 2.6) {
-            col = (pz < 3.0) ? vec3(0.14, 0.24, 0.36) : vec3(0.32, 0.48, 0.64);
-            if (pz > 5.5 && pz < 7.2) col = vec3(0.86, 0.72, 0.22); // knee gold trim
-            alpha = 1.0;
-        }
-    }
-
-    // 2. Royal Steel-Blue Cuirass + Gold Waist Trim + Pauldrons (z: 9..21)
-    if (pz >= 9.0 && pz < 21.0 && abs(fx) < 7.6) {
-        float bevel = clamp(0.72 + (fx * 0.03) + (pz - 14.0) * 0.025, 0.42, 1.15);
-        col = vec3(0.24, 0.48, 0.70) * bevel;
-        if (pz < 11.2 || abs(fx) > 5.6) col = vec3(0.90, 0.75, 0.22); // gold belt & pauldron trim
-        if (pz > 16.5 && abs(fx) > 4.2) col = vec3(0.45, 0.64, 0.80) * bevel; // steel shoulder dome
-        alpha = 1.0;
-    }
-
-    // 3. Extended Casting Arm + Arcane Gauntlet aiming toward cursor!
-    vec2 armDir = normalize(vec2(abs(e.facing.x) + 0.35, -e.facing.y * 0.55));
-    vec2 armP = vec2(fx - 5.5, pz - 15.5);
-    float projA = dot(armP, armDir);
-    float perpA = abs(dot(armP, vec2(-armDir.y, armDir.x)));
-    if (projA > 0.0 && projA < 10.5 && perpA < 2.6) {
-        col = (projA > 7.2)
-            ? (casting ? vec3(2.0, 1.05, 0.25) : vec3(0.35, 0.90, 1.25))
-            : vec3(0.42, 0.58, 0.74);
-        if (projA > 7.2) sprEmissive = casting ? 1.85 : 0.95;
-        alpha = 1.0;
-    }
-
-    // 4. Vertical Blue & Gold Kite Shield on back/off-hand flank (matching Option 1 preview!)
-    vec2 sh = vec2(fx + 7.2, pz - 13.5);
-    float shieldW = (sh.y < 0.0) ? max(0.0, 5.2 + sh.y * 0.55) : 5.2;
-    if (sh.y > -7.5 && sh.y < 5.5 && abs(sh.x) < shieldW) {
-        bool border = (abs(sh.x) > shieldW - 1.5 || sh.y > 4.0 || sh.y < -5.8);
-        bool emblem = (abs(sh.x) < 1.2 && abs(sh.y + 0.5) < 3.5) || (abs(sh.y + 0.5) < 1.1 && abs(sh.x) < 2.6);
-        col = (border || emblem) ? vec3(0.94, 0.78, 0.22) : vec3(0.14, 0.42, 0.72);
-        alpha = 1.0;
-    }
-
-    // 5. Upright Knight Helmet + Glowing Cyan Visor (z: 20..29)
-    vec2 hd = vec2(fx - 0.5, pz - 24.5);
-    if (abs(hd.x) < 5.2 && abs(hd.y) < 4.8 && length(hd * vec2(0.9, 1.0)) < 5.6) {
-        float hBev = clamp(0.76 + hd.x * 0.04 + hd.y * 0.04, 0.45, 1.18);
-        col = vec3(0.52, 0.66, 0.80) * hBev;
-        // Glowing cyan horizontal visor slit!
-        if (hd.x > -0.5 && hd.x < 4.6 && abs(hd.y - 0.4) < 1.45) {
-            col = vec3(0.35, 1.15, 1.45);
-            sprEmissive = 1.35;
-        }
-        alpha = 1.0;
-    }
-
-    // 6. Fluttering Golden Helmet Plume (z: 27..33)
-    float wave = sin(uParams.time * 10.0 + e.animPhase) * 1.4;
-    vec2 pl = vec2(fx + 4.0, pz - (29.2 + wave * 0.45));
-    if (length(pl * vec2(0.55, 1.25)) < 3.4) {
-        col = mix(vec3(0.96, 0.68, 0.08), vec3(1.28, 0.98, 0.28), smoothstep(-4.0, 2.0, pl.x));
-        sprEmissive = max(sprEmissive, 0.55);
-        alpha = 1.0;
-    }
-
-    // Crisp 1-voxel dark outline around knight silhouette
-    if (alpha < 0.5) {
-        bool nearBody = (pz >= -1.0 && pz < 31.5 && abs(fx) < 13.5) &&
-                        ((pz < 22.0 && abs(fx) < 9.2) ||
-                         (length(hd) < 7.0) ||
-                         (sh.y > -9.0 && sh.y < 7.0 && abs(sh.x) < shieldW + 1.6));
-        if (nearBody) {
-            return vec4(vec3(0.03, 0.05, 0.08), 0.88);
-        }
-        return vec4(0.0);
-    }
-
-    if (invuln) {
-        col = mix(col, vec3(1.75, 1.55, 0.45), 0.38);
-        sprEmissive = max(sprEmissive, 1.25);
-    } else if (uParams.playerAwakened != 0u) {
-        // Subtle electric-cyan energized sheen when Awakened!
-        col = mix(col, vec3(0.45, 0.95, 1.25), 0.14);
-        sprEmissive = max(sprEmissive, 0.35);
-    }
-    return vec4(col, 1.0);
+// Klems Pixel-Art Anti-Aliasing (sandengine/shaders/fragment140.glsl) with analytic derivative!
+vec2 atlasUvAA(ivec2 cell, vec2 localTexel, float invD) {
+    float w = uParams.arenaWidth / (float(uParams.simWidth) * invD) * 0.85;
+    vec2 fl = floor(localTexel + 0.5);
+    vec2 fr = fract(localTexel + 0.5);
+    fr = smoothstep(vec2(0.5 - 0.5 * w), vec2(0.5 + 0.5 * w), fr);
+    vec2 pix = clamp(fl + fr - 0.5, vec2(0.5), vec2(63.5));
+    return (vec2(cell * 64) + pix) / vec2(1024.0, 512.0);
 }
 
-// Prominent Floating 2.5D Pixel-Voxel Ruby Heart Pickup (unmistakable legendary drop!)
-vec4 evalHeart25D(vec2 suv, GpuEntity e, out float sprEmissive) {
-    sprEmissive = 0.0;
-    float bob = 12.0 + sin(uParams.time * 5.4) * 4.2;
+// ============================================================================
+// Sample Baked HD-2D Atlas + Live Navier-Stokes Cape + Continuous Aiming Weapon!
+// ============================================================================
+vec4 evalAtlasEntity(
+    vec2 suv,
+    GpuEntity e,
+    out vec3 nrm,
+    out float emMask,
+    out float matTag
+) {
+    nrm = vec3(0.0, 0.0, 1.0);
+    emMask = 0.0;
+    matTag = 0.5;
+
+    float baseZ = (e.kind == 5u) ? (6.0 + sin(uParams.time * 5.2) * 3.8) : 0.0;
     float invD;
-    vec2 heartUv = projectArenaToScreenUv(e.pos, bob, invD);
-
-    vec2 delta = suv - heartUv;
-    float lx = (delta.x * uParams.arenaWidth)  / (kCamScaleX * invD);
-    float lz = (-delta.y * uParams.arenaHeight) / (kCamLiftZ  * invD);
-    if (abs(lx) > 24.0 || abs(lz) > 24.0) return vec4(0.0);
-
-    float px = floor(lx / 1.45 + 0.5) * 1.45;
-    float pz = floor(lz / 1.45 + 0.5) * 1.45;
-
-    float beat = 1.0 + 0.11 * pow(max(0.0, sin(uParams.time * 6.5)), 2.0);
-    vec2 p = vec2(abs(px), pz) / (13.0 * beat);
-    p.y += 0.34;
-    float h = (p.x * p.x + pow(p.y - sqrt(max(p.x, 0.0)) * 0.72, 2.0));
-
-    if (h < 0.72) {
-        // Deep hyper-saturated neon crimson (stays vivid red after ACES instead of washing to pale pink!)
-        vec3 deepRuby   = vec3(0.78, 0.01, 0.12);
-        vec3 brightRuby = vec3(1.85, 0.04, 0.24);
-        vec3 ruby = mix(deepRuby, brightRuby, clamp((p.y + 0.55) * 0.85, 0.0, 1.0));
-        if (px < -1.5 && px > -7.5 && pz > 2.4 && pz < 7.8) {
-            ruby = vec3(2.4, 1.85, 2.0); // sharp specular highlight
-        }
-        sprEmissive = 1.15;
-        return vec4(ruby, 1.0);
-    }
-    if (h < 1.00) {
-        sprEmissive = 0.95;
-        return vec4(vec3(1.65, 1.18, 0.16), 1.0); // crisp gold rim
-    }
-    if (h < 1.38) {
-        // Thick pitch-black obsidian contour for instant contrast against sunlit grass & dirt!
-        return vec4(vec3(0.01, 0.005, 0.018), 0.98);
-    }
-    return vec4(0.0);
-}
-
-vec4 evalLancer25D(vec2 suv, GpuEntity e, out float sprEmissive) {
-    sprEmissive = 0.0;
-    float invD;
-    vec2 footUv = projectArenaToScreenUv(e.pos, 0.0, invD);
+    vec2 footUv = projectArenaToScreenUv(e.pos, baseZ, invD);
 
     vec2 delta = suv - footUv;
     float lx = (delta.x * uParams.arenaWidth)  / (kCamScaleX * invD);
     float lz = (-delta.y * uParams.arenaHeight) / (kCamLiftZ  * invD);
 
-    if (abs(lx) > 32.0 || lz < -4.0 || lz > 36.0) return vec4(0.0);
+    if (abs(lx) > 34.0 || lz < -6.0 || lz > 50.0) return vec4(0.0);
 
-    float px = floor(lx / 1.45 + 0.5) * 1.45;
-    float pz = floor(lz / 1.45 + 0.5) * 1.45;
+    // 0.85 arena units per atlas texel -> ~42 px tall hero (~36 arena units tall), 2.9x richer detail!
+    const float kTexScale = 0.86;
+    float tx = lx / kTexScale;
+    float tz = lz / kTexScale;
 
-    float faceSign = (e.facing.x >= 0.0) ? 1.0 : -1.0;
-    float fx = px * faceSign;
-    float stride = sin(e.animPhase) * 2.8;
-
-    vec3 col = vec3(0.0);
-    float alpha = 0.0;
-
-    // 1. Long Crimson-Tipped Spear held forward at chest height!
-    vec2 spDir = normalize(vec2(abs(e.facing.x) + 0.45, -e.facing.y * 0.45));
-    vec2 spP = vec2(fx - 2.0, pz - 14.0);
-    float along = dot(spP, spDir);
-    float across = abs(dot(spP, vec2(-spDir.y, spDir.x)));
-    if (along > -12.0 && along < 21.0 && across < 1.35) {
-        col = vec3(0.46, 0.28, 0.20); // dark spear shaft
-        alpha = 1.0;
+    if (e.kind == 5u) {
+        // Faceted Ruby Heart Spin (Row 6, cols 0..7) + 2 Orbiting Ruby Shards!
+        int spinF = int(floor(uParams.time * 6.5)) & 7;
+        float beat = 1.0 + 0.09 * pow(max(0.0, sin(uParams.time * 6.5)), 2.0);
+        vec2 tLoc = vec2(tx / beat + 32.0, (tz - 24.0) / beat + 32.0);
+        vec4 alb = vec4(0.0);
+        if (tLoc.x >= 1.0 && tLoc.x <= 63.0 && tLoc.y >= 1.0 && tLoc.y <= 63.0) {
+            vec2 uv = atlasUvAA(ivec2(spinF, 6), tLoc, invD);
+            alb = textureLod(sSpriteAlbedo, uv, 0.0);
+            vec4 nm = textureLod(sSpriteNormal, uv, 0.0);
+            alb.rgb *= alb.rgb;
+            nrm.xy = nm.xy * 2.0 - 1.0;
+            nrm.z = sqrt(max(0.0, 1.0 - dot(nrm.xy, nrm.xy)));
+            emMask = nm.z;
+            matTag = nm.w;
+        }
+        // Two tiny glittering orbiting ruby shards around the Heart!
+        for (int s = 0; s < 2; ++s) {
+            float a = uParams.time * 3.4 + float(s) * 3.14159265;
+            vec2 sp = vec2(cos(a) * 19.5, 24.0 + sin(a) * 7.5);
+            float dShard = abs(tx - sp.x) + abs(tz - sp.y) * 0.72;
+            if (dShard < 3.4) {
+                bool rim = (dShard > 2.2);
+                alb = vec4(rim ? vec3(0.01, 0.005, 0.015) : vec3(1.15, 0.04, 0.16), 1.0);
+                emMask = rim ? 0.0 : 1.0;
+                matTag = rim ? 0.0 : 1.0;
+            }
+        }
+        return alb;
     }
-    if (along >= 17.5 && along < 27.5 && across < (27.5 - along) * 0.36) {
-        col = (across < 1.0) ? vec3(0.95, 0.96, 1.0) : vec3(0.96, 0.14, 0.16);
-        sprEmissive = 0.60;
-        alpha = 1.0;
+
+    float fs = (e.facing.x >= -0.05) ? 1.0 : -1.0;
+    float ftx = tx * fs;
+    int runFr = int(floor(e.animPhase / 6.2831853 * 8.0)) & 7;
+
+    ivec2 cell = ivec2(0, 0);
+    bool isHero = (e.kind == 0u);
+    bool isBackFacing = (e.facing.y < -0.35);
+
+    if (isHero) {
+        bool casting = (e.flags & 1u) != 0u;
+        uint castSkill = (e.flags >> 2u) & 3u;
+        uint castProg  = (e.flags >> 4u) & 15u;
+        bool moving    = (e.flags & 256u) != 0u;
+
+        // 5-view directional selection (S, SE, E, NE, N + X-mirror = 8 full directions!)
+        float ax = abs(e.facing.x);
+        float fy = e.facing.y;
+        int view5 = 1; // default SE
+        if (fy > 0.78 && ax < 0.45)       view5 = 0; // Front (S)
+        else if (fy < -0.78 && ax < 0.45) view5 = 4; // Back (N)
+        else if (abs(fy) < 0.30)          view5 = 2; // Side (E)
+        else if (fy < 0.0)                view5 = 3; // Back-3/4 (NE)
+        else                              view5 = 1; // Front-3/4 (SE)
+
+        float flashPoseAlpha = max(uParams.flashGhostAlpha, uParams.lolFlashAlpha);
+        if (flashPoseAlpha > 0.60) {
+            int ffr = clamp(int((1.0 - flashPoseAlpha) * 7.5), 0, 2);
+            cell = ivec2(13 + ffr, 2);
+        } else if (casting && castSkill == 3u) {
+            int rfr = min(3, int(castProg) / 4);
+            cell = ivec2(9 + rfr, 2);
+        } else if (casting && castSkill == 2u) {
+            int wfr = min(2, int(castProg) / 5);
+            cell = ivec2(6 + wfr, 2);
+        } else if (casting) {
+            int qfr = min(2, int(castProg) / 5);
+            cell = ivec2((isBackFacing ? 3 : 0) + qfr, 2);
+        } else if (!moving) {
+            int ifr = int(floor(uParams.time * 4.5)) & 3;
+            cell = ivec2((isBackFacing ? 12 : 8) + ifr, 1);
+        } else {
+            if (view5 == 0)      cell = ivec2(runFr, 7);
+            else if (view5 == 4) cell = ivec2(8 + runFr, 7);
+            else if (view5 == 2) cell = ivec2(8 + runFr, 0);
+            else if (view5 == 3) cell = ivec2(runFr, 1);
+            else                 cell = ivec2(runFr, 0);
+        }
+    } else {
+        // Lancer 3 visual variants (0=Hoplite, 1=Penitent, 2=Executioner), identical hitbox!
+        int variant = int(e.flags & 3u);
+        if (variant > 2) variant = 0;
+        cell = ivec2(runFr + (isBackFacing ? 8 : 0), 3 + variant);
     }
 
-    // 2. White/Steel Armored Legs (z: 0..10)
-    if (pz >= 0.0 && pz < 10.0) {
-        float legL = abs(fx - (-3.0 + stride * 0.7));
-        float legR = abs(fx - ( 3.0 - stride * 0.7));
-        if (legL < 2.5 || legR < 2.5) {
-            col = (pz < 3.0) ? vec3(0.28, 0.30, 0.35) : vec3(0.76, 0.79, 0.85);
-            if (pz > 5.0 && pz < 7.0) col = vec3(0.88, 0.14, 0.16);
-            alpha = 1.0;
+    vec4 alb = vec4(0.0);
+
+    // 1. Live Navier-Stokes Wind-Reactive Cape Tail behind Hero (Proposal C!)
+    if (isHero && !isBackFacing) {
+        vec2 fuv = clamp(e.pos / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
+        vec2 fVel = texture(sVel0, fuv).xy;
+        float windPush = clamp((fVel.x * fs * 0.45) - (e.facing.x * fs * 2.5), -9.0, 12.0);
+        if (tz > 2.5 && tz < 22.0) {
+            float tC = clamp((22.0 - tz) / 19.5, 0.0, 1.0);
+            float flutter = sin(uParams.time * 10.0 + tz * 0.45) * (1.2 + 1.8 * tC);
+            float cx = -5.5 - (3.5 + max(0.0, windPush)) * tC * tC + flutter * tC;
+            float hw = mix(4.2, 6.8, tC);
+            float distC = abs(ftx - cx);
+            if (distC < hw + 1.1) {
+                bool isOut = (distC >= hw || tz < 3.6);
+                bool isHem = (!isOut && tz < 5.2);
+                alb = vec4(isOut ? vec3(0.008, 0.014, 0.026)
+                                 : (isHem ? vec3(0.68, 0.42, 0.068) : vec3(0.024, 0.075, 0.28)),
+                           isOut ? 0.94 : 1.0);
+                nrm = normalize(vec3(-0.35 * fs, 0.25, 0.90));
+                emMask = 0.0;
+                matTag = isOut ? 0.0 : (isHem ? 0.75 : 0.25);
+            }
         }
     }
 
-    // 3. Bright Silver-White Plate Torso + Crimson Pauldrons & Sash (z: 9..20)
-    if (pz >= 9.0 && pz < 20.5 && abs(fx) < 7.8) {
-        float bev = clamp(0.76 + fx * 0.03 + (pz - 14.0) * 0.025, 0.48, 1.16);
-        col = vec3(0.84, 0.87, 0.92) * bev;
-        // Bold crimson shoulder pauldrons & belt!
-        if ((pz > 15.0 && abs(fx) > 4.2) || (pz < 11.4)) {
-            col = vec3(0.92, 0.12, 0.15) * clamp(bev, 0.65, 1.15);
-            sprEmissive = max(sprEmissive, 0.25);
+    // 2. If Lancer points north (upward), draw continuous spear BEHIND the body first!
+    bool spearBehind = (!isHero && e.facing.y < -0.35);
+    if (spearBehind) {
+        vec2 spDir = normalize(vec2(abs(e.facing.x) + 0.40, -e.facing.y * 0.48));
+        vec2 spP = vec2(ftx - 3.0, tz - 17.5);
+        float along = dot(spP, spDir);
+        float across = abs(dot(spP, vec2(-spDir.y, spDir.x)));
+        if (along > -16.0 && along < 32.0) {
+            float hw = (along < 21.0) ? 1.05 : max(0.0, (32.0 - along) * 0.28);
+            if (across < hw + 1.05 && along > -15.0) {
+                bool inside = (across < hw);
+                vec3 sCol = !inside ? vec3(0.018, 0.005, 0.008)
+                          : (along < 21.0 ? ((along > 18.0) ? vec3(0.65, 0.03, 0.04) : vec3(0.18, 0.11, 0.07))
+                                          : ((across < 0.75) ? vec3(0.92, 0.94, 0.98) : vec3(0.68, 0.44, 0.18)));
+                alb = vec4(sCol, 1.0);
+                nrm = vec3(0.0, 0.45, 0.89);
+                emMask = (inside && along > 21.0) ? 0.48 : 0.0;
+                matTag = inside ? 0.50 : 0.0;
+            }
         }
-        alpha = 1.0;
     }
 
-    // 4. Upright White Helmet + Dark T-Visor + Glowing Red Eyes (z: 20..28)
-    vec2 hd = vec2(fx - 0.3, pz - 24.0);
-    if (abs(hd.x) < 5.0 && abs(hd.y) < 4.8 && length(hd * vec2(0.92, 1.0)) < 5.4) {
-        float hBev = clamp(0.80 + hd.x * 0.04 + hd.y * 0.04, 0.50, 1.18);
-        col = vec3(0.90, 0.92, 0.96) * hBev;
-        // Classic knight T-visor slit
-        if ((hd.x > -0.8 && hd.x < 4.2 && abs(hd.y - 0.6) < 1.2) ||
-            (hd.x > 1.2 && hd.x < 3.0 && hd.y > -3.4 && hd.y < 1.0)) {
-            col = (abs(hd.y - 0.6) < 1.0 && hd.x > 0.5) ? vec3(1.45, 0.14, 0.12) : vec3(0.08, 0.08, 0.10);
-            if (col.r > 1.0) sprEmissive = 1.1;
+    // 3. Main Baked Atlas Sample with Klems Pixel-Art AA!
+    vec2 tLoc = vec2(ftx + 32.0, tz + 8.0);
+    if (tLoc.x >= 0.5 && tLoc.x <= 63.5 && tLoc.y >= 0.5 && tLoc.y <= 63.5) {
+        vec2 uv = atlasUvAA(cell, tLoc, invD);
+        vec4 sA = textureLod(sSpriteAlbedo, uv, 0.0);
+        if (sA.a > 0.32) {
+            vec4 sN = textureLod(sSpriteNormal, uv, 0.0);
+            sA.rgb *= sA.rgb; // decode gamma-stored atlas back to linear HDR
+            alb = sA;
+            nrm.xy = (sN.xy * 2.0 - 1.0) * vec2(fs, 1.0);
+            nrm.z = sqrt(max(0.0, 1.0 - dot(nrm.xy, nrm.xy)));
+            emMask = sN.z;
+            matTag = sN.w;
         }
-        if (hd.y > 3.2) col = vec3(0.90, 0.12, 0.15); // crimson helmet crest
-        alpha = 1.0;
     }
 
-    if (alpha < 0.5) {
-        bool nearBody = (pz >= -1.0 && pz < 29.5 && abs(fx) < 9.2 && (pz < 21.5 || length(hd) < 6.6));
-        if (nearBody) {
-            return vec4(vec3(0.06, 0.05, 0.07), 0.88);
+    // 4. Continuous-Angle Spear (front views) or Hero Aiming Arcane Gauntlet Glow!
+    if (!isHero && !spearBehind) {
+        vec2 spDir = normalize(vec2(abs(e.facing.x) + 0.42, -e.facing.y * 0.48));
+        vec2 spP = vec2(ftx - 3.5, tz - 17.5);
+        float along = dot(spP, spDir);
+        float across = abs(dot(spP, vec2(-spDir.y, spDir.x)));
+        if (along > -16.0 && along < 32.0) {
+            float hw = (along < 21.0) ? 1.05 : max(0.0, (32.0 - along) * 0.28);
+            if (across < hw + 1.05 && along > -15.0) {
+                bool inside = (across < hw);
+                vec3 sCol = !inside ? vec3(0.018, 0.005, 0.008)
+                          : (along < 21.0 ? ((along > 18.0) ? vec3(0.68, 0.03, 0.04) : vec3(0.20, 0.12, 0.07))
+                                          : ((across < 0.80) ? vec3(0.95, 0.96, 1.0) : vec3(0.75, 0.46, 0.16)));
+                alb = vec4(sCol, 1.0);
+                nrm = vec3(0.0, 0.48, 0.88);
+                emMask = (inside && along > 21.0) ? 0.55 : 0.0;
+                matTag = inside ? 0.50 : 0.0;
+            }
         }
-        return vec4(0.0);
+        // Subtle fluttering crimson spear pennant ribbon near spearhead!
+        vec2 penBase = vec2(3.5, 17.5) + spDir * 19.0;
+        vec2 pp = vec2(ftx, tz) - penBase;
+        if (pp.x < 0.5 && pp.x > -7.5 && pp.y < 1.5 && pp.y > -5.0) {
+            float ribbonY = -1.2 + sin(uParams.time * 12.0 + e.animPhase + pp.x * 0.6) * 1.1;
+            if (abs(pp.y - ribbonY) < 1.25) {
+                alb = vec4(vec3(0.62, 0.025, 0.04), 1.0);
+                emMask = 0.0;
+                matTag = 0.25;
+            }
+        }
+    } else if (isHero && (e.flags & 1u) != 0u && (((e.flags >> 2u) & 3u) <= 2u)) {
+        // Continuous aiming arcane fireball glow in Hero's casting hand!
+        vec2 aimDir = normalize(vec2(abs(e.facing.x) + 0.35, -e.facing.y * 0.52));
+        vec2 handP = vec2(7.5, 22.0) + aimDir * 7.8;
+        float dHand = length(vec2(ftx, tz) - handP);
+        if (dHand < 4.5) {
+            vec3 glowC = (uParams.playerAwakened != 0u) ? vec3(0.28, 1.45, 2.25) : vec3(1.85, 0.82, 0.14);
+            float g = smoothstep(4.5, 0.8, dHand);
+            alb.rgb = mix(alb.rgb, glowC, g);
+            alb.a = max(alb.a, g);
+            emMask = max(emMask, g * 1.0);
+            matTag = 1.0;
+        }
     }
-    return vec4(col, 1.0);
+
+    return alb;
+}
+
+// Evaluate Perimeter Brazier Bowl (atlas col 8, row 6) + Coherent 2.5D Pixel-Art Flame!
+vec4 evalBrazier25D(vec2 suv, vec2 bPos, uint bIdx, out float bEmissive) {
+    bEmissive = 0.0;
+    float invD;
+    vec2 footUv = projectArenaToScreenUv(bPos, 0.0, invD);
+    vec2 delta = suv - footUv;
+    float lx = (delta.x * uParams.arenaWidth)  / (kCamScaleX * invD);
+    float lz = (-delta.y * uParams.arenaHeight) / (kCamLiftZ  * invD);
+    if (abs(lx) > 18.0 || lz < -4.0 || lz > 36.0) return vec4(0.0);
+
+    vec4 outC = vec4(0.0);
+
+    // 1. Baked Iron & Stone Brazier Bowl (0.85 u/texel)
+    vec2 tLoc = vec2(lx / 0.85 + 32.0, lz / 0.85 + 8.0);
+    if (tLoc.x >= 1.0 && tLoc.x <= 63.0 && tLoc.y >= 1.0 && tLoc.y <= 34.0) {
+        vec2 uv = atlasUvAA(ivec2(8, 6), tLoc, invD);
+        vec4 sA = textureLod(sSpriteAlbedo, uv, 0.0);
+        if (sA.a > 0.35) {
+            vec4 sN = textureLod(sSpriteNormal, uv, 0.0);
+            sA.rgb *= sA.rgb;
+            vec3 nrm = vec3(sN.xy * 2.0 - 1.0, 0.6);
+            nrm = normalize(nrm);
+            float key = 0.55 + 0.45 * clamp(dot(nrm, normalize(vec3(-0.6, 0.6, 0.5))), 0.0, 1.0);
+            outC = vec4(sA.rgb * (kSkyFillCol + kBrazierCol * 0.45 * key) + sA.rgb * sN.z * 1.4, sA.a);
+            bEmissive = sN.z;
+        }
+    }
+
+    // 2. Coherent 18 Hz Voxel-Art Flame Plume rising from the brazier coals (z: 11..30)!
+    if (lz >= 10.0 && lz <= 31.0 && abs(lx) < 11.0) {
+        float px = floor(lx / 1.35 + 0.5) * 1.35;
+        float pz = floor((lz - 12.0) / 1.35 + 0.5) * 1.35;
+        float h = pz / 16.5;
+        if (h >= -0.1 && h <= 1.08) {
+            float tStep = floor(uParams.time * 18.0) / 18.0;
+            float rise = pz * 0.22 - tStep * 9.0 + float(bIdx) * 5.7;
+            float sway = sin(pz * 0.16 - tStep * 7.5 + float(bIdx) * 2.1) * (0.9 + 2.4 * max(h, 0.0));
+            float n = valueNoise(vec2((px - sway) * 0.28, rise)) * 0.7 + valueNoise(vec2((px - sway) * 0.55 + 3.1, rise * 1.8)) * 0.3;
+            float w = 7.2 * pow(max(0.0, 1.0 - max(h, 0.0) * 0.92), 0.76);
+            float d = (1.0 - abs(px - sway) / max(w, 0.5)) * smoothstep(-0.15, 0.08, h) - max(h, 0.0) * 0.28 + (n - 0.5) * (0.28 + 0.42 * max(h, 0.0));
+            if (d > 0.10) {
+                float temp = clamp((d - 0.10) * 1.35, 0.0, 1.0);
+                vec3 fc = fireColour(temp) * (1.20 + 0.85 * temp);
+                outC = vec4(fc, 1.0);
+                bEmissive = 1.0;
+            }
+        }
+    }
+
+    return outC;
+}
+
+// Normal-mapped 4-step cel + metallic specular + rim + Awakened electric recolor!
+vec3 shadeAtlasEntity(
+    vec4 alb,
+    vec3 nrm,
+    float emMask,
+    float matTag,
+    bool isHero,
+    bool isHeart,
+    bool isInvuln,
+    vec3 dynLight,
+    vec2 domLightDir,
+    vec4 staticLight,
+    float flickA,
+    float flickB,
+    vec2 localScreenP,
+    out float outEmissive
+) {
+    outEmissive = emMask;
+    if (matTag < 0.08) {
+        // Pure crisp dark pixel-art outline (never washes out under bloom or lights!)
+        outEmissive = 0.0;
+        return alb.rgb;
+    }
+
+    vec3 baseCol = alb.rgb;
+    float emBoost = emMask;
+
+    // Hero Awakened state: gold trim & solar crest surge into electric cyan + crackling arcs!
+    if (isHero && uParams.playerAwakened != 0u) {
+        if (matTag > 0.62 && matTag < 0.88) {
+            float pulse = 0.85 + 0.25 * sin(uParams.time * 16.0 + localScreenP.y * 0.4);
+            baseCol = mix(baseCol, vec3(0.18, 0.88, 1.15) * pulse, 0.85);
+            emBoost = max(emBoost, 0.88);
+        } else if (matTag > 0.35 && matTag < 0.62) {
+            // Subtle crackling electric veins across the steel armor!
+            float tick = floor(uParams.time * 16.0);
+            float arc = abs(valueNoise(localScreenP * 0.30 + vec2(tick * 3.1, -tick * 2.7)) - 0.5);
+            if (arc < 0.045) {
+                baseCol = mix(baseCol, vec3(0.32, 1.10, 1.45), 0.72);
+                emBoost = max(emBoost, 0.75);
+            }
+        }
+    }
+
+    if (isHeart) {
+        vec3 keyD = normalize(vec3(-0.55, 0.65, 0.52));
+        float spec = pow(max(0.0, dot(nrm, keyD)), 6.0);
+        outEmissive = max(0.75, emBoost);
+        return baseCol * (0.95 + 0.85 * emBoost) + vec3(1.5, 1.0, 1.1) * spec * 0.55;
+    }
+
+    // 4-step cel directional twilight key light + warm perimeter brazier fill + dynamic combat light!
+    vec3 keyDir = normalize(vec3(kToKeyLight.x, -kToKeyLight.y, 0.68));
+    float ndl = clamp(dot(nrm, keyDir) * 0.5 + 0.5, 0.0, 1.0);
+    float celKey = floor(ndl * 4.0 + 0.5) / 4.0;
+
+    vec3 dynDir3 = normalize(vec3(domLightDir.x, -domLightDir.y, 0.45));
+    float dynDot = 0.35 + 0.65 * max(dot(nrm, dynDir3), 0.0);
+
+    vec3 brazierL = kBrazierCol * (staticLight.g * flickA + staticLight.b * flickB) * 0.65;
+    vec3 ambL = kSkyFillCol * 1.40 + kKeyLightCol * celKey * mix(0.38, 0.84, staticLight.r) + brazierL;
+    vec3 totalL = clamp(ambL, vec3(0.32), vec3(1.06)) + min(dynLight * 0.38 * dynDot, vec3(0.75));
+
+    // Metallic specular highlight on armor & gold trim (matTag >= 0.45)
+    vec3 specCol = vec3(0.0);
+    if (matTag > 0.42 && matTag < 0.88) {
+        vec3 halfV = normalize(keyDir + vec3(0.0, 0.0, 1.0));
+        float sp = pow(max(0.0, dot(nrm, halfV)), 12.0);
+        specCol = mix(vec3(0.75, 0.85, 0.98), vec3(1.0, 0.82, 0.38), step(0.65, matTag)) * sp * 0.42;
+    }
+
+    // Crisp rim light separating hero (cool cyan-silver rim) & lancers (warm amber-crimson rim) from ground!
+    float rimMask = smoothstep(0.50, 0.96, 1.0 - nrm.z) * smoothstep(-0.15, 0.65, nrm.y - nrm.x * 0.45);
+    vec3 rimCol = isHero ? vec3(0.36, 0.72, 1.00) : vec3(0.95, 0.42, 0.16);
+
+    vec3 lit = baseCol * totalL + specCol + rimCol * rimMask * 0.38 + baseCol * emBoost * 1.65;
+
+    if (isInvuln) {
+        lit = mix(lit, vec3(1.55, 1.32, 0.36), 0.34);
+        emBoost = max(emBoost, 0.95);
+    }
+
+    outEmissive = emBoost;
+    return lit;
 }
 
 void main() {
@@ -601,12 +944,11 @@ void main() {
     ivec2 dim = ivec2(uParams.simWidth, uParams.simHeight);
     uint localIdx = gl_LocalInvocationIndex;
 
-    // Screen UV shake offset (uniform across tile)
     vec2 shakeUv = vec2(uParams.screenShakeX / uParams.arenaWidth,
                         uParams.screenShakeY / uParams.arenaHeight);
 
     // ========================================================================
-    // 0. Cooperative 8x8 Workgroup Culling (runs ONCE per 64 pixels, before any return!)
+    // 0. Cooperative 8x8 Workgroup Culling
     // ========================================================================
     if (localIdx == 0u) {
         ivec2 wgMin = ivec2(gl_WorkGroupID.xy * 8u);
@@ -627,9 +969,8 @@ void main() {
         sTileGroundMin = gMin;
         sTileGroundMax = gMax;
 
-        // Exact voxel height-ray ground footprint for z in [0, 46]
         float maxInvD = max(max(invD0, invD1), max(invD2, invD3));
-        float dyMax = (46.0 / uParams.arenaHeight) * (kCamLiftZ * maxInvD);
+        float dyMax = (50.0 / uParams.arenaHeight) * (kCamLiftZ * maxInvD);
         float tmpInv;
         vec2 r00 = unprojectScreenToArena(vec2(suvMin.x, suvMin.y + dyMax), tmpInv);
         vec2 r10 = unprojectScreenToArena(vec2(suvMax.x, suvMin.y + dyMax), tmpInv);
@@ -641,15 +982,29 @@ void main() {
         sTileRayMin = rayMin;
         sTileRayMax = rayMax;
 
-        bool nearCliff = (rayMin.y < 40.0 || rayMin.x < 28.0 || rayMax.x > uParams.arenaWidth - 28.0);
-        sTileNearCliff   = nearCliff ? 1u : 0u;
-        sTileRockCount   = 0u;
-        sTilePineCount   = 0u;
-        sTileShadowCount = 0u;
-        sTileLightCount  = 0u;
-        sTileSpriteCount = 0u;
-        sTileProjCount   = 0u;
-        sHeartIdx        = 0xFFFFFFFFu;
+        // Check localized upper-left waterfall rocky outcrop AABB
+        bool nearFalls = (rayMax.x >= 122.0 && rayMin.x <= 298.0 && rayMax.y >= -24.0 && rayMin.y <= 92.0);
+        sTileNearFalls = nearFalls ? 1u : 0u;
+
+        // Check 2 fallen columns AABB
+        uint cm = 0u;
+        for (uint ci = 0u; ci < 2u; ++ci) {
+            vec2 cp = kFallenColPos[ci];
+            if (cp.x + 28.0 >= rayMin.x && cp.x - 28.0 <= rayMax.x &&
+                cp.y + 28.0 >= rayMin.y && cp.y - 28.0 <= rayMax.y) {
+                cm |= (1u << ci);
+            }
+        }
+        sTileColMask = cm;
+
+        sTileRockCount    = 0u;
+        sTileTreeCount    = 0u;
+        sTileBrazierCount = 0u;
+        sTileShadowCount  = 0u;
+        sTileLightCount   = 0u;
+        sTileSpriteCount  = 0u;
+        sTileProjCount    = 0u;
+        sHeartIdx         = 0xFFFFFFFFu;
     }
     barrier();
 
@@ -660,25 +1015,35 @@ void main() {
     vec2 tileRayMin = sTileRayMin;
     vec2 tileRayMax = sTileRayMax;
 
-    // Cull the 10 static voxel pine trees in parallel (lanes 0..9)
+    // Cull the 10 corner woodland trees in parallel (lanes 0..9)
     if (localIdx < 10u) {
-        vec2 pp = kPinePositions[localIdx];
-        if (pp.x + 35.0 >= tileRayMin.x && pp.x - 35.0 <= tileRayMax.x &&
-            pp.y + 35.0 >= tileRayMin.y && pp.y - 35.0 <= tileRayMax.y) {
-            uint slot = atomicAdd(sTilePineCount, 1u);
-            if (slot < kMaxTilePines) {
-                sTilePines[slot] = localIdx;
-            }
+        vec2 tp = kGladeTreePos[localIdx];
+        if (tp.x + 44.0 >= tileRayMin.x && tp.x - 44.0 <= tileRayMax.x &&
+            tp.y + 44.0 >= tileRayMin.y && tp.y - 44.0 <= tileRayMax.y) {
+            uint slot = atomicAdd(sTileTreeCount, 1u);
+            if (slot < kMaxTileTrees) sTileTrees[slot] = localIdx;
+        }
+    }
+    // Cull the 6 open perimeter braziers in parallel (lanes 10..15)
+    if (localIdx >= 10u && localIdx < 16u) {
+        uint bi = localIdx - 10u;
+        float invD;
+        vec2 bUv = projectArenaToScreenUv(kBrazierPos[bi], 0.0, invD);
+        float hx   = (19.0 * kCamScaleX * invD) / uParams.arenaWidth;
+        float hTop = (37.0 * kCamLiftZ  * invD) / uParams.arenaHeight;
+        float hBot = (5.0  * kCamLiftZ  * invD) / uParams.arenaHeight;
+        if (bUv.x + hx >= tileSuvMin.x && bUv.x - hx <= tileSuvMax.x &&
+            bUv.y + hBot >= tileSuvMin.y && bUv.y - hTop <= tileSuvMax.y) {
+            uint slot = atomicAdd(sTileBrazierCount, 1u);
+            if (slot < kMaxTileBraziers) sTileBraziers[slot] = bi;
         }
     }
 
-    // Single cooperative pass over ALL entities to populate rocks, shadows, lights, sprites, and projectiles!
     uint totalEnts = uParams.entityCount;
     for (uint i = localIdx; i < totalEnts; i += 64u) {
         GpuEntity e = entities[i];
 
         if (e.kind == 4u) {
-            // Destructible stepped voxel boulder
             float rr = e.radius * 1.25;
             if (e.pos.x + rr >= tileRayMin.x && e.pos.x - rr <= tileRayMax.x &&
                 e.pos.y + rr >= tileRayMin.y && e.pos.y - rr <= tileRayMax.y) {
@@ -686,21 +1051,19 @@ void main() {
                 if (slot < kMaxTileRocks) sTileRocks[slot] = i;
             }
         } else if (e.kind == 0u || e.kind == 1u) {
-            // Ground contact shadow AABB around e.pos + (4, 4) with radii (17.25, 11.5)
-            if (e.pos.x + 22.0 >= tileGMin.x && e.pos.x - 14.0 <= tileGMax.x &&
-                e.pos.y + 16.0 >= tileGMin.y && e.pos.y - 8.0 <= tileGMax.y) {
+            if (e.pos.x + 28.0 >= tileGMin.x && e.pos.x - 16.0 <= tileGMax.x &&
+                e.pos.y + 22.0 >= tileGMin.y && e.pos.y - 12.0 <= tileGMax.y) {
                 uint slot = atomicAdd(sTileShadowCount, 1u);
                 if (slot < kMaxTileShadows) sTileShadows[slot] = i;
             }
-            // Upright 2.5D character sprite screen-UV AABB
             if (e.kind == 1u || uParams.playerAlive != 0u) {
                 float invD;
                 vec2 footUv = projectArenaToScreenUv(e.pos, 0.0, invD);
-                float maxLx = (e.kind == 0u) ? 27.0 : 33.0;
-                float maxLz = (e.kind == 0u) ? 39.0 : 37.0;
+                float maxLx = 35.0;
+                float maxLz = 50.0;
                 float hx   = (maxLx * kCamScaleX * invD) / uParams.arenaWidth;
                 float hTop = (maxLz * kCamLiftZ  * invD) / uParams.arenaHeight;
-                float hBot = (5.0   * kCamLiftZ  * invD) / uParams.arenaHeight;
+                float hBot = (6.0   * kCamLiftZ  * invD) / uParams.arenaHeight;
                 if (footUv.x + hx >= tileSuvMin.x && footUv.x - hx <= tileSuvMax.x &&
                     footUv.y + hBot >= tileSuvMin.y && footUv.y - hTop <= tileSuvMax.y) {
                     uint slot = atomicAdd(sTileSpriteCount, 1u);
@@ -708,14 +1071,12 @@ void main() {
                 }
             }
         } else if (e.kind == 2u || e.kind == 3u) {
-            // Dynamic light reach (checked against voxel ray footprint so both ground & voxel hits are covered)
             float maxR = (e.kind == 2u) ? 225.0 : 150.0;
             if (e.pos.x + maxR >= tileRayMin.x && e.pos.x - maxR <= tileRayMax.x &&
                 e.pos.y + maxR >= tileRayMin.y && e.pos.y - maxR <= tileRayMax.y) {
                 uint slot = atomicAdd(sTileLightCount, 1u);
                 if (slot < kMaxTileLights) sTileLights[slot] = i;
             }
-            // Elevated 2.5D fireball / volley bolt screen-UV AABB
             float pInvD;
             vec2 projUv = projectArenaToScreenUv(e.pos, 14.0, pInvD);
             float maxExt = (e.kind == 2u) ? (e.radius * 5.9) : (e.radius * 3.8);
@@ -728,15 +1089,15 @@ void main() {
             }
         } else if (e.kind == 5u) {
             sHeartIdx = i;
-            if (e.pos.x + 250.0 >= tileRayMin.x && e.pos.x - 250.0 <= tileRayMax.x &&
-                e.pos.y + 250.0 >= tileRayMin.y && e.pos.y - 250.0 <= tileRayMax.y) {
+            if (e.pos.x + 245.0 >= tileRayMin.x && e.pos.x - 245.0 <= tileRayMax.x &&
+                e.pos.y + 245.0 >= tileRayMin.y && e.pos.y - 245.0 <= tileRayMax.y) {
                 uint slot = atomicAdd(sTileLightCount, 1u);
                 if (slot < kMaxTileLights) sTileLights[slot] = i;
             }
             float hInvD;
             vec2 hUv = projectArenaToScreenUv(e.pos, 12.0, hInvD);
-            float hx = (26.0 * kCamScaleX * hInvD) / uParams.arenaWidth;
-            float hy = (30.0 * kCamLiftZ  * hInvD) / uParams.arenaHeight;
+            float hx = (32.0 * kCamScaleX * hInvD) / uParams.arenaWidth;
+            float hy = (36.0 * kCamLiftZ  * hInvD) / uParams.arenaHeight;
             if (hUv.x + hx >= tileSuvMin.x && hUv.x - hx <= tileSuvMax.x &&
                 hUv.y + hy >= tileSuvMin.y && hUv.y - hy <= tileSuvMax.y) {
                 uint slot = atomicAdd(sTileSpriteCount, 1u);
@@ -748,23 +1109,29 @@ void main() {
 
     if (coord.x >= dim.x || coord.y >= dim.y) return;
 
-    bool tileNearCliff    = (sTileNearCliff != 0u);
-    uint tileRockCount    = min(sTileRockCount,   kMaxTileRocks);
-    uint tilePineCount    = min(sTilePineCount,   kMaxTilePines);
-    uint tileShadowCount  = min(sTileShadowCount, kMaxTileShadows);
-    uint tileLightCount   = min(sTileLightCount,  kMaxTileLights);
-    uint tileSpriteCount  = min(sTileSpriteCount, kMaxTileSprites);
-    uint tileProjCount    = min(sTileProjCount,   kMaxTileProjs);
+    bool tileNearFalls    = (sTileNearFalls != 0u);
+    uint tileColMask      = sTileColMask;
+    uint tileRockCount    = min(sTileRockCount,    kMaxTileRocks);
+    uint tileTreeCount    = min(sTileTreeCount,    kMaxTileTrees);
+    uint tileBrazierCount = min(sTileBrazierCount, kMaxTileBraziers);
+    uint tileShadowCount  = min(sTileShadowCount,  kMaxTileShadows);
+    uint tileLightCount   = min(sTileLightCount,   kMaxTileLights);
+    uint tileSpriteCount  = min(sTileSpriteCount,  kMaxTileSprites);
+    uint tileProjCount    = min(sTileProjCount,    kMaxTileProjs);
     uint heartIdx         = sHeartIdx;
 
     vec2 suv = (vec2(coord) + 0.5) / vec2(dim) + shakeUv;
 
-    // Unproject screen pixel onto ground plane z = 0
     float baseInvD;
     vec2 groundArena = unprojectScreenToArena(suv, baseInvD);
 
+    // Independent warm firelight flicker for Brazier Group A & Group B
+    float flickA = 0.90 + 0.14 * sin(uParams.time * 11.5) + 0.06 * sin(uParams.time * 23.0);
+    float flickB = 0.90 + 0.14 * sin(uParams.time * 10.2 + 2.1) + 0.06 * cos(uParams.time * 21.5);
+    float ambScale = clamp(uParams.ambientLight / 0.66, 0.35, 1.85);
+
     // ========================================================================
-    // 1. 2.5D Stepped Voxel Height-Column Raymarch (only on tiles overlapping geometry!)
+    // 1. 2.5D Stepped Voxel Raymarch (waterfall outcrop, corner trees, fallen cols, monoliths)
     // ========================================================================
     bool hitVoxel = false;
     uint hitKind = 0u;
@@ -773,9 +1140,9 @@ void main() {
     float hitZ = 0.0;
     bool hitTopFace = true;
 
-    if (tileNearCliff || tilePineCount > 0u || tileRockCount > 0u) {
-        float kMaxZ  = (tilePineCount > 0u) ? 46.0 : (tileNearCliff ? 36.0 : 28.0);
-        int   kSteps = (tilePineCount > 0u) ? 18   : (tileNearCliff ? 14   : 11);
+    if (tileNearFalls || tileColMask != 0u || tileTreeCount > 0u || tileRockCount > 0u) {
+        float kMaxZ  = (tileTreeCount > 0u) ? 48.0 : (tileNearFalls ? 38.0 : (tileRockCount > 0u ? 34.0 : 14.0));
+        int   kSteps = (tileTreeCount > 0u) ? 18   : (tileNearFalls ? 15   : (tileRockCount > 0u ? 14   : 7));
         float kStepZ = kMaxZ / float(kSteps);
 
         float prevZ = kMaxZ;
@@ -787,7 +1154,7 @@ void main() {
 
             uint vk;
             vec4 vi;
-            float h = evalVoxelScenery(sampleArena, tileNearCliff, tilePineCount, tileRockCount, vk, vi);
+            float h = evalVoxelScenery(sampleArena, tileNearFalls, tileColMask, tileTreeCount, tileRockCount, vk, vi);
             if (h > 0.0 && z <= h) {
                 hitVoxel = true;
                 hitKind = vk;
@@ -802,10 +1169,12 @@ void main() {
     }
 
     // ========================================================================
-    // 2. Shade Hit Surface (Either 2.5D Voxel Geometry OR Live Pixel-Sand Clearing Ground!)
+    // 2. Shade Hit Surface (2.5D Voxels OR Pixel-Sand Glade OR Open 360° Outer Woodland!)
     // ========================================================================
-    vec3 hdr = vec3(0.02, 0.04, 0.05);
+    vec3 hdr = vec3(0.0);
+    float bloomMask = 0.0; // Pure emissive mask in uHdr.a (vulkan-sands bloomextractf!)
     vec3 cachedDynLight = vec3(0.0);
+    vec2 cachedDomDir = kToKeyLight;
     float terrainDepthY = groundArena.y;
 
     bool inGround = (groundArena.x >= 0.0 && groundArena.x <= uParams.arenaWidth &&
@@ -816,131 +1185,261 @@ void main() {
 
     if (hitVoxel) {
         terrainDepthY = hitArena.y;
-        vec2 qHit = floor(hitArena / 3.2) * 3.2;
-        float grain = hashFloat(uvec3(ivec2(qHit + 500.0), uint(hitZ * 3.0) + 19u));
-        vec3 vAlbedo = vec3(0.25);
-        float vEmissive = 0.0;
+        vec2 qHit = floor(hitArena / 2.2) * 2.2;
+        float grain = hashFloat(uvec3(ivec2(qHit + 600.0), uint(max(hitZ, 0.0) * 3.0) + 19u));
+        vec3 vAlbedo = vec3(0.16);
+        vec3 vEmissiveCol = vec3(0.0);
+        float vEmMask = 0.0;
 
         if (hitKind == 1u) {
-            // Stepped Voxel Cliff Walls & Top-Center Ruins Steps
-            bool isStair = (hitInfo.x > 0.5);
-            if (isStair) {
-                vAlbedo = hitTopFace ? vec3(0.30, 0.32, 0.34) : vec3(0.16, 0.18, 0.20);
+            // Localized Upper-Left Mossy Waterfall Outcrop & Animated Cascading Water!
+            bool isFalls = (hitInfo.x > 0.5);
+            if (isFalls) {
+                float uFall = hitInfo.y;
+                float flow = hitZ * 0.30 + uParams.time * 13.5;
+                float streak = valueNoise(vec2(uFall * 8.5, flow)) * 0.65 + valueNoise(vec2(uFall * 17.0 + 3.1, flow * 1.7)) * 0.35;
+                float edgeFoam = smoothstep(0.62, 0.98, abs(uFall));
+                float plungeFoam = smoothstep(8.5, 1.5, hitZ);
+                float foam = clamp(smoothstep(0.58, 0.90, streak) + edgeFoam * 0.45 + plungeFoam * 0.78, 0.0, 1.0);
+                vec3 waterBody = mix(vec3(0.03, 0.19, 0.27), vec3(0.14, 0.44, 0.52), streak);
+                vAlbedo = mix(waterBody, vec3(0.62, 0.84, 0.90), foam);
+                vEmissiveCol = vec3(0.12, 0.28, 0.34) * foam * 0.42;
+                vEmMask = foam * 0.18;
             } else if (hitTopFace) {
-                vAlbedo = mix(vec3(0.12, 0.25, 0.12), vec3(0.20, 0.35, 0.15), grain); // mossy cliff top
+                vec3 mossLo = vec3(0.018, 0.068, 0.036);
+                vec3 mossHi = vec3(0.072, 0.175, 0.064);
+                vAlbedo = mix(mossLo, mossHi, grain);
             } else {
-                float strata = 0.72 + 0.28 * sin(hitZ * 0.9 + grain * 3.0);
-                vAlbedo = vec3(0.24, 0.19, 0.16) * strata * (0.68 + 0.32 * grain);     // carved brown/stone cliff face
+                // Sculpted mossy cliff blocks + dark hanging tree roots!
+                float strata = 0.72 + 0.28 * sin(hitZ * 0.85 + grain * 2.5);
+                vec3 rockCol = mix(vec3(0.095, 0.105, 0.118), vec3(0.215, 0.220, 0.225), grain) * strata;
+                float rootMask = smoothstep(0.76, 0.88, valueNoise(vec2(hitArena.x * 0.18, hitZ * 0.06)));
+                float ivyMask  = smoothstep(0.60, 0.76, valueNoise(hitArena * 0.08 + vec2(0.0, hitZ * 0.05))) * smoothstep(6.0, 24.0, hitZ);
+                vAlbedo = mix(rockCol, vec3(0.115, 0.075, 0.045), rootMask * 0.85);
+                vAlbedo = mix(vAlbedo, vec3(0.038, 0.130, 0.048), ivyMask * 0.75);
             }
         } else if (hitKind == 2u) {
-            // Stepped Voxel Pine Trees (tiered dark emerald conifer foliage)
+            // Layered Corner Woodland Canopy (emerald twilight foliage + visible trunk base!)
             float radial = hitInfo.x;
-            float tierShade = 0.65 + 0.35 * fract(hitZ / 9.0);
-            vec3 pineDark  = vec3(0.05, 0.14, 0.10);
-            vec3 pineLight = vec3(0.14, 0.31, 0.16);
-            vAlbedo = mix(pineDark, pineLight, (hitTopFace ? 0.72 : 0.28) * tierShade * (0.8 + 0.2 * grain));
-            if (radial < 0.25 && hitZ > 36.0) vAlbedo *= 1.18;
+            float ang = hitInfo.z;
+            if (hitZ < 16.0 && radial < 0.38) {
+                vAlbedo = mix(vec3(0.085, 0.056, 0.034), vec3(0.155, 0.102, 0.062), grain);
+            } else {
+                float keySide = clamp(0.55 - 0.50 * (radial * dot(vec2(cos(ang), sin(ang)), -kToKeyLight)), 0.0, 1.0);
+                float crownH = smoothstep(12.0, 44.0, hitZ);
+                vec3 leafDk = vec3(0.012, 0.048, 0.036);
+                vec3 leafMd = vec3(0.038, 0.128, 0.064);
+                vec3 leafHi = vec3(0.108, 0.225, 0.078);
+                vAlbedo = mix(leafDk, mix(leafMd, leafHi, keySide * crownH), (hitTopFace ? 0.92 : 0.38) * (0.65 + 0.35 * grain));
+            }
         } else if (hitKind == 3u) {
-            // Dynamic Destructible Stepped Voxel Boulder (with mossy cap & glowing damage cracks!)
+            // Dynamic Destructible Carved Rune Monolith (weathered sandstone-slate + emerald moss cap + amber rune!)
             float hpFrac   = hitInfo.x;
             float hitFlash = hitInfo.y;
             float nr       = hitInfo.z;
             float seedF    = hitInfo.w;
 
-            vec3 stoneDark = vec3(0.18, 0.21, 0.24);
-            vec3 stoneLit  = vec3(0.42, 0.46, 0.50);
-            vec3 mossTop   = vec3(0.20, 0.36, 0.16);
+            vec3 stoneDark = vec3(0.105, 0.118, 0.132);
+            vec3 stoneLit  = vec3(0.285, 0.290, 0.275);
+            vec3 mossTop   = vec3(0.058, 0.168, 0.058);
 
-            vAlbedo = hitTopFace ? mix(stoneLit, mossTop, smoothstep(0.25, 0.85, grain) * 0.62)
-                                 : mix(stoneDark, stoneLit * 0.74, clamp(hitZ / 22.0, 0.0, 1.0) * (0.75 + 0.25 * grain));
+            vAlbedo = hitTopFace
+                ? mix(stoneLit, mossTop, smoothstep(0.16, 0.74, grain) * 0.76 * hpFrac)
+                : mix(stoneDark, stoneLit * 0.84, clamp(hitZ / 22.0, 0.0, 1.0) * (0.74 + 0.26 * grain));
 
-            // Damage cracks appear clearly from the very first hit!
+            // Carved glowing amber rune glyph on the front face of intact/damaged monoliths!
+            vec2 rVein = abs(vec2(valueNoise(hitArena * 0.16 + vec2(seedF * 3.1, hitZ * 0.13)) - 0.5, 0.0));
+            if (!hitTopFace && hitZ > 5.0 && hitZ < 21.0 && rVein.x < 0.036) {
+                float pulse = 0.72 + 0.28 * sin(uParams.time * 2.6 + seedF * 1.9);
+                vEmissiveCol = vec3(1.35, 0.58, 0.08) * pulse * (0.65 + 0.95 * (1.0 - hpFrac));
+                vEmMask = 0.50 + 0.50 * (1.0 - hpFrac);
+            }
+
+            // Progressive damage cracks & exposed glowing molten-amber core!
             if (hpFrac < 0.99) {
                 float dmg = 1.0 - hpFrac;
-                float crackNoise = abs(fbm(hitArena * 0.13 + vec2(seedF * 5.3, hitZ * 0.09)) - 0.5);
-                float crackThresh = 0.035 + dmg * 0.14;
+                float crackNoise = abs(fbm(hitArena * 0.14 + vec2(seedF * 5.3, hitZ * 0.10)) - 0.5);
+                float crackThresh = 0.032 + dmg * 0.135;
                 if (crackNoise < crackThresh) {
-                    vAlbedo = mix(vec3(0.05, 0.04, 0.04), vec3(1.65, 0.58, 0.10), clamp(0.35 + dmg * 0.95, 0.0, 1.0));
-                    vEmissive = 0.35 + dmg * 1.45;
+                    vec3 magmaC = fireColour(clamp(0.30 + dmg * 0.65, 0.0, 1.0));
+                    vAlbedo = vec3(0.04, 0.03, 0.03);
+                    vEmissiveCol = magmaC * (0.85 + dmg * 1.45);
+                    vEmMask = max(vEmMask, 0.55 + dmg * 0.45);
+                }
+                // Exposed glowing core at low HP (<= 55%)!
+                if (hpFrac <= 0.56 && nr < 0.52 && hitZ < 14.0) {
+                    float corePulse = 0.85 + 0.25 * sin(uParams.time * 7.0 + seedF);
+                    vEmissiveCol = max(vEmissiveCol, fireColour(0.75) * 1.55 * corePulse);
+                    vEmMask = 1.0;
                 }
             }
             if (hitFlash > 0.01) {
-                vAlbedo = mix(vAlbedo, vec3(1.4, 1.2, 0.85), hitFlash * 2.5);
-                vEmissive = max(vEmissive, hitFlash * 2.0);
+                vEmissiveCol += vec3(1.4, 1.15, 0.72) * hitFlash * 1.6;
+                vEmMask = max(vEmMask, hitFlash);
             }
-            // Subtle edge shading
             vAlbedo *= (1.0 - nr * 0.18);
+        } else if (hitKind == 4u) {
+            // Fallen Mossy Ruin Column
+            float flute = hitInfo.w;
+            vec3 colStone = mix(vec3(0.095, 0.110, 0.128), vec3(0.220, 0.232, 0.235), (hitTopFace ? 0.85 : 0.35) * (0.78 + 0.22 * grain) + flute * 0.12);
+            float mossM = step(0.54, valueNoise(hitArena * 0.11 + vec2(3.1, 7.2))) * (hitTopFace ? 0.85 : 0.30);
+            vAlbedo = mix(colStone, vec3(0.042, 0.135, 0.048), mossM);
         }
 
-        // Light the 2.5D voxel surface (ambient + dynamic skillshot firelight + fluid glow!)
-        float faceLit = hitTopFace ? 1.15 : 0.72;
-        vec3 amb = vec3(uParams.ambientLight * 0.92, uParams.ambientLight * 1.00, uParams.ambientLight * 1.10) * faceLit;
-        cachedDynLight = evalDynamicGroundLights(hitArena, true, tileLightCount);
-        vec3 dynL = cachedDynLight * (hitTopFace ? 0.95 : 1.15);
-        vec2 hitFluidUv = clamp(hitArena / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
-        vec4 hitDye = (pc.aux0 == 0u) ? texture(sDye0, hitFluidUv) : texture(sDye1, hitFluidUv);
-        hdr = vAlbedo * (amb + dynL + hitDye.rgb * 0.45) + vAlbedo * vEmissive;
+        vec2 hitUv = clamp(hitArena / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
+        vec4 sL = textureLod(sLight, hitUv, 0.0);
+        vec3 brazierL = kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.75;
+        vec3 amb = (kSkyFillCol * (hitTopFace ? 1.45 : 1.05) + kKeyLightCol * (hitTopFace ? 0.88 : 0.28) * sL.r) * ambScale + brazierL;
+        cachedDynLight = evalDynamicLights(hitArena, true, tileLightCount, cachedDomDir);
+        vec4 hitDye = (pc.aux0 == 0u) ? texture(sDye0, hitUv) : texture(sDye1, hitUv);
+        hdr = vAlbedo * (amb + cachedDynLight * 0.85 + flameTone(hitDye.rgb) * 0.55) + vEmissiveCol;
+        bloomMask = vEmMask;
 
     } else if (inGround) {
-        // Pixel-sand ground surface (z = 0)
-        ivec2 sandCoord = clamp(ivec2(arenaToSim(groundArena)), ivec2(0), dim - ivec2(1));
-        uint cell = (pc.srcParity == 0u) ? imageLoad(uSand0, sandCoord).r : imageLoad(uSand1, sandCoord).r;
-        float matEmissive = 0.0;
-        vec3 albedo = shadeTerrainCell(cell, groundArena, matEmissive);
+        // Live Pixel-Sand Clearing Ground (z = 0) with wind-bent grass & 1-px bevel!
+        ivec2 rawCoord = clamp(ivec2(arenaToSim(groundArena)), ivec2(0), dim - ivec2(1));
+        uint rawCell = (pc.srcParity == 0u) ? imageLoad(uSand0, rawCoord).r : imageLoad(uSand1, rawCoord).r;
+        uint rawMat = cellMat(rawCell);
 
-        ivec2 fCoord = clamp(ivec2(arenaToFluid(groundArena)), ivec2(0), ivec2(uParams.fluidWidth - 1u, uParams.fluidHeight - 1u));
-        float sdfDist = imageLoad(uObstacleSdf, fCoord).z;
-        float rockAo = mix(0.56, 1.0, smoothstep(0.0, 6.5, sdfDist));
-
-        // Diagonal contact shadows cast onto ground by tile-culled entities!
-        float entShadow = 1.0;
-        for (uint si = 0u; si < tileShadowCount; ++si) {
-            GpuEntity e = entities[sTileShadows[si]];
-            vec2 shD = (groundArena - (e.pos + vec2(4.0, 4.0))) / vec2(15.0, 10.0);
-            float sh = smoothstep(1.15, 0.35, length(shD));
-            entShadow = min(entShadow, 1.0 - sh * 0.48);
+        // Wind bends grass & bushes organically under Navier-Stokes vortices without warping flagstones/water!
+        ivec2 sandCoord = rawCoord;
+        uint cell = rawCell;
+        if (rawMat == MAT_GRASS || rawMat == MAT_BUSH || rawMat == MAT_MOSS) {
+            vec2 bend = clamp(texture(sVel0, fluidUv).xy * 0.20, vec2(-3.5), vec2(3.5));
+            ivec2 bCoord = clamp(ivec2(arenaToSim(groundArena - bend)), ivec2(0), dim - ivec2(1));
+            uint bCell = (pc.srcParity == 0u) ? imageLoad(uSand0, bCoord).r : imageLoad(uSand1, bCoord).r;
+            uint bm = cellMat(bCell);
+            if (bm == MAT_GRASS || bm == MAT_BUSH || bm == MAT_MOSS) {
+                sandCoord = bCoord;
+                cell = bCell;
+            }
         }
 
-        // Ambient + warm sunlit clearing center + fluid glow + dynamic SDF-shadowed lights!
+        float matEmissive = 0.0;
+        vec3 pureEmCol = vec3(0.0);
+        vec3 albedo = shadeTerrainCell(sandCoord, dim, cell, groundArena, matEmissive, pureEmCol);
+
+        // GPU-Falling-Sand-CA 1-pixel micro-bevel (hig / dropSha) on flagstones, shores, moss & rubble!
+        float curRank = matBevelRank(cellMat(cell));
+        ivec2 upCoord = clamp(sandCoord + ivec2(0, -1), ivec2(0), dim - ivec2(1));
+        ivec2 dnCoord = clamp(sandCoord + ivec2(0,  1), ivec2(0), dim - ivec2(1));
+        float upRank = matBevelRank(cellMat((pc.srcParity == 0u) ? imageLoad(uSand0, upCoord).r : imageLoad(uSand1, upCoord).r));
+        float dnRank = matBevelRank(cellMat((pc.srcParity == 0u) ? imageLoad(uSand0, dnCoord).r : imageLoad(uSand1, dnCoord).r));
+        if (curRank > upRank + 0.3) albedo *= 1.18;
+        if (curRank < upRank - 0.3) albedo *= 0.78;
+        if (curRank > dnRank + 0.3) albedo *= 0.88;
+
+        // Sample baked directional shadow + canopy sway + 6-brazier SDF lightmap + multi-radius AO!
+        vec2 sway = vec2(sin(uParams.time * 0.65 + groundArena.y * 0.02), cos(uParams.time * 0.52 + groundArena.x * 0.02)) * 0.0020;
+        vec4 sL = textureLod(sLight, fluidUv, 0.0);
+        float sunVis = textureLod(sLight, clamp(fluidUv + sway, vec2(0.001), vec2(0.999)), 0.0).r;
+        float ao = sL.a;
+
+        // Soft directional contact shadows + turquoise water-wading ripples around slowed NPCs!
+        float entShadow = 1.0;
+        float wadeRipple = 0.0;
+        for (uint si = 0u; si < tileShadowCount; ++si) {
+            GpuEntity e = entities[sTileShadows[si]];
+            vec2 dd = groundArena - (e.pos + vec2(6.0, 5.0));
+            vec2 shD = vec2(dot(dd, vec2(0.78, 0.62)) / 15.5, dot(dd, vec2(-0.62, 0.78)) / 8.5);
+            float sh = smoothstep(1.12, 0.32, length(shD));
+            entShadow = min(entShadow, 1.0 - sh * 0.62);
+
+            if (e.kind == 1u && (e.flags & 256u) != 0u) {
+                float dw = length(groundArena - e.pos);
+                if (dw < 24.0) {
+                    float cyc = fract(uParams.time * 1.85 + e.animPhase * 0.15);
+                    float r1 = smoothstep(2.2, 0.0, abs(dw - (7.0 + cyc * 14.0))) * (1.0 - cyc);
+                    float r2 = smoothstep(2.0, 0.0, abs(dw - (7.0 + fract(cyc + 0.5) * 14.0))) * (1.0 - fract(cyc + 0.5));
+                    wadeRipple = max(wadeRipple, (r1 + r2) * 0.75);
+                }
+            }
+        }
+
+        // Subtle organic woodland vignette only at extreme outer corners (open paths stay inviting!)
         vec2 guv = groundArena / vec2(uParams.arenaWidth, uParams.arenaHeight);
-        float clearingGlow = exp(-dot((guv - vec2(0.5)) * vec2(1.38, 1.25), (guv - vec2(0.5)) * vec2(1.38, 1.25)));
-        vec3 totalLight = vec3(uParams.ambientLight * 0.96, uParams.ambientLight * 1.02, uParams.ambientLight * 1.05) * rockAo;
-        totalLight += vec3(0.32, 0.35, 0.26) * clearingGlow * rockAo;
-        totalLight *= entShadow;
-        totalLight += fluidDyeGround.rgb * 0.62;
-        cachedDynLight = evalDynamicGroundLights(groundArena, false, tileLightCount);
-        totalLight += cachedDynLight;
+        float gladePool = exp(-dot((guv - vec2(0.5)) * vec2(1.15, 1.10), (guv - vec2(0.5)) * vec2(1.15, 1.10)));
 
-        hdr = albedo * totalLight + albedo * matEmissive;
+        vec3 brazierL = kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.92;
+        vec3 baseLight = (kSkyFillCol * (0.95 + 0.35 * gladePool) * ao + kKeyLightCol * sunVis * (0.65 + 0.35 * gladePool)) * ambScale;
+        baseLight = (baseLight + brazierL) * entShadow;
 
-        // Right-click move marker pulse on ground plane
+        cachedDynLight = evalDynamicLights(groundArena, false, tileLightCount, cachedDomDir);
+        float fluidEdge = smoothstep(0.0, 22.0, min(min(groundArena.x, uParams.arenaWidth - groundArena.x),
+                                                    min(groundArena.y, uParams.arenaHeight - groundArena.y)));
+        vec3 litGround = albedo * (baseLight + cachedDynLight + flameTone(fluidDyeGround.rgb) * 0.48 * fluidEdge);
+        // Apply Proposal A soft ground luminance cap so ground never outshines characters!
+        litGround = clampGroundLuminance(litGround);
+
+        hdr = litGround + pureEmCol;
+        bloomMask = clamp(matEmissive, 0.0, 1.0);
+        if (wadeRipple > 0.01) {
+            hdr += vec3(0.45, 0.92, 1.05) * wadeRipple * 0.75;
+            bloomMask = max(bloomMask, wadeRipple * 0.28);
+        }
+
+        // --- Tactical Ground Overlays (Move marker, Flash, Chaos R, Second Wind, Heart Sigil, Reticle, Hitboxes) ---
         if (uParams.moveMarkerAlpha > 0.01) {
             float dm = length(groundArena - uParams.moveMarkerPos);
             float targetR = mix(14.0, 4.0, 1.0 - uParams.moveMarkerAlpha);
             float ring = smoothstep(2.2, 0.0, abs(dm - targetR));
             float dotC = smoothstep(2.8, 0.8, dm);
-            hdr += vec3(0.32, 1.50, 0.68) * (ring * 0.95 + dotC * 0.72) * uParams.moveMarkerAlpha;
+            float m = (ring * 0.95 + dotC * 0.72) * uParams.moveMarkerAlpha;
+            hdr += vec3(0.28, 1.38, 0.62) * m;
+            bloomMask = max(bloomMask, m * 0.65);
         }
 
-        // Flash golden afterimage ring on ground
         if (uParams.flashGhostAlpha > 0.01) {
             float df = length(groundArena - uParams.flashGhostPos);
             float expandR = mix(36.0, 10.0, uParams.flashGhostAlpha);
             float ring = smoothstep(3.4, 0.0, abs(df - expandR));
             float core = exp(-(df * df) / 160.0);
-            hdr += vec3(1.9, 1.65, 0.35) * (ring * 1.45 + core * 0.95) * uParams.flashGhostAlpha;
+            float m = (ring * 1.35 + core * 0.85) * uParams.flashGhostAlpha;
+            vec3 fc = vec3(0.32, 1.45, 2.25);
+            hdr += fc * m;
+            bloomMask = max(bloomMask, clamp(m, 0.0, 1.0));
         }
 
-        // Chaos R expanding shockwave ring on ground!
+        if (uParams.lolFlashAlpha > 0.01) {
+            // Iconic LoL-style Flash ground shock rings + golden photonic dash streak!
+            float a = uParams.lolFlashAlpha;
+            float expandR = mix(46.0, 7.0, a);
+            for (int k = 0; k < 2; ++k) {
+                vec2 fp = (k == 0) ? uParams.lolFlashOriginPos : uParams.lolFlashDestPos;
+                vec2 dv = groundArena - fp;
+                float df = length(dv);
+                if (df < 56.0) {
+                    float win = smoothstep(56.0, 22.0, df);
+                    float ring = smoothstep(3.8, 0.0, abs(df - expandR));
+                    float core = exp(-(df * df) / (k == 1 ? 240.0 : 170.0)) * win;
+                    // 4-point crisp golden diamond flare on the ground
+                    float armX = exp(-abs(dv.y) * 0.44) * exp(-abs(dv.x) * (0.055 + 0.04 * (1.0 - a)));
+                    float armY = exp(-abs(dv.x) * 0.44) * exp(-abs(dv.y) * (0.055 + 0.04 * (1.0 - a)));
+                    float star = (armX + armY) * smoothstep(0.15, 0.95, a) * win;
+                    float intensity = (ring * 1.45 + core * 1.35 + star * 1.65) * a;
+                    vec3 goldWhite = mix(vec3(2.35, 1.85, 0.25), vec3(2.85, 2.78, 2.10), clamp(core + star * 0.5, 0.0, 1.0));
+                    hdr += goldWhite * intensity;
+                    bloomMask = max(bloomMask, clamp(intensity * 0.85, 0.0, 1.0));
+                }
+            }
+            float dSeg = sdSegment(groundArena, uParams.lolFlashOriginPos, uParams.lolFlashDestPos);
+            if (dSeg < 16.0) {
+                float streak = exp(-(dSeg * dSeg) / 28.0) * pow(a, 1.6);
+                hdr += vec3(2.50, 2.18, 0.72) * streak * 1.45;
+                bloomMask = max(bloomMask, clamp(streak, 0.0, 1.0));
+            }
+        }
+
         if (uParams.chaosRingAlpha > 0.01) {
             float dc = length(groundArena - uParams.chaosRingPos);
             float curR = mix(uParams.chaosBlastRadius * 1.05, 16.0, uParams.chaosRingAlpha);
-            float ring = smoothstep(16.0, 0.0, abs(dc - curR));
-            float inner = smoothstep(curR, 0.0, dc) * 0.35;
-            hdr += mix(vec3(2.8, 0.32, 0.14), vec3(3.2, 1.55, 0.25), ring) * (ring * 1.7 + inner) * uParams.chaosRingAlpha;
+            float ring = smoothstep(15.0, 0.0, abs(dc - curR));
+            float inner = smoothstep(curR, 0.0, dc) * 0.28;
+            float m = (ring * 1.55 + inner) * uParams.chaosRingAlpha;
+            hdr += mix(vec3(2.2, 0.26, 0.08), vec3(2.6, 1.25, 0.20), ring) * m;
+            bloomMask = max(bloomMask, clamp(ring * uParams.chaosRingAlpha, 0.0, 1.0));
         }
 
-        // Second Wind Revive Electric-Smoke Shockwave + Procedural Jagged Lightning Bolts!
         if (uParams.reviveAlpha > 0.01) {
             vec2 drVec = groundArena - uParams.revivePos;
             float dr = length(drVec);
@@ -948,20 +1447,20 @@ void main() {
             float shockRing = smoothstep(26.0, 0.0, abs(dr - expandR));
             float coreGlow  = exp(-(dr * dr) / 6200.0);
 
-            // 10 animated jagged radial pixel-lightning bolts arcing outward across the wide blast!
             float ang = atan(drVec.y, drVec.x);
             float sector = floor((ang + 3.14159265) / (6.2831853 / 10.0));
             float sectorCenter = (sector + 0.5) * (6.2831853 / 10.0) - 3.14159265;
-            float stepTick = floor(uParams.time * 24.0);
+            float stepTick = floor(uParams.time * 22.0);
             float zig = (valueNoise(vec2(dr * 0.065, sector * 7.3 + stepTick * 1.7)) - 0.5) * 0.30;
             float boltDist = abs(ang - (sectorCenter + zig)) * max(dr, 12.0);
             float boltMask = smoothstep(5.0, 0.7, boltDist) * smoothstep(expandR + 36.0, expandR * 0.12, dr) * step(8.0, dr);
 
-            vec3 elecCol = mix(vec3(0.35, 1.85, 3.40), vec3(2.4, 2.9, 3.8), boltMask);
-            hdr += elecCol * (shockRing * 1.75 + coreGlow * 1.35 + boltMask * 2.7) * uParams.reviveAlpha;
+            vec3 elecCol = mix(vec3(0.28, 1.65, 3.00), vec3(2.0, 2.6, 3.4), boltMask);
+            float m = (shockRing * 1.55 + coreGlow * 1.15 + boltMask * 2.4) * uParams.reviveAlpha;
+            hdr += elecCol * m;
+            bloomMask = max(bloomMask, clamp(m * 0.7, 0.0, 1.0));
         }
 
-        // Glorious Environmental Wave sweeping the entire clearing when Heart is grabbed!
         if (uParams.heartGrabAlpha > 0.01) {
             float progress = 1.0 - uParams.heartGrabAlpha;
             float dg = length(groundArena - uParams.heartGrabPos);
@@ -971,21 +1470,19 @@ void main() {
             float ring2 = smoothstep(20.0, 0.0, abs(dg - wave2));
             float starburst = exp(-(dg * dg) / 7200.0) * smoothstep(0.35, 1.0, uParams.heartGrabAlpha);
             float ang = atan(groundArena.y - uParams.heartGrabPos.y, groundArena.x - uParams.heartGrabPos.x);
-            float rays = pow(0.5 + 0.5 * sin(ang * 8.0 + uParams.time * 4.5), 4.0) * smoothstep(wave1 + 32.0, 0.0, dg) * 0.36;
-
-            vec3 gold = vec3(2.8, 2.15, 0.52);
-            vec3 rose = vec3(2.5, 0.42, 0.78);
-            hdr += (gold * (ring1 * 1.48 + rays + starburst * 1.85) + rose * (ring2 * 1.28)) * uParams.heartGrabAlpha;
+            float rays = pow(0.5 + 0.5 * sin(ang * 8.0 + uParams.time * 4.5), 4.0) * smoothstep(wave1 + 32.0, 0.0, dg) * 0.34;
+            vec3 gold = vec3(2.3, 1.75, 0.40);
+            vec3 rose = vec3(2.1, 0.32, 0.65);
+            hdr += (gold * (ring1 * 1.35 + rays + starburst * 1.60) + rose * (ring2 * 1.15)) * uParams.heartGrabAlpha;
+            bloomMask = max(bloomMask, clamp((ring1 + ring2 + starburst) * uParams.heartGrabAlpha, 0.0, 1.0));
         }
 
-        // High-contrast dark obsidian sigil disc + neon crimson/gold rings under Heart Pickup!
         if (heartIdx != 0xFFFFFFFFu) {
             float dh = length(groundArena - entities[heartIdx].pos);
             if (dh < 68.0) {
                 float hRad = entities[heartIdx].radius;
-                // Darken ground strongly underneath so the crimson Heart pops against bright grass/dirt!
                 float darkHalo = smoothstep(hRad + 16.0, hRad * 0.45, dh);
-                hdr = mix(hdr, vec3(0.018, 0.006, 0.032), darkHalo * 0.84);
+                hdr = mix(hdr, vec3(0.012, 0.005, 0.022), darkHalo * 0.84);
 
                 float cyc1 = fract(uParams.time * 1.05);
                 float cyc2 = fract(uParams.time * 1.05 + 0.50);
@@ -993,13 +1490,14 @@ void main() {
                 float pulse2 = smoothstep(3.4, 0.0, abs(dh - (hRad * 0.55 + 46.0 * cyc2))) * (1.0 - cyc2);
                 float baseRingOuter = smoothstep(4.2, 1.6, abs(dh - hRad));
                 float baseRingCore  = smoothstep(2.4, 0.0, abs(dh - hRad));
-                hdr = mix(hdr, vec3(0.01, 0.005, 0.02), baseRingOuter * 0.85);
-                hdr += vec3(2.25, 0.06, 0.28) * (pulse1 * 1.55 + baseRingCore * 1.50);
-                hdr += vec3(2.15, 1.45, 0.22) * (pulse2 * 1.15);
+                hdr = mix(hdr, vec3(0.008, 0.004, 0.016), baseRingOuter * 0.85);
+                hdr += vec3(1.85, 0.04, 0.20) * (pulse1 * 1.35 + baseRingCore * 1.35);
+                hdr += vec3(1.75, 1.15, 0.16) * (pulse2 * 0.95);
+                bloomMask = max(bloomMask, clamp(pulse1 + pulse2 + baseRingCore, 0.0, 1.0));
             }
         }
 
-        // Tactical cursor aiming reticle projected cleanly onto the tilted ground plane!
+        // Tactical cursor reticle
         {
             vec2 dc = groundArena - uParams.cursorPos;
             if (abs(dc.x) < 13.0 && abs(dc.y) < 13.0) {
@@ -1007,18 +1505,18 @@ void main() {
                 float ring = smoothstep(1.3, 0.0, abs(r - 8.5));
                 float cross = ((abs(dc.x) < 1.0 && abs(dc.y) > 4.0 && abs(dc.y) < 11.5) ||
                                (abs(dc.y) < 1.0 && abs(dc.x) > 4.0 && abs(dc.x) < 11.5)) ? 1.0 : 0.0;
-                hdr = mix(hdr, vec3(1.45, 1.32, 0.45), clamp(ring + cross, 0.0, 1.0) * 0.85);
+                float m = clamp(ring + cross, 0.0, 1.0);
+                hdr = mix(hdr, vec3(1.40, 1.24, 0.42), m * 0.88);
+                bloomMask = max(bloomMask, m * 0.55);
             }
         }
 
-        // Optional Fluid Velocity Debug [V]
         if (uParams.showFluidDebug != 0u) {
             vec2 fVel = texture(sVel0, fluidUv).xy;
             vec3 vcol = vec3(abs(fVel.x) * 0.08, abs(fVel.y) * 0.08, length(fVel) * 0.05);
             hdr = mix(hdr, vcol + fluidDyeGround.rgb, 0.65);
         }
 
-        // Optional Hitbox Debug Overlay [H] (exact perspective ellipses on the ground plane!)
         if (uParams.showHitboxes != 0u) {
             uint hbCount = uParams.hitboxCount;
             for (uint i = 0u; i < hbCount; ++i) {
@@ -1043,11 +1541,70 @@ void main() {
                 }
             }
         }
+    } else {
+        // ====================================================================
+        // 2b. Seamless Open-360° Outer Woodland Extension (ZERO seam at arena rectangle!)
+        // Matches exact MAT_GRASS / MAT_DIRT albedo & lighting right at distOut == 0!
+        // ====================================================================
+        vec2 qOut = floor(groundArena / 1.8) * 1.8;
+        float grain = hashFloat(uvec3(ivec2(qOut + 500.0), 91u));
+        float nBig  = fbm(qOut * 0.011 + vec2(3.2, 7.4));
+        float nMid  = fbm(qOut * 0.036 + vec2(12.1, 4.9));
+        float nFine = valueNoise(qOut * 0.16);
+        float tuft  = valueNoise(floor(groundArena / 3.0) * 0.32 + vec2(5.1, 9.7));
+        float shOut = clamp(0.26 + 0.44 * nMid + 0.18 * tuft + 0.12 * grain, 0.0, 1.0);
+        float auxOut = clamp(0.25 + 0.58 * nFine, 0.0, 1.0);
+
+        float distOut = max(max(-groundArena.x, groundArena.x - uParams.arenaWidth),
+                            max(-groundArena.y, groundArena.y - uParams.arenaHeight));
+        // Starts at EXACTLY 1.0 at distOut == 0 -> completely invisible seamless blend into the woods!
+        float fadeWoods = exp(-distOut / 95.0);
+
+        // Exact same MAT_GRASS palette as interior!
+        float gust = 0.5 + 0.5 * sin(groundArena.x * 0.022 + groundArena.y * 0.032 - uParams.time * 1.35);
+        vec3 outAlb = mix(vec3(0.016, 0.068, 0.046), vec3(0.046, 0.145, 0.072), smoothstep(0.10, 0.85, shOut));
+        outAlb = mix(outAlb, vec3(0.095, 0.210, 0.092), smoothstep(0.62, 0.95, auxOut) * 0.45);
+        outAlb *= (0.90 + 0.18 * gust * shOut);
+
+        // Continue the 4 cardinal paths + 2 diagonals with EXACT same formula & MAT_DIRT palette!
+        float wN = abs((groundArena.x - 492.0) + (nBig - 0.5) * 52.0);
+        float wS = abs((groundArena.x - 476.0) + (nBig - 0.5) * 48.0);
+        float wW = abs((groundArena.y - 274.0) + (nBig - 0.5) * 44.0);
+        float wE = abs((groundArena.y - 266.0) + (nBig - 0.5) * 46.0);
+        float pN = (groundArena.y < kSanctuaryCenter.y) ? wN : 999.0;
+        float pS = (groundArena.y > kSanctuaryCenter.y) ? wS : 999.0;
+        float pW = (groundArena.x < kSanctuaryCenter.x) ? wW : 999.0;
+        float pE = (groundArena.x > kSanctuaryCenter.x) ? wE : 999.0;
+        float pAny = min(min(pN, pS), min(pW, pE));
+        float pathW = 28.0 + (nMid - 0.5) * 16.0;
+        if (pAny < pathW) {
+            float edge = clamp(pAny / pathW, 0.0, 1.0);
+            float dSh = clamp(0.34 + 0.40 * (1.0 - edge) + 0.22 * grain, 0.0, 1.0);
+            float dAux = clamp(0.26 + 0.65 * nFine, 0.0, 1.0);
+            outAlb = mix(vec3(0.052, 0.042, 0.034), vec3(0.165, 0.122, 0.082), dSh * 0.84 + dAux * 0.16);
+        }
+
+        // Upper woodland creek feeding the waterfall from the distant north-west forest!
+        if (groundArena.y < 25.0) {
+            float creek = sdSegment(groundArena, vec2(150.0, -70.0), vec2(236.0, 32.0)) - 13.0 + (nMid - 0.5) * 8.0;
+            if (creek < 0.0) {
+                float ca = smoothstep(0.75, 0.96, evalCaustic(groundArena * 0.22 - vec2(0.0, uParams.time * 8.0), uParams.time));
+                outAlb = mix(vec3(0.025, 0.14, 0.20), vec3(0.24, 0.54, 0.62), ca * 0.65);
+            }
+        }
+
+        // EXACT matching light formula at distOut == 0, smoothly dimming as we go deeper into outer woods!
+        vec2 guv = clamp(groundArena / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.0), vec2(1.0));
+        float gladePool = exp(-dot((guv - vec2(0.5)) * vec2(1.15, 1.10), (guv - vec2(0.5)) * vec2(1.15, 1.10))) * fadeWoods;
+        vec4 sL = textureLod(sLight, fluidUv, 0.0);
+        vec3 brazierL = kBrazierCol * (sL.g * flickA + sL.b * flickB) * 0.92 * fadeWoods;
+        vec3 woodsLight = (kSkyFillCol * (0.95 + 0.35 * gladePool) * sL.a * (0.35 + 0.65 * fadeWoods)
+                         + kKeyLightCol * sL.r * (0.65 + 0.35 * gladePool) * fadeWoods) * ambScale + brazierL;
+        hdr = clampGroundLuminance(outAlb * woodsLight);
     }
 
     // ========================================================================
-    // 3. Rising Navier-Stokes Smoke & Luminous Fire Vortices (sheer wispy translucency!)
-    // Kept translucent (<= 24% smoke alpha + soft-knee flame) so the arena & enemies stay 100% readable!
+    // 3. Atmospheric Twilight God Rays + Sheer Navier-Stokes Smoke (strictly BEHIND sprites!)
     // ========================================================================
     vec4 plumeDye = vec4(0.0);
     {
@@ -1057,101 +1614,191 @@ void main() {
         if (plumeArena.x >= 0.0 && plumeArena.x <= uParams.arenaWidth &&
             plumeArena.y >= 0.0 && plumeArena.y <= uParams.arenaHeight) {
             vec2 pFuv = plumeArena / vec2(uParams.arenaWidth, uParams.arenaHeight);
-            plumeDye = (pc.aux0 == 0u) ? texture(sDye0, pFuv) : texture(sDye1, pFuv);
-            float smokeDensity = clamp(plumeDye.a * 0.13, 0.0, 0.24);
-            vec3 softFlame = plumeDye.rgb / (vec3(1.0) + plumeDye.rgb * 0.45);
-            vec3 smokeTint = vec3(0.07, 0.11, 0.18) + softFlame * 0.30;
+            float pEdge = smoothstep(0.0, 22.0, min(min(plumeArena.x, uParams.arenaWidth - plumeArena.x),
+                                                    min(plumeArena.y, uParams.arenaHeight - plumeArena.y)));
+            plumeDye = ((pc.aux0 == 0u) ? texture(sDye0, pFuv) : texture(sDye1, pFuv)) * pEdge;
+            float smokeDensity = clamp(plumeDye.a * 0.11, 0.0, 0.20);
+            vec3 softFlame = flameTone(plumeDye.rgb);
+            vec3 smokeTint = vec3(0.045, 0.068, 0.095) + softFlame * 0.22;
             hdr = mix(hdr, smokeTint, smokeDensity);
-            hdr += softFlame * 0.42;
+            hdr += softFlame * 0.30;
+            bloomMask = max(bloomMask, clamp(max(softFlame.r, max(softFlame.g, softFlame.b)) * 0.45, 0.0, 0.72));
         }
     }
 
-    // 3b. High-Contrast Dark-Backed Vertical Crimson-Gold Beacon Pillar above Floating Heart!
+    // Soft diagonal twilight god rays from upper-left illuminating waterfall mist & sanctuary!
+    {
+        float q = suv.x * 0.90 - suv.y * 0.64;
+        float al = suv.x * 0.64 + suv.y * 0.90;
+        float band = sin(q * 16.0 + uParams.time * 0.08)
+                   + 0.55 * sin(q * 37.0 - uParams.time * 0.11)
+                   + 0.30 * sin(q * 71.0 + uParams.time * 0.14);
+        float ray = smoothstep(0.55, 1.75, band) * smoothstep(1.12, 0.08, al) * smoothstep(0.92, 0.18, suv.x);
+        float mistBoost = 1.0 + clamp(plumeDye.a * 0.45, 0.0, 0.75);
+        hdr += vec3(0.75, 0.88, 0.86) * ray * 0.055 * mistBoost;
+    }
+
+    // 3b. High-Contrast Vertical Crimson-Gold Beacon Pillar above Floating Heart
     if (heartIdx != 0xFFFFFFFFu) {
         float hInvD;
         vec2 baseUv = projectArenaToScreenUv(entities[heartIdx].pos, 2.0, hInvD);
         float dx = abs((suv.x - baseUv.x) * uParams.arenaWidth / (kCamScaleX * hInvD));
         float dz = (baseUv.y - suv.y) * uParams.arenaHeight / (kCamLiftZ * hInvD);
-        if (dz > -4.0 && dz < 185.0 && dx < 28.0) {
-            float hFade = smoothstep(-4.0, 12.0, dz) * smoothstep(185.0, 16.0, dz);
-            float darkBack = exp(-(dx * dx) / 140.0);
-            hdr = mix(hdr, vec3(0.03, 0.008, 0.05), darkBack * hFade * 0.48);
-            float coreBeam = exp(-(dx * dx) / 18.0);
-            float softBeam = exp(-(dx * dx) / 110.0);
-            float shimmer = 0.84 + 0.24 * sin(dz * 0.14 - uParams.time * 7.2);
-            vec3 beamCol = mix(vec3(2.1, 0.06, 0.28), vec3(2.4, 1.75, 0.30), coreBeam);
-            hdr += beamCol * (coreBeam * 0.65 + softBeam * 0.34) * hFade * shimmer;
+        if (dz > -4.0 && dz < 175.0 && dx < 26.0) {
+            float hFade = smoothstep(-4.0, 12.0, dz) * smoothstep(175.0, 16.0, dz);
+            float darkBack = exp(-(dx * dx) / 130.0);
+            hdr = mix(hdr, vec3(0.02, 0.006, 0.035), darkBack * hFade * 0.44);
+            float coreBeam = exp(-(dx * dx) / 16.0);
+            float softBeam = exp(-(dx * dx) / 96.0);
+            float shimmer = 0.85 + 0.22 * sin(dz * 0.14 - uParams.time * 7.2);
+            vec3 beamCol = mix(vec3(1.75, 0.04, 0.22), vec3(2.05, 1.45, 0.24), coreBeam);
+            hdr += beamCol * (coreBeam * 0.52 + softBeam * 0.26) * hFade * shimmer;
+            bloomMask = max(bloomMask, (coreBeam * 0.7 + softBeam * 0.3) * hFade);
         }
     }
 
     // ========================================================================
-    // 4. Depth-Sorted Upright 2.5D Voxel-Art Characters (only tile-culled sprites!)
+    // 4. Strict Depth-Sorted Upright 2.5D Characters, Heart & Open Perimeter Braziers!
     // ========================================================================
-    if (tileSpriteCount > 0u) {
-        float bestEntY = hitVoxel ? terrainDepthY : -1e6;
-        vec4 bestEntCol = vec4(0.0);
-        float bestEntEmissive = 0.0;
+    float entCover = 0.0;
+    float plCover = 0.0;
+    float drawnSpriteY = hitVoxel ? terrainDepthY : -1e6;
+    vec3 heroFigure = vec3(0.0);
 
+    if (tileSpriteCount > 0u || tileBrazierCount > 0u) {
+        float bestY = drawnSpriteY;
+        uint bestTie = 0u;
+        vec4 bestCol = vec4(0.0);
+        float bestEm = 0.0;
+        bool bestIsHero = false;
+
+        // Evaluate tile-culled characters & Heart with STRICT stable Y tie-breaker (zero flicker!)
         for (uint si = 0u; si < tileSpriteCount; ++si) {
-            GpuEntity e = entities[sTileSprites[si]];
-            if (e.pos.y < bestEntY - 6.0) continue;
+            uint entIdx = sTileSprites[si];
+            GpuEntity e = entities[entIdx];
+            if (e.pos.y < bestY || (e.pos.y == bestY && entIdx < bestTie)) continue;
 
-            float em = 0.0;
-            vec4 spr = vec4(0.0);
-            if (e.kind == 0u) {
-                spr = evalKnight25D(suv, e, em);
-            } else if (e.kind == 1u) {
-                spr = evalLancer25D(suv, e, em);
-            } else if (e.kind == 5u) {
-                spr = evalHeart25D(suv, e, em);
-            }
-            if (spr.a > 0.01) {
-                bestEntY = e.pos.y;
-                bestEntCol = spr;
-                bestEntEmissive = em;
+            vec3 nrm;
+            float emM;
+            float mTag;
+            vec4 spr = evalAtlasEntity(suv, e, nrm, emM, mTag);
+            if (spr.a > 0.32) {
+                // Evaluate dynamic & static lighting AT THE SPRITE'S FEET (Proposal C fix!)
+                vec2 footUvL = clamp(e.pos / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
+                vec4 footStatic = textureLod(sLight, footUvL, 0.0);
+                vec2 domDir;
+                vec3 footDyn = evalDynamicLights(e.pos, true, tileLightCount, domDir);
+
+                float sprOutEm = 0.0;
+                vec3 lit = shadeAtlasEntity(
+                    spr, nrm, emM, mTag,
+                    (e.kind == 0u),
+                    (e.kind == 5u),
+                    (e.kind == 0u && (e.flags & 2u) != 0u),
+                    footDyn, domDir, footStatic, flickA, flickB,
+                    vec2(coord),
+                    sprOutEm
+                );
+
+                bestY = e.pos.y;
+                bestTie = entIdx;
+                bestCol = vec4(lit, spr.a);
+                bestEm = sprOutEm;
+                bestIsHero = (e.kind == 0u);
             }
         }
 
-        if (bestEntCol.a > 0.01) {
-            // Reuse cached dynamic light instead of re-evaluating all lights a second time!
-            vec3 fireWash = min(plumeDye.rgb * 0.14, vec3(0.28, 0.16, 0.10));
-            vec3 entLight = vec3(uParams.ambientLight * 0.62 + 0.66) + cachedDynLight * 0.48 + fireWash;
-            vec3 lit = bestEntCol.rgb * entLight + bestEntCol.rgb * bestEntEmissive;
-            hdr = mix(hdr, lit, bestEntCol.a);
-            hdr += min(plumeDye.rgb * 0.04, vec3(0.10));
+        // Evaluate tile-culled perimeter braziers sorted cleanly by Y!
+        for (uint bi = 0u; bi < tileBrazierCount; ++bi) {
+            uint bIdx = sTileBraziers[bi];
+            vec2 bp = kBrazierPos[bIdx];
+            if (bp.y < bestY) continue;
+            float bEm = 0.0;
+            vec4 br = evalBrazier25D(suv, bp, bIdx, bEm);
+            if (br.a > 0.35) {
+                bestY = bp.y;
+                bestTie = 0xFFFFFF00u + bIdx;
+                bestCol = br;
+                bestEm = bEm;
+                bestIsHero = false;
+            }
+        }
+
+        if (bestCol.a > 0.32) {
+            drawnSpriteY = bestY;
+            hdr = mix(hdr, bestCol.rgb, bestCol.a);
+            entCover = bestCol.a;
+            if (bestIsHero) {
+                plCover = bestCol.a;
+                heroFigure = bestCol.rgb;
+            }
+            // Characters only contribute their true emissive elements (visor, eyes, gems, Awakened trim) to bloom!
+            bloomMask = mix(bloomMask, bestEm, bestCol.a);
         }
     }
 
-    // 4b. Protective 4s E-Invulnerability Shield Dome & Awakened Electric Arc Aura around Player!
+    // 4b. Protective 4s E-Invulnerability Shield Dome & Awakened Electric Arc Aura around Hero!
     if (uParams.playerAlive != 0u && (uParams.playerInvuln > 0.18 || uParams.playerAwakened != 0u)) {
         float pInvD;
-        vec2 pCenterUv = projectArenaToScreenUv(uParams.playerPos, 14.0, pInvD);
+        vec2 pCenterUv = projectArenaToScreenUv(uParams.playerPos, 17.0, pInvD);
         vec2 dP = vec2((suv.x - pCenterUv.x) * uParams.arenaWidth  / (kCamScaleX * pInvD),
                        (suv.y - pCenterUv.y) * uParams.arenaHeight / (kCamLiftZ  * pInvD));
         float rPSq = dot(dP, dP);
-        if (uParams.playerInvuln > 0.18 && rPSq < 25.0 * 25.0) {
+        if (uParams.playerInvuln > 0.18 && rPSq < 28.0 * 28.0) {
             float rP = sqrt(rPSq);
             float blink = (uParams.playerInvuln < 0.85) ? (0.45 + 0.55 * step(0.0, sin(uParams.time * 32.0))) : 1.0;
-            float rim = smoothstep(2.4, 0.0, abs(rP - 20.5));
-            float dome = smoothstep(21.0, 4.0, rP) * 0.16;
-            vec3 shCol = mix(vec3(0.35, 1.55, 2.25), vec3(2.2, 1.95, 0.45), 0.5 + 0.5 * sin(uParams.time * 9.0 + atan(dP.y, dP.x) * 3.0));
-            hdr += shCol * (rim * 1.15 + dome) * blink;
-        } else if (uParams.playerAwakened != 0u && rPSq > 13.0 * 13.0 && rPSq < 22.0 * 22.0) {
+            float rim = smoothstep(2.6, 0.0, abs(rP - 23.0));
+            float dome = smoothstep(23.5, 5.0, rP) * 0.14;
+            vec3 shCol = mix(vec3(0.28, 1.45, 2.20), vec3(2.1, 1.75, 0.36), 0.5 + 0.5 * sin(uParams.time * 9.0 + atan(dP.y, dP.x) * 3.0));
+            hdr += shCol * (rim * 1.10 + dome) * blink;
+            bloomMask = max(bloomMask, rim * blink);
+        } else if (uParams.playerAwakened != 0u && rPSq > 15.0 * 15.0 && rPSq < 26.0 * 26.0) {
             float rP = sqrt(rPSq);
             float a = atan(dP.y, dP.x);
-            float crackle = smoothstep(0.68, 0.98, valueNoise(vec2(a * 4.5, floor(uParams.time * 18.0))));
-            float ring = smoothstep(2.0, 0.0, abs(rP - 17.5));
-            hdr += vec3(0.35, 1.45, 2.35) * ring * crackle * 0.75;
+            float crackle = smoothstep(0.64, 0.96, valueNoise(vec2(a * 5.0, floor(uParams.time * 18.0))));
+            float ring = smoothstep(2.2, 0.0, abs(rP - 20.5));
+            hdr += vec3(0.28, 1.42, 2.35) * ring * crackle * 0.85;
+            bloomMask = max(bloomMask, ring * crackle * 0.85);
+        }
+    }
+
+    // 4c. Elevated 2.5D LoL-Style F Flash Starburst Flare (bright 4-point radiant cross at torso height!)
+    if (uParams.lolFlashAlpha > 0.04) {
+        float a = uParams.lolFlashAlpha;
+        float snap = pow(a, 0.75);
+        for (int k = 0; k < 2; ++k) {
+            vec2 fp = (k == 0) ? uParams.lolFlashOriginPos : uParams.lolFlashDestPos;
+            float fInvD;
+            vec2 fUv = projectArenaToScreenUv(fp, 16.0, fInvD);
+            vec2 dF = vec2((suv.x - fUv.x) * uParams.arenaWidth  / (kCamScaleX * fInvD),
+                           (suv.y - fUv.y) * uParams.arenaHeight / (kCamLiftZ  * fInvD));
+            float rSq = dot(dF, dF);
+            if (rSq < 46.0 * 46.0) {
+                float rF = sqrt(rSq);
+                float win = smoothstep(46.0, 18.0, rF);
+                float armH = exp(-abs(dF.y) * 0.62) * exp(-abs(dF.x) * 0.082);
+                float armV = exp(-abs(dF.x) * 0.62) * exp(-abs(dF.y) * 0.068);
+                // Secondary 45-degree sparkle cross
+                vec2 dRot = vec2(dF.x + dF.y, dF.x - dF.y) * 0.7071;
+                float armD = (exp(-abs(dRot.y) * 0.78) * exp(-abs(dRot.x) * 0.15)
+                            + exp(-abs(dRot.x) * 0.78) * exp(-abs(dRot.y) * 0.15)) * 0.55;
+                float core = exp(-rSq / (k == 1 ? 80.0 : 52.0));
+                float ring = smoothstep(2.4, 0.0, abs(rF - mix(34.0, 6.0, a))) * 0.85;
+                float flare = ((armH + armV + armD + core * 1.45) * win + ring) * snap * (k == 1 ? 1.15 : 0.90);
+                vec3 flashCol = mix(vec3(2.45, 1.92, 0.28), vec3(3.10, 3.00, 2.35), clamp(core + (armH + armV) * 0.45, 0.0, 1.0));
+                hdr += flashCol * flare * 0.85;
+                bloomMask = max(bloomMask, clamp(flare * 0.75, 0.0, 1.0));
+            }
         }
     }
 
     // ========================================================================
-    // 5. Elevated 2.5D Projectiles (only tile-culled Q Fireballs & W Volley Bolts!)
+    // 5. Elevated 2.5D Projectiles (Q Fireballs / Electric Ricochet + W Volley Bolts)
     // ========================================================================
     for (uint pi = 0u; pi < tileProjCount; ++pi) {
         GpuEntity e = entities[sTileProjs[pi]];
         float pInvD;
-        vec2 projUv = projectArenaToScreenUv(e.pos, 14.0, pInvD);
+        vec2 projUv = projectArenaToScreenUv(e.pos, 15.0, pInvD);
         vec2 dPx = vec2((suv.x - projUv.x) * uParams.arenaWidth  / (kCamScaleX * pInvD),
                         (suv.y - projUv.y) * uParams.arenaHeight / (kCamLiftZ  * pInvD));
         vec2 f = normalize(vec2(e.facing.x, e.facing.y * 0.72) + vec2(1e-5, 0.0));
@@ -1165,42 +1812,58 @@ void main() {
                 float mid   = smoothstep(e.radius * 1.20, e.radius * 0.25, d);
                 float core  = smoothstep(e.radius * 0.65, 0.0, d);
                 if ((e.flags & 1u) != 0u) {
-                    // Electric-charged bouncing Q orb!
-                    hdr += vec3(0.25, 1.35, 2.40) * outer * 1.45;
-                    hdr = mix(hdr, vec3(0.55, 2.20, 3.10), mid * 0.88);
-                    hdr = mix(hdr, vec3(2.8, 3.2, 3.6), core);
+                    hdr += vec3(0.22, 1.28, 2.35) * outer * 1.35;
+                    hdr = mix(hdr, vec3(0.45, 2.05, 3.00), mid * 0.88);
+                    hdr = mix(hdr, vec3(2.4, 3.0, 3.4), core);
                 } else {
-                    hdr += vec3(1.6, 0.36, 0.04) * outer * 1.35;
-                    hdr = mix(hdr, vec3(2.5, 1.20, 0.22), mid * 0.88);
-                    hdr = mix(hdr, vec3(3.4, 2.95, 1.90), core);
+                    hdr += vec3(1.5, 0.32, 0.03) * outer * 1.30;
+                    hdr = mix(hdr, vec3(2.4, 1.08, 0.18), mid * 0.88);
+                    hdr = mix(hdr, vec3(3.1, 2.65, 1.55), core);
                 }
+                bloomMask = max(bloomMask, clamp(outer + mid, 0.0, 1.0));
             }
         } else {
             float d = length(vec2(lp.x * 0.55, lp.y * 1.25));
             if (d < e.radius * 2.0) {
                 float glow = exp(-(d * d) / (e.radius * e.radius * 0.85));
                 float core = smoothstep(e.radius * 0.68, 0.0, d);
-                hdr += vec3(1.7, 0.75, 0.14) * glow * 1.20;
-                hdr = mix(hdr, vec3(2.9, 2.60, 1.30), core);
+                hdr += vec3(1.6, 0.68, 0.12) * glow * 1.15;
+                hdr = mix(hdr, vec3(2.7, 2.35, 1.10), core);
+                bloomMask = max(bloomMask, clamp(glow + core, 0.0, 1.0));
             }
         }
     }
 
     // ========================================================================
-    // 6. 2.5D Voxel GPU Particle Overlay (flying armor shards, rock chunks, embers!)
+    // 6. Depth-Y Sorted 2.5D Voxel GPU Particle Overlay (never obscures Hero!)
     // ========================================================================
     ivec2 pCoord = clamp(ivec2(suv * vec2(dim)), ivec2(0), dim - ivec2(1));
     uint pPack = imageLoad(uParticleOverlay, pCoord).r;
     if (pPack != 0u) {
-        float prio = float((pPack >> 24u) & 255u) / 255.0;
+        float partY   = (float((pPack >> 24u) & 255u) - 1.0) / 254.0 * uParams.arenaHeight;
+        float emGain  = float((pPack >> 21u) & 7u) / 7.0;
+        float alpha01 = float((pPack >> 16u) & 31u) / 31.0;
         vec3 pCol = vec3(
-            float((pPack >> 16u) & 255u),
-            float((pPack >> 8u)  & 255u),
-            float(pPack & 255u)
-        ) / 255.0;
-        float boost = (pCol.r > 0.85 && pCol.g > 0.35) ? 2.20 : 1.15;
-        hdr = mix(hdr, pCol * boost, clamp(0.58 + prio * 0.42, 0.0, 1.0));
+            float((pPack >> 11u) & 31u) / 31.0,
+            float((pPack >> 5u)  & 63u) / 63.0,
+            float(pPack & 31u)          / 31.0
+        );
+
+        // Hide particles strictly behind foreground characters; attenuate heavily over Hero!
+        if (entCover < 0.35 || partY >= drawnSpriteY - 3.0) {
+            float boost = 0.70 + emGain * 1.55;
+            float visAlpha = clamp(alpha01 * (0.45 + 0.45 * emGain), 0.0, 0.92);
+            if (plCover > 0.35)       visAlpha *= 0.24;
+            else if (entCover > 0.35) visAlpha *= 0.48;
+            hdr = mix(hdr, pCol * boost, visAlpha);
+            bloomMask = max(bloomMask, emGain * visAlpha);
+        }
     }
 
-    imageStore(uHdr, coord, vec4(max(hdr, vec3(0.0)), 1.0));
+    // Keep the Hero silhouette crisp & vivid even inside their own Chaos R supernova!
+    if (plCover > 0.35) {
+        hdr = mix(hdr, heroFigure, 0.72 * plCover);
+    }
+
+    imageStore(uHdr, coord, vec4(max(hdr, vec3(0.0)), clamp(bloomMask, 0.0, 1.0)));
 }

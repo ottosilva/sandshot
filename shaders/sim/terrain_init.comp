@@ -3,7 +3,10 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// Procedural dark mossy forest clearing ground (rocks are rendered as dynamic destructible 2.5D voxels!)
+// ============================================================================
+// Option 3 Terrain Generator: Open 360-Degree Twilight-Emerald Waterfall Glade
+// Writes identical initial ground into uSand0, uSand1, and immutable uGroundBase!
+// ============================================================================
 void main() {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     if (coord.x >= int(uParams.simWidth) || coord.y >= int(uParams.simHeight)) return;
@@ -11,73 +14,235 @@ void main() {
     vec2 uv = (vec2(coord) + 0.5) / vec2(uParams.simWidth, uParams.simHeight);
     vec2 arenaPos = uv * vec2(uParams.arenaWidth, uParams.arenaHeight);
 
-    // Subtle voxel-grain quantization for tactile Option 1 pixel-voxel aesthetic
-    vec2 qPos = floor(arenaPos / 2.2) * 2.2;
-    float grain = hashFloat(uvec3(ivec2(qPos), 91u));
+    // Crisp tactile pixel-voxel grain quantization
+    vec2 qPos = floor(arenaPos / 1.8) * 1.8;
+    float grain = hashFloat(uvec3(ivec2(qPos) + 500, 91u));
     float nBig  = fbm(qPos * 0.011 + vec2(3.2, 7.4));
-    float nMid  = fbm(qPos * 0.038 + vec2(12.1, 4.9));
-    float nFine = valueNoise(qPos * 0.17);
+    float nMid  = fbm(qPos * 0.036 + vec2(12.1, 4.9));
+    float nFine = valueNoise(qPos * 0.16);
+    float tuft  = valueNoise(floor(arenaPos / 3.0) * 0.32 + vec2(5.1, 9.7));
 
+    // 1. Default lush twilight-emerald meadow floor with clustered wildflower flecks (aux > 236)
     uint matId = MAT_GRASS;
     uint heat  = 0u;
-    uint shade = uint(clamp((0.32 + 0.46 * nMid + 0.22 * grain) * 255.0, 0.0, 255.0));
-    uint aux   = uint(clamp((0.38 + 0.62 * nFine) * 255.0, 0.0, 255.0));
+    uint shade = uint(clamp((0.26 + 0.44 * nMid + 0.18 * tuft + 0.12 * grain) * 255.0, 0.0, 255.0));
+    float flowerCluster = valueNoise(arenaPos * 0.032 + vec2(27.0, 14.0));
+    float flowerRoll = hashFloat(uvec3(ivec2(floor(arenaPos / 2.6)) + 300, 41u));
+    float auxF = 0.25 + 0.58 * nFine;
+    if (flowerCluster > 0.62 && flowerRoll > 0.968) {
+        auxF = (flowerRoll > 0.985) ? 0.99 : 0.95; // ivory or warm amber wildflower dot (never red/blue!)
+    }
+    uint aux = uint(clamp(auxF * 255.0, 0.0, 255.0));
 
-    // Winding forest dirt clearing trails (diagonal + central battle dirt patch like Option 1 preview!)
-    float diag = abs((uv.x * 0.88 + uv.y * 0.82 - 0.86) + (nBig - 0.5) * 0.26);
-    float branch = abs((uv.x * 0.42 - uv.y * 0.90 + 0.24) + (nBig - 0.5) * 0.20);
-    float centerPatch = length((uv - vec2(0.50, 0.52)) * vec2(1.4, 2.0)) + (nMid - 0.5) * 0.35;
-    float pathField = min(min(diag, branch * 1.15), centerPatch * 0.32);
+    // 2. Open 360-degree radiating dirt trails & broken flagstone paths to N, S, E, W, NE, SW!
+    vec2 relC = arenaPos - kSanctuaryCenter;
+    float rC = length(relC);
+    float angC = atan(relC.y, relC.x);
 
-    if (pathField < 0.092 + (nMid - 0.5) * 0.045) {
+    float wN = abs((arenaPos.x - 492.0) + (nBig - 0.5) * 52.0);
+    float wS = abs((arenaPos.x - 476.0) + (nBig - 0.5) * 48.0);
+    float wW = abs((arenaPos.y - 274.0) + (nBig - 0.5) * 44.0);
+    float wE = abs((arenaPos.y - 266.0) + (nBig - 0.5) * 46.0);
+    float pN = (arenaPos.y < kSanctuaryCenter.y) ? wN : 999.0;
+    float pS = (arenaPos.y > kSanctuaryCenter.y) ? wS : 999.0;
+    float pW = (arenaPos.x < kSanctuaryCenter.x) ? wW : 999.0;
+    float pE = (arenaPos.x > kSanctuaryCenter.x) ? wE : 999.0;
+    float pNE = sdSegment(arenaPos, kSanctuaryCenter + vec2(85.0, -40.0), vec2(930.0, 62.0)) + (nBig - 0.5) * 26.0;
+    float pSW = sdSegment(arenaPos, kSanctuaryCenter + vec2(-85.0, 48.0), vec2(40.0, 480.0)) + (nBig - 0.5) * 26.0;
+
+    float mainPath = min(min(pN, pS), min(pW, pE));
+    float diagPath = min(pNE, pSW);
+    float pathW = 28.0 + (nMid - 0.5) * 16.0;
+
+    if (mainPath < pathW || diagPath < pathW * 0.78) {
+        float edge = clamp(min(mainPath / pathW, diagPath / (pathW * 0.78)), 0.0, 1.0);
         matId = MAT_DIRT;
-        float edge = smoothstep(0.03, 0.10, pathField);
-        shade = uint(clamp((0.40 + 0.36 * (1.0 - edge) + 0.24 * grain) * 255.0, 0.0, 255.0));
-        aux = uint(clamp((0.30 + 0.70 * nFine) * 255.0, 0.0, 255.0));
+        shade = uint(clamp((0.34 + 0.40 * (1.0 - edge) + 0.22 * grain) * 255.0, 0.0, 255.0));
+        aux   = uint(clamp((0.26 + 0.65 * nFine) * 255.0, 0.0, 255.0));
+
+        // Scattered weathered ancient flagstones along the 4 cardinal paths near the sanctuary!
+        if (rC > 116.0 && rC < 305.0 && mainPath < 22.0) {
+            vec2 tileP = floor(arenaPos / vec2(17.0, 13.0));
+            vec2 tileF = fract(arenaPos / vec2(17.0, 13.0));
+            float tRnd = hashFloat(uvec3(ivec2(tileP) + 200, 13u));
+            float keepProb = mix(0.72, 0.18, clamp((rC - 116.0) / 185.0, 0.0, 1.0));
+            if (tRnd < keepProb && tileF.x > 0.12 && tileF.x < 0.88 && tileF.y > 0.14 && tileF.y < 0.86) {
+                matId = MAT_STONE_TILE;
+                float bevel = (1.0 - tileF.y) * 0.24 + (1.0 - tileF.x) * 0.16;
+                shade = uint(clamp((0.36 + 0.34 * tRnd + bevel + 0.12 * grain) * 255.0, 0.0, 255.0));
+                aux   = 40u;
+            }
+        }
     }
 
-    // Forest water puddles (extinguish fire into steam & reflect glowing embers!)
-    vec2 p1 = (arenaPos - vec2(uParams.arenaWidth * 0.45, uParams.arenaHeight * 0.80)) / vec2(46.0, 20.0);
-    vec2 p2 = (arenaPos - vec2(uParams.arenaWidth * 0.56, uParams.arenaHeight * 0.28)) / vec2(40.0, 18.0);
-    float puddleD = min(length(p1), length(p2)) + (nMid - 0.5) * 0.36;
-    if (puddleD < 0.90) {
-        matId = MAT_WATER;
-        float depth = clamp(1.0 - puddleD / 0.90, 0.0, 1.0);
-        shade = uint(clamp((0.36 + 0.50 * depth + 0.14 * grain) * 255.0, 0.0, 255.0));
-        aux = uint(clamp(depth * 255.0, 0.0, 255.0));
+    // 3. Central Open Circular Ancient Sanctuary Plaza (flush with grass, r <= 118 u!)
+    if (rC < 121.0) {
+        // Organic outer mossy rim around the stone circle
+        float rimN = (nMid - 0.5) * 4.5;
+        if (rC < 118.0 + rimN) {
+            bool isSeam = false;
+            float ringW = 19.0;
+            float ringIdx = floor(rC / ringW);
+            float ringF   = fract(rC / ringW);
+            float segCount = (ringIdx < 1.5) ? 8.0 : ((ringIdx < 3.5) ? 16.0 : ((ringIdx < 5.5) ? 24.0 : 32.0));
+            float segAngle = (angC + 3.14159265) / 6.2831853 * segCount + mod(ringIdx, 2.0) * 0.5;
+            float segIdx = floor(segAngle);
+            float segF   = fract(segAngle);
+
+            float radialSeam = abs(ringF - 0.5);
+            float angSeam    = abs(segF - 0.5);
+            float slabRnd = hashFloat(uvec3(uint(ringIdx) + 10u, uint(segIdx) + 100u, 53u));
+
+            // Cracked/moss-invaded joints
+            if (radialSeam > 0.455 || angSeam > (0.470 - 0.012 / max(ringIdx, 1.0))) {
+                isSeam = true;
+            }
+            // ~13% of outer slabs broken away to moss & clover
+            bool brokenSlab = (rC > 44.0 && slabRnd < 0.13 && nMid > 0.48);
+
+            if (brokenSlab || isSeam) {
+                matId = (isSeam && rC < 96.0 && nFine < 0.45) ? MAT_DIRT : MAT_MOSS;
+                shade = uint(clamp((0.28 + 0.48 * nFine + 0.18 * grain) * 255.0, 0.0, 255.0));
+                aux   = uint(clamp(nMid * 200.0, 0.0, 200.0));
+            } else {
+                matId = MAT_STONE_TILE;
+                // Directional bevel baked into shade (bright upper-left edges!)
+                float bevel = (0.5 - ringF) * 0.22 + (0.5 - segF) * 0.16;
+                shade = uint(clamp((0.40 + 0.28 * slabRnd + bevel + 0.12 * grain) * 255.0, 0.0, 255.0));
+                aux   = uint(clamp((0.18 + 0.25 * nFine) * 255.0, 0.0, 120.0));
+
+                // Central worn old-gold 8-point Solar Emblem (r < 37 u)!
+                if (rC < 37.0) {
+                    float starAng = abs(fract((angC + 3.14159265) / (6.2831853 / 8.0)) - 0.5) * 2.0;
+                    float rayLen = mix(35.0, 16.0, starAng);
+                    bool inSunRing = (abs(rC - 13.5) < 2.2) || (rC < 8.5);
+                    bool inSunRay  = (rC >= 13.0 && rC <= rayLen && abs(rC - rayLen) < 4.5);
+                    bool inOuterRim = (abs(rC - 35.5) < 1.8);
+                    if ((inSunRing || inSunRay || inOuterRim) && nFine > 0.20) {
+                        aux = 220u; // old-gold inlaid stone flag!
+                        shade = uint(clamp((0.62 + 0.22 * (1.0 - rC / 38.0) + 0.12 * grain) * 255.0, 0.0, 255.0));
+                    }
+                }
+
+                // Carved Arcane Rune Ring (r in 87..105 u): 16 crisp pixel-glyphs!
+                if (rC > 87.0 && rC < 105.0) {
+                    float rLocal = (rC - 87.0) / 18.0; // 0..1 across rune ring
+                    float aSector = fract((angC + 3.14159265) / (6.2831853 / 16.0));
+                    uint glyphId = uint(floor((angC + 3.14159265) / (6.2831853 / 16.0))) & 15u;
+                    vec2 g = vec2(aSector - 0.5, rLocal - 0.5) * vec2(2.6, 2.2);
+                    // Crisp stylized geometric rune strokes per sector
+                    bool spine = (abs(g.x) < 0.13 && abs(g.y) < 0.62);
+                    bool cross1 = (abs(g.y - 0.22) < 0.13 && abs(g.x) < 0.45);
+                    bool diag1  = (abs(g.x - g.y * 0.7) < 0.13 && abs(g.y) < 0.55);
+                    bool diag2  = (abs(g.x + g.y * 0.7) < 0.13 && abs(g.y) < 0.55);
+                    bool foot   = (abs(g.y + 0.36) < 0.12 && abs(g.x) < 0.40);
+                    bool glyphHit = false;
+                    uint pat = glyphId & 3u;
+                    if (pat == 0u)      glyphHit = spine || cross1 || foot;
+                    else if (pat == 1u) glyphHit = spine || diag1;
+                    else if (pat == 2u) glyphHit = diag1 || diag2;
+                    else                glyphHit = spine || cross1 || diag2;
+
+                    if (glyphHit && abs(g.x) < 0.52 && abs(g.y) < 0.66) {
+                        matId = MAT_RUNE;
+                        heat  = 64u; // gentle ambient arcane glow, surges on magic!
+                        shade = 195u;
+                        aux   = uint(glyphId * 16u);
+                    }
+                }
+            }
+        }
     }
 
-    // Lush bushes near edges (flammable!)
-    float edgeDist = min(min(arenaPos.x, uParams.arenaWidth - arenaPos.x),
-                         min(arenaPos.y, uParams.arenaHeight - arenaPos.y));
-    float cornerWave = fbm(arenaPos * 0.025 + vec2(41.0, 19.0));
-    if (edgeDist < 34.0 + cornerWave * 24.0 && matId == MAT_GRASS && nMid > 0.50) {
-        matId = MAT_BUSH;
-        shade = uint(clamp((0.28 + 0.56 * nFine + 0.16 * grain) * 255.0, 0.0, 255.0));
+    // 4. Connected Waterfall Pool + Shallow Walkable Stream + Lower-Right Pool!
+    float dWater = evalWaterSdf(arenaPos);
+    if (dWater < 11.5) {
+        if (dWater < 0.0) {
+            // Check for a couple of natural stepping stones across the stream (east path crossing!)
+            float st1 = length(arenaPos - vec2(636.0, 266.0));
+            float st2 = length(arenaPos - vec2(654.0, 272.0));
+            float st3 = length(arenaPos - vec2(490.0, 126.0));
+            if (st1 < 7.5 || st2 < 6.8 || st3 < 7.2) {
+                matId = MAT_STONE_TILE;
+                shade = uint(clamp((0.46 + 0.30 * grain) * 255.0, 0.0, 255.0));
+                aux   = 30u;
+            } else {
+                matId = MAT_WATER;
+                float depth01 = clamp(-dWater / 26.0, 0.0, 1.0);
+                // Submerged pebble variation in shade, water depth in aux
+                float peb = valueNoise(floor(arenaPos / 3.2) * 0.65 + vec2(8.3, 4.1));
+                shade = uint(clamp((0.30 + 0.52 * peb + 0.16 * grain) * 255.0, 0.0, 255.0));
+                aux   = uint(clamp(depth01 * 255.0, 0.0, 255.0));
+                // White frothy aeration right under the waterfall plunge & mini-step!
+                float dPlunge = length(arenaPos - vec2(238.0, 74.0));
+                float dStep   = length(arenaPos - vec2(648.0, 355.0));
+                if (dPlunge < 28.0) {
+                    heat = uint(clamp((1.0 - dPlunge / 28.0) * 165.0, 0.0, 180.0));
+                } else if (dStep < 16.0) {
+                    heat = uint(clamp((1.0 - dStep / 16.0) * 125.0, 0.0, 150.0));
+                }
+            }
+        } else {
+            // Wet shoreline mud & river pebbles (anchored, never blown away by explosions!)
+            if (matId != MAT_STONE_TILE && matId != MAT_RUNE) {
+                matId = (dWater < 5.5) ? MAT_SHORE : ((nFine > 0.56) ? MAT_MOSS : MAT_SHORE);
+                float wet = 1.0 - clamp(dWater / 11.5, 0.0, 1.0);
+                shade = uint(clamp((0.28 + 0.36 * (1.0 - wet) + 0.24 * grain) * 255.0, 0.0, 255.0));
+                aux   = uint(clamp(wet * 255.0, 0.0, 255.0));
+            }
+        }
     }
 
-    // Decorative skulls & scattered bones on the clearing floor (matching Option 1 preview!)
-    vec2 skullPos[3] = vec2[3](
-        vec2(uParams.arenaWidth * 0.14, uParams.arenaHeight * 0.46),
-        vec2(uParams.arenaWidth * 0.78, uParams.arenaHeight * 0.16),
-        vec2(uParams.arenaWidth * 0.74, uParams.arenaHeight * 0.80)
+    // 5. Localized Waterfall Rocky Outcrop Base (upper-left outer corner ONLY)
+    float isFallsFace = 0.0;
+    float outcropH = evalWaterfallOutcropH(arenaPos, isFallsFace);
+    if (outcropH > 0.0) {
+        if (isFallsFace > 0.5) {
+            matId = MAT_WATER;
+            heat  = 175u;
+            shade = uint(clamp((0.65 + 0.30 * grain) * 255.0, 0.0, 255.0));
+            aux   = 90u;
+        } else {
+            matId = MAT_CLIFF;
+            shade = uint(clamp((0.30 + 0.45 * nMid + 0.20 * grain) * 255.0, 0.0, 255.0));
+            aux   = uint(clamp(nFine * 255.0, 0.0, 255.0));
+        }
+    }
+
+    // 6. Soft Woodland Undergrowth & Ferns ONLY around the outer corners/trees (open 360°!)
+    if (matId == MAT_GRASS) {
+        float minTreeD = 999.0;
+        for (int i = 0; i < 10; ++i) {
+            minTreeD = min(minTreeD, length(arenaPos - kGladeTreePos[i]));
+        }
+        if (minTreeD < 92.0 && nMid > 0.44) {
+            matId = (nFine > 0.42) ? MAT_BUSH : MAT_MOSS;
+            shade = uint(clamp((0.22 + 0.50 * nFine + 0.18 * grain) * 255.0, 0.0, 255.0));
+        }
+    }
+
+    // 7. Two subtle ancient skulls resting in the outer clearing grass
+    vec2 skullPos[2] = vec2[2](
+        vec2(uParams.arenaWidth * 0.14, uParams.arenaHeight * 0.72),
+        vec2(uParams.arenaWidth * 0.84, uParams.arenaHeight * 0.18)
     );
-    for (int s = 0; s < 3; ++s) {
+    for (int s = 0; s < 2; ++s) {
         vec2 sp = floor((arenaPos - skullPos[s]) / 1.4) * 1.4;
         float cranium = length(sp * vec2(1.0, 1.15) - vec2(0.0, -2.0));
         float jaw = length(sp * vec2(1.35, 1.1) - vec2(0.0, 5.0));
         float eyeL = length(sp - vec2(-3.0, -0.5));
         float eyeR = length(sp - vec2( 3.0, -0.5));
         float nose = length(sp - vec2(0.0, 2.2));
-        if (cranium < 8.2 || jaw < 5.2) {
+        if (cranium < 7.8 || jaw < 4.8) {
             matId = MAT_SKULL;
-            bool hollow = (eyeL < 2.1 || eyeR < 2.1 || nose < 1.3);
-            shade = hollow ? 28u : uint(clamp((0.68 + 0.25 * (1.0 - cranium / 9.0) + 0.07 * grain) * 255.0, 0.0, 255.0));
+            bool hollow = (eyeL < 2.0 || eyeR < 2.0 || nose < 1.2);
+            shade = hollow ? 24u : uint(clamp((0.64 + 0.25 * (1.0 - cranium / 8.5) + 0.08 * grain) * 255.0, 0.0, 255.0));
             aux = hollow ? 0u : 220u;
         }
     }
 
     uint packed = packCell(matId, heat, shade, aux, 0u);
-    imageStore(uSand0, coord, uvec4(packed, 0u, 0u, 0u));
-    imageStore(uSand1, coord, uvec4(packed, 0u, 0u, 0u));
+    imageStore(uSand0,      coord, uvec4(packed, 0u, 0u, 0u));
+    imageStore(uSand1,      coord, uvec4(packed, 0u, 0u, 0u));
+    imageStore(uGroundBase, coord, uvec4(packed, 0u, 0u, 0u));
 }

@@ -62,40 +62,45 @@ void drawFireballIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     dl->AddCircleFilled({center.x + size * 0.16f, center.y}, r * 0.36f, coreCol);
 }
 
-void drawVolleyIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
+void drawArcaneShiftIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     const float a = ready ? 1.0f : 0.45f;
-    const ImU32 glowCol = ImGui::GetColorU32(ImVec4(1.00f, 0.48f, 0.08f, a));
-    const ImU32 coreCol = ImGui::GetColorU32(ImVec4(1.00f, 0.92f, 0.50f, a));
+    const ImU32 auraCol = ImGui::GetColorU32(ImVec4(0.18f, 0.72f, 0.98f, a));
+    const ImU32 coreCol = ImGui::GetColorU32(ImVec4(0.76f, 0.96f, 1.00f, a));
 
-    const ImVec2 origin{center.x - size * 0.26f, center.y};
-    for (int i = -2; i <= 2; ++i) {
-        const float ang = static_cast<float>(i) * 0.32f;
-        const float len = size * (0.48f - 0.03f * std::abs(static_cast<float>(i)));
-        const ImVec2 tip{origin.x + std::cos(ang) * len, origin.y + std::sin(ang) * len};
-        const ImVec2 mid{origin.x + std::cos(ang) * (len * 0.55f), origin.y + std::sin(ang) * (len * 0.55f)};
-        dl->AddLine(origin, tip, glowCol, 3.6f);
-        dl->AddLine(mid, tip, coreCol, 2.0f);
-        dl->AddCircleFilled(tip, 3.0f, coreCol);
-    }
-    dl->AddCircleFilled(origin, 4.5f, glowCol);
+    // Ghost trail circle + crisp forward arcane blink chevron
+    dl->AddCircle({center.x - size * 0.22f, center.y}, size * 0.14f, auraCol, 18, 2.0f);
+    dl->AddLine({center.x - size * 0.18f, center.y}, {center.x + size * 0.18f, center.y}, auraCol, 4.0f);
+    dl->AddLine({center.x - size * 0.08f, center.y}, {center.x + size * 0.20f, center.y}, coreCol, 2.0f);
+    ImVec2 arrow[3] = {
+        {center.x + size * 0.34f, center.y},
+        {center.x + size * 0.08f, center.y - size * 0.22f},
+        {center.x + size * 0.08f, center.y + size * 0.22f},
+    };
+    dl->AddTriangleFilled(arrow[0], arrow[1], arrow[2], auraCol);
+    dl->AddCircleFilled({center.x + size * 0.16f, center.y}, size * 0.08f, coreCol);
 }
 
-void drawFlashIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
+void drawLolFlashIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     const float a = ready ? 1.0f : 0.45f;
-    const ImU32 burstCol = ImGui::GetColorU32(ImVec4(0.95f, 0.92f, 0.14f, a));
-    const ImU32 hotCol   = ImGui::GetColorU32(ImVec4(1.00f, 1.00f, 0.78f, a));
+    const ImU32 goldCol = ImGui::GetColorU32(ImVec4(0.98f, 0.86f, 0.14f, a));
+    const ImU32 hotCol  = ImGui::GetColorU32(ImVec4(1.00f, 0.99f, 0.82f, a));
 
-    constexpr int kSpikes = 10;
-    ImVec2 pts[kSpikes * 2];
-    for (int i = 0; i < kSpikes * 2; ++i) {
-        const float ang = static_cast<float>(i) * (3.14159265f / static_cast<float>(kSpikes)) - 0.4f;
-        const float rad = (i % 2 == 0) ? size * 0.36f : size * 0.15f;
-        pts[i] = {center.x + std::cos(ang) * rad, center.y + std::sin(ang) * rad};
+    // Iconic LoL-style radiant 4-point golden diamond starburst + secondary diagonal rays
+    for (int k = 0; k < 2; ++k) {
+        const float rot = (k == 0) ? 0.0f : 0.785398f;
+        const float rLong = size * (k == 0 ? 0.40f : 0.25f);
+        const float rMid  = size * (k == 0 ? 0.11f : 0.08f);
+        ImVec2 pts[8];
+        for (int i = 0; i < 8; ++i) {
+            const float ang = rot + static_cast<float>(i) * (3.14159265f * 0.25f);
+            const float rad = (i % 2 == 0) ? rLong : rMid;
+            pts[i] = {center.x + std::cos(ang) * rad, center.y + std::sin(ang) * rad};
+        }
+        for (int i = 0; i < 8; ++i) {
+            dl->AddTriangleFilled(center, pts[i], pts[(i + 1) % 8], (k == 0) ? goldCol : hotCol);
+        }
     }
-    for (int i = 0; i < kSpikes * 2; ++i) {
-        dl->AddTriangleFilled(center, pts[i], pts[(i + 1) % (kSpikes * 2)], burstCol);
-    }
-    dl->AddCircleFilled(center, size * 0.14f, hotCol);
+    dl->AddCircleFilled(center, size * 0.12f, hotCol);
 }
 
 void drawChaosIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
@@ -135,8 +140,8 @@ void drawSkillSlot(
     dl->AddRectFilled(topLeft, botRight, bgCol, 4.0f);
 
     if (iconKind == 0) drawFireballIcon(dl, center, boxSize, ready);
-    else if (iconKind == 1) drawVolleyIcon(dl, center, boxSize, ready);
-    else if (iconKind == 2) drawFlashIcon(dl, center, boxSize, ready);
+    else if (iconKind == 1) drawArcaneShiftIcon(dl, center, boxSize, ready);
+    else if (iconKind == 2) drawLolFlashIcon(dl, center, boxSize, ready);
     else drawChaosIcon(dl, center, boxSize, ready);
 
     if (!ready && cooldownMax > 0.001f) {
@@ -506,26 +511,28 @@ HudActions drawGameHudAndProfiler(
         bgDl->AddText(uiFont, 14.0f, {bpos.x + 1, bpos.y + 1}, IM_COL32(0, 0, 0, 200), subBuf);
         bgDl->AddText(uiFont, 14.0f, bpos, IM_COL32(244, 212, 108, 240), subBuf);
 
-        // Heart Milestone / Extra Life / Awakened Status Pill right under score!
+        // Heart Milestone / Extra Lives Status Pill right under score!
         {
-            char statusBuf[96];
+            char statusBuf[112];
             ImU32 statusCol = IM_COL32(220, 225, 232, 220);
             ImU32 pillBg    = IM_COL32(10, 16, 26, 175);
-            if (world.isAwakened()) {
-                std::snprintf(statusBuf, sizeof(statusBuf), "DESPERTAR ACTIVO  |  Q Rebote  |  R 15s  |  E 4s Invuln");
-                statusCol = IM_COL32(95, 235, 255, 255);
-                pillBg    = IM_COL32(8, 28, 44, 205);
-            } else if (world.extraLives() > 0) {
-                std::snprintf(statusBuf, sizeof(statusBuf), "VIDA EXTRA ACTIVA  (Segunda Oportunidad)");
-                statusCol = IM_COL32(255, 92, 128, 255);
-                pillBg    = IM_COL32(42, 10, 20, 205);
-            } else if (world.heartPickup().active) {
-                std::snprintf(statusBuf, sizeof(statusBuf), "CORAZON EN LA ARENA! Recogelo para ganar 1 vida");
+            const std::uint32_t nextH = world.nextHeartScore();
+            if (world.heartPickup().active) {
+                if (world.extraLives() > 0) {
+                    std::snprintf(statusBuf, sizeof(statusBuf), "CORAZON EN LA ARENA!  |  Vidas extra: x%d", world.extraLives());
+                } else {
+                    std::snprintf(statusBuf, sizeof(statusBuf), "CORAZON EN LA ARENA! Recogelo para ganar 1 vida");
+                }
                 statusCol = IM_COL32(255, 115, 140, 255);
                 pillBg    = IM_COL32(52, 12, 22, 215);
+            } else if (world.extraLives() > 0) {
+                std::snprintf(statusBuf, sizeof(statusBuf), "VIDAS EXTRA: x%d  |  Proximo Corazon: %u / %u",
+                              world.extraLives(), world.score(), nextH);
+                statusCol = IM_COL32(255, 92, 128, 255);
+                pillBg    = IM_COL32(42, 10, 20, 205);
             } else {
-                std::snprintf(statusBuf, sizeof(statusBuf), "Corazon a los %u pts  (%u / %u)",
-                              cfg.heartScoreThreshold, std::min(world.score(), cfg.heartScoreThreshold), cfg.heartScoreThreshold);
+                std::snprintf(statusBuf, sizeof(statusBuf), "Proximo Corazon a los %u pts  (%u / %u)",
+                              nextH, std::min(world.score(), nextH), nextH);
                 statusCol = IM_COL32(225, 180, 188, 215);
             }
             const ImVec2 stSz = uiFont->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, statusBuf);
@@ -590,17 +597,17 @@ HudActions drawGameHudAndProfiler(
             }
         }
 
-        // Bottom-center 4-Skill Ability Bar (Q, W, E, R Chaos)
+        // Bottom-center 4-Skill Ability Bar (Q, E, F Flash LoL, R Chaos)
         const float boxSize = std::clamp(disp.y * 0.088f, 58.0f, 78.0f);
         const float gap = 12.0f;
         const float totalW = boxSize * 4.0f + gap * 3.0f;
         const float startX = disp.x * 0.5f - totalW * 0.5f;
         const float y = disp.y - boxSize - 18.0f;
 
-        // Invulnerability countdown bar directly above ability bar when E (4s) or Revive invuln is active!
+        // Revive safety invulnerability countdown bar directly above ability bar!
         if (p.invulnTimer > 0.22f) {
-            const float maxBar = world.isAwakened() ? cfg.awakenedEInvulnDuration : 1.65f;
-            const float frac = std::clamp(p.invulnTimer / std::max(0.1f, maxBar), 0.0f, 1.0f);
+            constexpr float maxBar = 1.65f;
+            const float frac = std::clamp(p.invulnTimer / maxBar, 0.0f, 1.0f);
             const float barW = 210.0f;
             const float barH = 16.0f;
             const ImVec2 bMin{disp.x * 0.5f - barW * 0.5f, y - 28.0f};
@@ -614,8 +621,8 @@ HudActions drawGameHudAndProfiler(
         }
 
         drawSkillSlot(bgDl, {startX, y}, boxSize, core::KeyBindings::keyName(settings.keys.castQ), p.qCooldownLeft, cfg.qCooldown, 0);
-        drawSkillSlot(bgDl, {startX + boxSize + gap, y}, boxSize, core::KeyBindings::keyName(settings.keys.castW), p.wCooldownLeft, cfg.wCooldown, 1);
-        drawSkillSlot(bgDl, {startX + (boxSize + gap) * 2.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castE), p.eCooldownLeft, cfg.eCooldown, 2);
+        drawSkillSlot(bgDl, {startX + boxSize + gap, y}, boxSize, core::KeyBindings::keyName(settings.keys.castE), p.eCooldownLeft, cfg.eCooldown, 1);
+        drawSkillSlot(bgDl, {startX + (boxSize + gap) * 2.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castF), p.fCooldownLeft, cfg.fCooldown, 2);
         drawSkillSlot(bgDl, {startX + (boxSize + gap) * 3.0f, y}, boxSize, core::KeyBindings::keyName(settings.keys.castR), p.rCooldownLeft, world.activeRCooldownMax(), 3);
 
         // Subtle FPS chip top-right
@@ -832,7 +839,7 @@ HudActions drawGameHudAndProfiler(
                 ImGui::PopStyleColor(3);
 
                 ImGui::Spacing();
-                drawCenteredText(ImGui::GetFont(), 13.0f, "Click derecho: Mover  |  F1: GPU Profiler", ImVec4(0.62f, 0.70f, 0.78f, 0.78f));
+                drawCenteredText(ImGui::GetFont(), 13.0f, "WASD o Click der.: Mover  |  Q/E/F/R  |  F1: Profiler", ImVec4(0.62f, 0.70f, 0.78f, 0.78f));
             } else if (state.menuScreen == MenuScreen::Leaderboard) {
                 // === TOP 10 LEADERBOARD SUBMENU ===
                 if (drawLeaderboardContent(state, actions, titleFont, "<  VOLVER AL MENU")) {
@@ -845,17 +852,20 @@ HudActions drawGameHudAndProfiler(
                 ImGui::Separator();
                 ImGui::Spacing();
 
+                drawCenteredText(ImGui::GetFont(), 13.0f, "Movimiento: WASD (suelta para frenar) o Click Derecho", ImVec4(0.66f, 0.82f, 0.94f, 0.92f));
+                ImGui::Spacing();
+
                 if (ImGui::BeginTable("##Keybinds", 2, ImGuiTableFlags_SizingStretchProp)) {
                     ImGui::TableSetupColumn("Accion", ImGuiTableColumnFlags_WidthStretch);
                     ImGui::TableSetupColumn("Tecla", ImGuiTableColumnFlags_WidthFixed, 154.0f);
 
-                    drawRebindRow("Bola de Fuego",       settings.keys.castQ,          RebindAction::CastQ,          state);
-                    drawRebindRow("Abanico",             settings.keys.castW,          RebindAction::CastW,          state);
-                    drawRebindRow("Destello / Flash",    settings.keys.castE,          RebindAction::CastE,          state);
-                    drawRebindRow("Caos Ultimate (30s)", settings.keys.castR,          RebindAction::CastR,          state);
-                    drawRebindRow("Detenerse (Stop)",    settings.keys.stopMove,       RebindAction::StopMove,       state);
-                    drawRebindRow("Hitboxes",            settings.keys.toggleHitboxes, RebindAction::ToggleHitboxes, state);
-                    drawRebindRow("Mutear Audio",        settings.keys.toggleMute,     RebindAction::ToggleMute,     state);
+                    drawRebindRow("Bola de Fuego",          settings.keys.castQ,          RebindAction::CastQ,          state);
+                    drawRebindRow("Destello Arcano",        settings.keys.castE,          RebindAction::CastE,          state);
+                    drawRebindRow("Flash Instantaneo (LoL)",settings.keys.castF,          RebindAction::CastF,          state);
+                    drawRebindRow("Caos Ultimate (30s)",    settings.keys.castR,          RebindAction::CastR,          state);
+                    drawRebindRow("Detener Click Der.",     settings.keys.stopMove,       RebindAction::StopMove,       state);
+                    drawRebindRow("Hitboxes",               settings.keys.toggleHitboxes, RebindAction::ToggleHitboxes, state);
+                    drawRebindRow("Mutear Audio",           settings.keys.toggleMute,     RebindAction::ToggleMute,     state);
                     ImGui::EndTable();
                 }
 
@@ -982,8 +992,8 @@ HudActions drawGameHudAndProfiler(
                 char stats[128];
                 std::snprintf(stats, sizeof(stats), "Puntuacion: %u   |   Tiempo: %s", world.score(), timeBuf);
                 drawCenteredText(ImGui::GetFont(), 18.0f, stats, ImVec4(1.0f, 0.96f, 0.85f, 1.0f));
-                std::snprintf(stats, sizeof(stats), "%s  |  Rocas: %u  |  Mejor: %u",
-                              game::difficultyLabel(world.difficulty()), world.rocksBrokenTotal(), world.bestScore());
+                std::snprintf(stats, sizeof(stats), "%s  |  Mejor: %u",
+                              game::difficultyLabel(world.difficulty()), world.bestScore());
                 drawCenteredText(ImGui::GetFont(), 14.5f, stats, ImVec4(0.76f, 0.82f, 0.88f, 0.92f));
 
                 ImGui::Spacing();
@@ -1041,8 +1051,8 @@ HudActions drawGameHudAndProfiler(
                         engine.simWidth(), engine.simHeight(),
                         static_cast<double>(engine.simWidth()) * engine.simHeight() / 1e6,
                         engine.fluidWidth(), engine.fluidHeight());
-            ImGui::Text("NPCs: %zu | Rocas: %zu | ValErr: %u",
-                        world.npcs().size(), world.rocks().size(), engine.validationErrors());
+            ImGui::Text("NPCs: %zu | Agua: %.0f%% | ValErr: %u",
+                        world.npcs().size(), world.waterFillFraction() * 100.0f, engine.validationErrors());
 
             ImGui::SeparatorText("Vulkan Timestamp Queries (ms)");
             auto passBar = [&](const char* label, float ms) {
@@ -1123,7 +1133,6 @@ HudActions drawGameHudAndProfiler(
             }
             ImGui::SliderFloat("Player Hitbox", &world.configMut().playerRadius, 8.0f, 24.0f);
             ImGui::SliderFloat("Q Hitbox", &world.configMut().qRadius, 6.0f, 22.0f);
-            ImGui::SliderInt("Rock HP", &world.configMut().rockMaxHp, 1, 15);
         }
         ImGui::End();
     }

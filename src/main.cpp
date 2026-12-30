@@ -27,6 +27,9 @@ struct CliOptions {
     bool startChaos{false};
     bool forceWindowed{false};
     std::string dbPathOverride;
+    std::string dumpFramePath;
+    std::string dumpAtlasPath;
+    std::string demoScene; // "", "evap", "refill", "flash"
 };
 
 CliOptions parseArgs(int argc, char** argv) {
@@ -52,6 +55,13 @@ CliOptions parseArgs(int argc, char** argv) {
             opts.enableValidation = false;
         } else if (std::strcmp(argv[i], "--db") == 0 && i + 1 < argc) {
             opts.dbPathOverride = argv[++i];
+        } else if (std::strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) {
+            opts.dumpFramePath = argv[++i];
+        } else if (std::strcmp(argv[i], "--dump-atlas") == 0 && i + 1 < argc) {
+            opts.dumpAtlasPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--demo-scene") == 0 && i + 1 < argc) {
+            opts.demoScene = argv[++i];
+            opts.forceWindowed = true;
         }
     }
     return opts;
@@ -61,8 +71,8 @@ void assignRebind(sandshot::core::KeyBindings& keys, sandshot::ui::RebindAction 
     using sandshot::ui::RebindAction;
     switch (action) {
         case RebindAction::CastQ:          keys.castQ = sc; break;
-        case RebindAction::CastW:          keys.castW = sc; break;
         case RebindAction::CastE:          keys.castE = sc; break;
+        case RebindAction::CastF:          keys.castF = sc; break;
         case RebindAction::CastR:          keys.castR = sc; break;
         case RebindAction::StopMove:       keys.stopMove = sc; break;
         case RebindAction::ToggleHitboxes: keys.toggleHitboxes = sc; break;
@@ -162,6 +172,16 @@ int main(int argc, char** argv) {
     if (cli.startChaos) {
         world.setGodMode(true);
         world.tryCastR();
+    }
+    if (!cli.demoScene.empty()) {
+        world.setGodMode(true);
+        if (cli.demoScene == "evap" || cli.demoScene == "refill") {
+            // Move player near upper stream and detonate R to showcase water evaporation & waterfall refill
+            world.tryCastF({545.0f, 165.0f});
+            world.tryCastR();
+        } else if (cli.demoScene == "flash") {
+            world.tryCastF({650.0f, 210.0f});
+        }
     }
 
     bool wasAlive = world.isAlive();
@@ -272,8 +292,8 @@ int main(int argc, char** argv) {
                         settings.save();
                     } else if (!hudState.showMainMenu && !io.WantCaptureKeyboard) {
                         if (sc == settings.keys.castQ)    frameInput.castQ = true;
-                        if (sc == settings.keys.castW)    frameInput.castW = true;
                         if (sc == settings.keys.castE)    frameInput.castE = true;
+                        if (sc == settings.keys.castF)    frameInput.castF = true;
                         if (sc == settings.keys.castR)    frameInput.castR = true;
                         if (sc == settings.keys.stopMove) frameInput.stopMove = true;
                         if (sc == settings.keys.restart ||
@@ -310,6 +330,18 @@ int main(int argc, char** argv) {
         frameInput.cursorWorld = engine.screenToArena(mx, my, world.config().width, world.config().height);
         frameInput.rightClickHeld = !hudState.showMainMenu && !io.WantCaptureMouse && ((mouseBtns & SDL_BUTTON_RMASK) != 0);
 
+        // WASD direct movement (works alongside right-click mouse movement; releasing WASD stops immediately!)
+        const bool kbBlocked = hudState.showMainMenu || io.WantCaptureKeyboard || io.WantTextInput ||
+                               hudState.editingAlias || hudState.needsInitialAlias ||
+                               (hudState.rebinding != sandshot::ui::RebindAction::None);
+        if (!kbBlocked) {
+            const bool* kb = SDL_GetKeyboardState(nullptr);
+            if (kb[SDL_SCANCODE_W]) frameInput.moveAxis.y -= 1.0f;
+            if (kb[SDL_SCANCODE_S]) frameInput.moveAxis.y += 1.0f;
+            if (kb[SDL_SCANCODE_A]) frameInput.moveAxis.x -= 1.0f;
+            if (kb[SDL_SCANCODE_D]) frameInput.moveAxis.x += 1.0f;
+        }
+
         if (!hudState.showMainMenu) {
             if (world.godMode() || hudState.chaosLoop) {
                 runUsedPractice = true;
@@ -335,8 +367,8 @@ int main(int argc, char** argv) {
                 sandshot::game::InputState stepIn = frameInput;
                 if (appliedOnce) {
                     stepIn.castQ = false;
-                    stepIn.castW = false;
                     stepIn.castE = false;
+                    stepIn.castF = false;
                     stepIn.castR = false;
                     stepIn.stopMove = false;
                     stepIn.rightClickPressed = false;
@@ -345,7 +377,7 @@ int main(int argc, char** argv) {
                 accumulator -= kFixedDt;
                 appliedOnce = true;
             }
-            if (!appliedOnce && (frameInput.castQ || frameInput.castW || frameInput.castE ||
+            if (!appliedOnce && (frameInput.castQ || frameInput.castE || frameInput.castF ||
                                  frameInput.castR || frameInput.stopMove || frameInput.rightClickPressed)) {
                 world.step(0.0001f, frameInput);
             }
@@ -377,11 +409,26 @@ int main(int argc, char** argv) {
             accumulator = 0.0;
         }
 
-        // Play procedural stereo-panned SFX
+        // Play procedural stereo-panned SFX & track purely visual cast pose state for the sprite atlas!
+        static std::uint32_t sCastSkill = 0u;
+        static float sCastTimer = 0.0f;
+        static float sCastDur = 0.18f;
+        static sandshot::game::Vec2 sPrevRenderPlayerPos = world.player().pos;
+        static float sMovingSmooth = 0.0f;
+
+        sCastTimer = std::max(0.0f, sCastTimer - static_cast<float>(rawDt));
         const auto audioCues = world.consumeAudioCues();
         for (const auto& cue : audioCues) {
             const float pan = (cue.pos.x / std::max(1.0f, world.config().width)) * 2.0f - 1.0f;
             sound.play(cue.kind, pan, cue.gain);
+            if (cue.kind == sandshot::game::AudioCueKind::CastQ) {
+                sCastSkill = 1u; sCastDur = 0.18f; sCastTimer = 0.18f;
+            } else if (cue.kind == sandshot::game::AudioCueKind::CastR) {
+                sCastSkill = 3u; sCastDur = 0.38f; sCastTimer = 0.38f;
+            } else if (cue.kind == sandshot::game::AudioCueKind::CastE ||
+                       cue.kind == sandshot::game::AudioCueKind::CastF) {
+                sCastSkill = 0u; sCastTimer = 0.0f;
+            }
         }
 
         // Pack GPU buffers from authoritative CPU state
@@ -436,13 +483,31 @@ int main(int argc, char** argv) {
         gpuEntities.clear();
         {
             const auto& p = world.player();
+            const float moveStep = std::hypot(p.pos.x - sPrevRenderPlayerPos.x, p.pos.y - sPrevRenderPlayerPos.y);
+            sPrevRenderPlayerPos = p.pos;
+            if (moveStep > 0.06f && moveStep < 65.0f) {
+                sMovingSmooth = 0.10f;
+            } else {
+                sMovingSmooth = std::max(0.0f, sMovingSmooth - static_cast<float>(rawDt));
+            }
+            const bool isMoving = (sMovingSmooth > 0.0f) && !hudState.showMainMenu;
+            const bool isCasting = (p.castAnimTimer > 0.0f) || (sCastTimer > 0.0f);
+            const float castProg01 = (sCastTimer > 0.0f && sCastDur > 1e-4f)
+                ? std::clamp(1.0f - (sCastTimer / sCastDur), 0.0f, 1.0f)
+                : 0.0f;
+            const std::uint32_t castProgBits = static_cast<std::uint32_t>(std::round(castProg01 * 15.0f)) & 15u;
+
             sandshot::sim::GpuEntity ge{};
             ge.pos = p.pos;
             ge.facing = p.facing;
             ge.radius = p.radius;
             ge.animPhase = p.animPhase;
             ge.kind = 0u;
-            ge.flags = (p.castAnimTimer > 0.0f ? 1u : 0u) | (p.invulnTimer > 0.0f ? 2u : 0u);
+            ge.flags = (isCasting ? 1u : 0u)
+                     | (p.invulnTimer > 0.0f ? 2u : 0u)
+                     | ((isCasting ? (sCastSkill & 3u) : 0u) << 2u)
+                     | (castProgBits << 4u)
+                     | (isMoving ? 256u : 0u);
             gpuEntities.push_back(ge);
         }
         for (const auto& npc : world.npcs()) {
@@ -453,6 +518,7 @@ int main(int argc, char** argv) {
             ge.radius = npc.radius;
             ge.animPhase = npc.animPhase;
             ge.kind = 1u;
+            ge.flags = (npc.id % 3u) | (((npc.id * 37u) & 63u) << 2u) | (npc.inWater ? 256u : 0u);
             gpuEntities.push_back(ge);
         }
         for (const auto& proj : world.projectiles()) {
@@ -463,8 +529,8 @@ int main(int argc, char** argv) {
             ge.facing = (vlen > 1e-4f) ? (proj.vel / vlen) : sandshot::game::Vec2{1.0f, 0.0f};
             ge.radius = proj.radius;
             ge.animPhase = proj.age;
-            ge.kind = (proj.kind == sandshot::game::SkillKind::FireballQ) ? 2u : 3u;
-            ge.flags = (proj.hasBounced ? 1u : 0u) | (proj.castShadow ? 0u : 2u);
+            ge.kind = 2u;
+            ge.flags = (proj.castShadow ? 0u : 2u);
             gpuEntities.push_back(ge);
         }
         if (world.heartPickup().active && gpuEntities.size() < sandshot::vk::VulkanEngine::kMaxEntities) {
@@ -519,6 +585,10 @@ int main(int argc, char** argv) {
         params.playerAwakened = world.isAwakened() ? 1u : 0u;
         params.heartGrabPos = world.player().heartGrabPos;
         params.heartGrabAlpha = std::clamp(world.player().heartGrabAnimTimer / 1.30f, 0.0f, 1.0f);
+        params.lolFlashOriginPos = world.player().lolFlashOriginPos;
+        params.lolFlashDestPos = world.player().lolFlashDestPos;
+        params.lolFlashAlpha = std::clamp(world.player().lolFlashTimer / 0.46f, 0.0f, 1.0f);
+        params.fRange = world.config().fMaxRange;
 
         const float shake = world.screenShake();
         if (shake > 0.001f) {
@@ -594,6 +664,12 @@ int main(int argc, char** argv) {
 
         ++renderedFrames;
         if (cli.smokeFrames > 0 && renderedFrames >= cli.smokeFrames) {
+            if (!cli.dumpFramePath.empty()) {
+                engine.dumpOutputToPpm(cli.dumpFramePath);
+            }
+            if (!cli.dumpAtlasPath.empty()) {
+                engine.dumpSpriteAtlasToPpm(cli.dumpAtlasPath);
+            }
             const auto& t = engine.gpuTimings();
             std::cout << "=== Sandshot 2.5D Vulkan 1.3 GPU Report (" << renderedFrames << " frames) ===\n"
                       << "GPU:                 " << engine.gpuName() << "\n"

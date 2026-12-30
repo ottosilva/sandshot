@@ -25,8 +25,8 @@ inline const char* difficultyLabel(Difficulty d) {
 
 enum class SkillKind : std::uint8_t {
     FireballQ = 0,
-    VolleyW = 1,
-    FlashE = 2,
+    FlashE = 1,
+    FlashF = 2,
     ChaosR = 3,
 };
 
@@ -48,6 +48,8 @@ enum class VisualEventKind : std::uint32_t {
     HeartPickup = 14,
     ReviveExplosion = 15,
     RicochetTrail = 16,
+    LolFlash = 17,
+    WaterEvaporate = 18,
 };
 
 enum class AudioCueKind : std::uint8_t {
@@ -67,6 +69,8 @@ enum class AudioCueKind : std::uint8_t {
     ReviveExplosion = 13,
     RicochetQ = 14,
     HeartSpawn = 15,
+    CastF = 16,
+    WaterSteam = 17,
 };
 
 struct AudioCue {
@@ -100,50 +104,38 @@ struct ArenaConfig {
     float qRange{700.0f};
     float qSplashRadius{26.0f};
 
-    // W: Volley fan of projectiles
-    float wCooldown{2.50f};
-    float wSpeed{590.0f};
-    float wRadius{8.5f};
-    float wRange{480.0f};
-    int wCount{5};
-    float wSpreadRadians{0.60f};
-
-    // E: Flash / Arcane Shift
+    // E: Arcane Shift blink
     float eCooldown{4.00f};
     float eMaxRange{180.0f};
     float eInvulnDuration{0.15f};
 
-    // R: Chaos Ultimate Explosion (30s base CD -> 15s when Awakened!)
+    // F: Instant LoL-style Flash blink
+    float fCooldown{9.00f};
+    float fMaxRange{210.0f};
+    float fInvulnDuration{0.15f};
+
+    // R: Chaos Ultimate Explosion (evaporates water in blast radius)
     float rCooldown{30.0f};
-    float rAwakenedCooldown{15.0f};
     float rBlastRadius{265.0f};
     float rInvulnDuration{0.28f};
-    int rRockDamage{4};
 
-    // Second Wind / Heart Milestone
-    std::uint32_t heartScoreThreshold{30};
+    // Heart Milestone (spawns every 50 accumulated kills; grants 1 extra life + electric revive blast)
+    std::uint32_t heartScoreInterval{50};
     float heartPickupRadius{28.0f};
-    float awakenedEInvulnDuration{4.0f};
-    float awakenedSpeedMult{1.12f};
-    float awakenedQSpeedMult{1.12f};
-    float awakenedQRadiusMult{1.15f};
-    float qBounceRange{480.0f};
 
-    // Destructible rocks
-    int rockMaxHp{3};
-    int rockWaveCount{5};
-    float rockRespawnDelay{1.35f};
+    // Water wading slow for NPCs passing through wet water
+    float waterNpcSlowMult{0.72f};
 
-    // NPC wave & cadence tuning
-    float npcBaseSpeed{88.0f};
-    float npcMaxSpeed{165.0f};
+    // NPC wave & cadence tuning (smoother late-game curve)
+    float npcBaseSpeed{84.0f};
+    float npcMaxSpeed{144.0f};
     float npcRadius{13.5f};
-    float baseSpawnInterval{1.80f};
-    float minSpawnInterval{0.42f};
-    float npcMinSpawnDist{380.0f};
+    float baseSpawnInterval{1.95f};
+    float minSpawnInterval{0.82f};
+    float npcMinSpawnDist{385.0f};
     float npcSpawnOffscreen{24.0f};
-    float pairChance{0.24f};
-    int maxActiveNpcs{18};
+    float pairChance{0.14f};
+    int maxActiveNpcs{12};
 };
 
 struct Player {
@@ -163,6 +155,11 @@ struct Player {
     Vec2 flashGhostPos{480.0f, 270.0f};
     float flashGhostTimer{0.0f};
 
+    // LoL-style F Flash visual starburst state
+    Vec2 lolFlashOriginPos{480.0f, 270.0f};
+    Vec2 lolFlashDestPos{480.0f, 270.0f};
+    float lolFlashTimer{0.0f};
+
     // Chaos R shockwave ring visual state
     Vec2 chaosRingPos{480.0f, 270.0f};
     float chaosRingTimer{0.0f};
@@ -176,8 +173,8 @@ struct Player {
     float heartGrabAnimTimer{0.0f};
 
     float qCooldownLeft{0.0f};
-    float wCooldownLeft{0.0f};
     float eCooldownLeft{0.0f};
+    float fCooldownLeft{0.0f};
     float rCooldownLeft{0.0f};
 };
 
@@ -198,6 +195,7 @@ struct Npc {
     float speed{100.0f};
     float animPhase{0.0f};
     float stepAccum{0.0f};
+    bool inWater{false};
 };
 
 struct Projectile {
@@ -209,8 +207,6 @@ struct Projectile {
     float radius{10.0f};
     float distanceLeft{600.0f};
     float age{0.0f};
-    int bouncesLeft{0};
-    bool hasBounced{false};
     bool castShadow{true};
 };
 
@@ -225,11 +221,12 @@ struct VisualEvent {
 
 struct InputState {
     Vec2 cursorWorld{480.0f, 270.0f};
+    Vec2 moveAxis{0.0f, 0.0f};
     bool rightClickHeld{false};
     bool rightClickPressed{false};
     bool castQ{false};
-    bool castW{false};
     bool castE{false};
+    bool castF{false};
     bool castR{false};
     bool stopMove{false};
     bool restart{false};
@@ -238,7 +235,7 @@ struct InputState {
 struct HitboxDebug {
     Vec2 center{0.0f, 0.0f};
     float radius{0.0f};
-    std::uint32_t category{0}; // 0=player, 1=npc, 2=Q, 3=W, 4=rock
+    std::uint32_t category{0}; // 0=player, 1=npc, 2=Q, 5=heart
 };
 
 } // namespace sandshot::game

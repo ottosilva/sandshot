@@ -76,6 +76,8 @@ public:
     void setVsync(bool enabled);
     void setQualityPreset(int presetIndex, const std::vector<game::RockObstacle>& rocks);
     void resetTerrain(const std::vector<game::RockObstacle>& rocks);
+    bool dumpOutputToPpm(const std::string& path);
+    bool dumpSpriteAtlasToPpm(const std::string& path);
 
     // Maps SDL window pixel coordinates into logical arena coordinates (960x540)
     game::Vec2 screenToArena(float mx, float my, float arenaW, float arenaH) const;
@@ -114,6 +116,7 @@ private:
     void createSimResources(std::uint32_t simW, std::uint32_t simH, std::uint32_t fluidW, std::uint32_t fluidH);
     void destroySimResources();
     void updateDescriptorSets();
+    void bakeSpriteAtlas();
 
     AllocatedImage createImage2D(std::uint32_t w, std::uint32_t h, VkFormat fmt, VkImageUsageFlags usage);
     void destroyImage(AllocatedImage& img);
@@ -198,6 +201,7 @@ private:
 
     // Simulation GPU images & buffers
     AllocatedImage m_sandImg[2];
+    AllocatedImage m_groundBaseImg{};
     AllocatedImage m_particleOverlayImg{};
     AllocatedImage m_velImg[2];
     AllocatedImage m_dyeImg[2];
@@ -208,6 +212,8 @@ private:
     AllocatedImage m_hdrImg{};
     AllocatedImage m_bloomAImg{};
     AllocatedImage m_outputImg{};
+    AllocatedImage m_spriteAlbedoImg{};
+    AllocatedImage m_spriteNormalImg{};
     AllocatedBuffer m_particleSsbo{};
     VkSampler m_linearClampSampler{VK_NULL_HANDLE};
 
@@ -226,6 +232,7 @@ private:
     VkPipeline m_pipeFluidGradient{VK_NULL_HANDLE};
     VkPipeline m_pipeSandCa{VK_NULL_HANDLE};
     VkPipeline m_pipeParticles{VK_NULL_HANDLE};
+    VkPipeline m_pipeSpriteBake{VK_NULL_HANDLE};
     VkPipeline m_pipeComposite{VK_NULL_HANDLE};
     VkPipeline m_pipeBloomH{VK_NULL_HANDLE};
     VkPipeline m_pipeBloomV{VK_NULL_HANDLE};

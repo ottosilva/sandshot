@@ -3,7 +3,7 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// Vertical 9-Tap Gaussian Blur + HDR Bloom Combine + ACES Filmic Tone-Mapping + Subtle Vignette -> uOutput
+// Vertical 9-Tap Gaussian Blur + Dynamic Burst-Compressed Bloom + Hue-Preserving ACES -> uOutput
 const float kWeights[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
 
 vec3 acesToneMap(vec3 x) {
@@ -31,16 +31,22 @@ void main() {
         bloom += texture(sBloomA, clamp(uv - off, vec2(0.001), vec2(0.999))).rgb * kWeights[i];
     }
 
-    vec3 hdr = imageLoad(uHdr, coord).rgb + bloom * uParams.bloomIntensity;
+    // Proposal C dynamic bloom compression during massive R / Revive / Heart bursts!
+    float burstLoad = max(uParams.chaosRingAlpha, max(uParams.reviveAlpha, uParams.heartGrabAlpha * 0.7));
+    float effBloom = uParams.bloomIntensity * mix(1.0, 0.50, burstLoad);
 
-    // Subtle dark forest border vignette
-    vec2 vc = (uv - 0.5) * vec2(1.12, 1.0);
-    float vig = clamp(1.0 - dot(vc, vc) * 0.28, 0.76, 1.0);
+    vec3 hdr = imageLoad(uHdr, coord).rgb + bloom * effBloom;
+
+    // Gentle twilight woodland vignette framing the open 360° glade
+    vec2 vc = (uv - 0.5) * vec2(1.10, 1.0);
+    float vig = clamp(1.0 - dot(vc, vc) * 0.26, 0.78, 1.0);
     hdr *= vig;
 
-    vec3 mapped = acesToneMap(hdr * 1.24);
-    // Gamma encode to sRGB for UNORM swapchain presentation
-    vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
+    // Proposal B hue-preserving ACES mix (preserves deep ruby, vivid crimson, cobalt & warm orange!)
+    vec3 x = hdr * 1.12;
+    float pk = max(max(x.r, x.g), max(x.b, 1e-4));
+    vec3 mapped = mix(acesToneMap(x), (x / pk) * acesToneMap(vec3(pk)).r, 0.46);
 
+    vec3 srgb = pow(clamp(mapped, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
     imageStore(uOutput, coord, vec4(srgb, 1.0));
 }

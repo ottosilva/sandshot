@@ -75,6 +75,14 @@ struct alignas(16) GpuSimParams {
     glm::vec2 heartGrabPos{480.0f, 270.0f};
     float heartGrabAlpha{0.0f};
     float heartGrabPad{0.0f};
+
+    glm::vec2 lolFlashOriginPos{480.0f, 270.0f};
+    glm::vec2 lolFlashDestPos{480.0f, 270.0f};
+
+    float lolFlashAlpha{0.0f};
+    float fRange{210.0f};
+    float lolFlashPad0{0.0f};
+    float lolFlashPad1{0.0f};
 };
 static_assert(sizeof(GpuSimParams) % 16 == 0);
 

@@ -3,14 +3,18 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// Fused Half-Res HDR Bright Extraction + 9-Tap Horizontal Gaussian Blur (vulkan-sands pattern!)
+// Half-Res Emissive-Masked HDR Bright Extraction + 9-Tap Horizontal Gaussian Blur
+// Uses uHdr.a pure emissive mask (vulkan-sands bloomextractf) so non-emissive stone & armor never bleed glow!
 const float kWeights[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
 
 vec3 extractBright(vec2 uv) {
-    vec3 c = texture(sHdr, uv).rgb;
-    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    float knee = smoothstep(0.82, 1.45, lum);
-    return c * knee;
+    vec4 s = texture(sHdr, uv);
+    float lum = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
+    // Emissive pixels bloom cleanly above 0.75; non-emissive speculars require > 1.35!
+    float thrLo = mix(1.30, 0.72, s.a);
+    float thrHi = mix(1.95, 1.35, s.a);
+    float knee = smoothstep(thrLo, thrHi, lum);
+    return s.rgb * knee * mix(0.25, 1.0, s.a);
 }
 
 void main() {

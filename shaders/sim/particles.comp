@@ -3,14 +3,22 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-// 2.5D Voxel Particle System projected cleanly with the exact 2.5D tilted perspective camera!
-// Particle pos is in arena coordinates (0..960, 0..540) + height z >= 0!
-uint packOverlayPixel(vec3 rgb, float priority01) {
-    uint p = uint(clamp(priority01 * 255.0, 1.0, 255.0));
-    uint r = uint(clamp(rgb.r * 255.0, 0.0, 255.0));
-    uint g = uint(clamp(rgb.g * 255.0, 0.0, 255.0));
-    uint b = uint(clamp(rgb.b * 255.0, 0.0, 255.0));
-    return (p << 24u) | (r << 16u) | (g << 8u) | b;
+// ============================================================================
+// 2.5D Voxel Particle System with Depth-Y Packing (Proposal A) + Ambient Lane!
+// Overlay uint32 layout (highest depthY wins via imageAtomicMax!):
+//   bits 24..31: depthY quantized 1..255 (arenaY / arenaHeight)
+//   bits 21..23: emissiveGain (0..7 -> 0.5..2.3x HDR boost)
+//   bits 16..20: alpha5 (1..31 -> 0..1)
+//   bits  0..15: RGB565 (5b R, 6b G, 5b B)
+// ============================================================================
+uint packOverlayDepthPixel(vec3 rgb, float arenaY, float alpha01, float emissiveGain01) {
+    uint dy = uint(clamp((arenaY / max(uParams.arenaHeight, 1.0)) * 254.0 + 1.0, 1.0, 255.0));
+    uint em = uint(clamp(emissiveGain01 * 7.0 + 0.5, 0.0, 7.0));
+    uint al = uint(clamp(alpha01 * 31.0 + 0.5, 1.0, 31.0));
+    uint r5 = uint(clamp(rgb.r * 31.0 + 0.5, 0.0, 31.0));
+    uint g6 = uint(clamp(rgb.g * 63.0 + 0.5, 0.0, 63.0));
+    uint b5 = uint(clamp(rgb.b * 31.0 + 0.5, 0.0, 31.0));
+    return (dy << 24u) | (em << 21u) | (al << 16u) | (r5 << 11u) | (g6 << 5u) | b5;
 }
 
 void depositToSand(vec2 arenaPos, vec4 col, uint seed) {
@@ -20,19 +28,21 @@ void depositToSand(vec2 arenaPos, vec4 col, uint seed) {
 
     uint cur = (pc.srcParity == 0u) ? imageLoad(uSand0, sc).r : imageLoad(uSand1, sc).r;
     uint curMat = cellMat(cur);
-    if (curMat == MAT_CLIFF || curMat == MAT_SKULL) return;
+    if (curMat == MAT_CLIFF || curMat == MAT_SKULL || curMat == MAT_STONE_TILE || curMat == MAT_RUNE) return;
 
     uint depositMat = uint(col.a + 0.5);
     uint cell = cur;
     if (depositMat == MAT_ARMOR_SHARD) {
         uint isRed = (col.r > col.g * 1.45) ? 240u : 35u;
-        uint shade = uint(clamp(max(col.r, max(col.g, col.b)) * 240.0, 90.0, 255.0));
+        uint shade = uint(clamp(max(col.r, max(col.g, col.b)) * 220.0, 70.0, 235.0));
         cell = packCell(MAT_ARMOR_SHARD, 0u, shade, isRed, 0u);
+    } else if (depositMat == MAT_AMBER && curMat != MAT_WATER) {
+        cell = packCell(MAT_AMBER, 180u + (seed & 63u), 130u + ((seed >> 6u) & 110u), 180u, 0u);
     } else if (depositMat == MAT_EMBER && curMat != MAT_WATER) {
-        cell = packCell(MAT_EMBER, 175u + (seed & 63u), 200u, 180u, 0u);
+        uint auxTag = (col.b > col.r * 1.25) ? 254u : 180u;
+        cell = packCell(MAT_EMBER, 175u + (seed & 63u), 200u, auxTag, 0u);
     } else if (depositMat == MAT_ASH && curMat != MAT_WATER) {
-        // Settled voxel rock chunk!
-        uint shade = uint(clamp(col.g * 230.0, 60.0, 220.0));
+        uint shade = uint(clamp(col.g * 210.0, 50.0, 195.0));
         cell = packCell(MAT_ASH, 0u, shade, 100u, 0u);
     } else {
         return;
@@ -56,8 +66,49 @@ void main() {
     float r3 = float((h2 >> 16u) & 0xFFFFu) / 65536.0;
 
     if (pt.life <= 0.0) {
+        // Dedicated ambient lane (idx < 2048): fireflies, waterfall mist droplets & brazier embers!
+        // Never steals spawn budget from combat emitters!
+        if (idx < 2048u) {
+            if (r0 < 0.015) {
+                if (r3 < 0.36) {
+                    // Waterfall plunge mist droplets rising gently from the cascade
+                    pt.pos = vec2(220.0 + r1 * 36.0, 56.0 + r2 * 26.0);
+                    pt.vel = vec2(8.0 + 18.0 * r1, 10.0 + 14.0 * r2);
+                    pt.z = 2.0 + 14.0 * r3;
+                    pt.vz = 14.0 + 20.0 * r1;
+                    pt.maxLife = 0.65 + 0.55 * r2;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(0.68, 0.90, 0.96, 32.0); // 32 = waterfall mist
+                } else if (r3 < 0.72) {
+                    // Warm embers drifting upward from the 6 open perimeter braziers
+                    uint bi = (h2 >> 4u) % 6u;
+                    float a = r1 * 6.2831853;
+                    pt.pos = kBrazierPos[bi] + vec2(cos(a), sin(a)) * (3.5 * r2);
+                    pt.vel = vec2((r1 - 0.5) * 14.0, (r2 - 0.5) * 10.0);
+                    pt.z = 14.0 + 5.0 * r1;
+                    pt.vz = 18.0 + 26.0 * r2;
+                    pt.maxLife = 0.85 + 0.80 * r1;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(mix(vec3(1.0, 0.38, 0.05), vec3(1.0, 0.82, 0.22), r1), 33.0); // 33 = rising ember
+                } else {
+                    // Sparse twilight fireflies / golden pollen near the outer woodland edge
+                    pt.pos = vec2(r1 * uParams.arenaWidth, r2 * uParams.arenaHeight);
+                    // Keep sparse in the central combat circle for crystal readability
+                    if (length(pt.pos - kSanctuaryCenter) < 110.0) return;
+                    pt.vel = vec2((r0 - 0.0075) * 600.0, (r3 - 0.85) * 40.0);
+                    pt.z = 6.0 + 26.0 * r1;
+                    pt.vz = 0.0;
+                    pt.maxLife = 3.5 + 3.5 * r2;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(0.78, 0.92, 0.32, 31.0); // 31 = drifting firefly
+                }
+                particles[idx] = pt;
+            }
+            return;
+        }
+
         if (uParams.emitterCount > 0u) {
-            uint targetSpawns = clamp(uParams.particleCount / 60u, 350u, 2400u);
+            uint targetSpawns = clamp(uParams.particleCount / 60u, 350u, 2200u);
             uint stride = max(1u, uParams.particleCount / targetSpawns);
             if (((idx + uParams.frameIndex * 7919u) % stride) == 0u) {
                 uint eIdx = (h2 >> 8u) % uParams.emitterCount;
@@ -73,12 +124,12 @@ void main() {
 
                 if (e.kind == EV_FIREBALL_TRAIL) {
                     pt.pos = pArena;
-                    pt.vel = -e.dir * (30.0 + 70.0 * r2) + randDir * 44.0;
+                    pt.vel = -e.dir * (30.0 + 70.0 * r2) + randDir * 42.0;
                     pt.z = 11.0 + 6.0 * r3;
                     pt.vz = 15.0 + 38.0 * r2;
-                    pt.maxLife = 0.28 + 0.36 * r3;
+                    pt.maxLife = 0.28 + 0.34 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(1.0, 0.42, 0.06), vec3(1.0, 0.94, 0.48), r3), float(MAT_EMBER));
+                    pt.color = vec4(clamp(fireColour(0.25 + 0.65 * r3) * 0.72, 0.0, 1.0), float(MAT_EMBER));
                 } else if (e.kind == EV_VOLLEY_TRAIL) {
                     pt.pos = pArena;
                     pt.vel = -e.dir * (28.0 + 50.0 * r2) + randDir * 28.0;
@@ -86,61 +137,56 @@ void main() {
                     pt.vz = 10.0 + 26.0 * r2;
                     pt.maxLife = 0.22 + 0.25 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(1.0, 0.58, 0.12), vec3(1.0, 0.96, 0.62), r3), 0.0);
+                    pt.color = vec4(clamp(fireColour(0.45 + 0.45 * r3) * 0.74, 0.0, 1.0), 0.0);
                 } else if (e.kind == EV_FIREBALL_EXPLODE || e.kind == EV_PLAYER_HIT) {
                     pt.pos = pArena;
-                    pt.vel = randDir * (65.0 + 200.0 * r2);
+                    pt.vel = randDir * (65.0 + 195.0 * r2);
                     pt.z = 10.0 + 12.0 * r3;
-                    pt.vz = 55.0 + 115.0 * r2;
-                    pt.maxLife = 0.44 + 0.58 * r3;
+                    pt.vz = 55.0 + 110.0 * r2;
+                    pt.maxLife = 0.42 + 0.54 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(1.0, 0.25, 0.04), vec3(1.0, 0.96, 0.58), r3), float(MAT_EMBER));
+                    pt.color = vec4(clamp(fireColour(0.18 + 0.78 * r3) * 0.78, 0.0, 1.0), float(MAT_EMBER));
                 } else if (e.kind == EV_CHAOS_EXPLOSION) {
-                    // Towering Chaos R supernova shower!
+                    // Rich warm blackbody fire shower (no lemon-yellow washout!)
                     pt.pos = spawnArena + randDir * (e.radius * 0.65 * sqrt(r2));
-                    pt.vel = randDir * (120.0 + 340.0 * r2);
+                    pt.vel = randDir * (120.0 + 320.0 * r2);
                     pt.z = 8.0 + 18.0 * r1;
-                    pt.vz = 95.0 + 175.0 * r2;
-                    pt.maxLife = 0.65 + 0.78 * r3;
+                    pt.vz = 90.0 + 165.0 * r2;
+                    pt.maxLife = 0.58 + 0.72 * r3;
                     pt.life = pt.maxLife;
-                    vec3 c1 = vec3(1.0, 0.22, 0.10);
-                    vec3 c2 = vec3(1.0, 0.88, 0.24);
-                    pt.color = vec4(mix(c1, c2, r3), float(MAT_EMBER));
+                    pt.color = vec4(clamp(fireColour(0.15 + 0.75 * r3) * 0.76, 0.0, 1.0), float(MAT_EMBER));
                 } else if (e.kind == EV_REVIVE_EXPLOSION) {
-                    // Electric-Smoke Second Wind fountain: cyan-white lightning arcs + violet/smoke sparks!
                     pt.pos = spawnArena + randDir * (e.radius * 0.55 * sqrt(r2));
                     vec2 tang = vec2(-randDir.y, randDir.x);
-                    pt.vel = randDir * (135.0 + 330.0 * r2) + tang * (65.0 * (r1 - 0.5));
+                    pt.vel = randDir * (135.0 + 320.0 * r2) + tang * (65.0 * (r1 - 0.5));
                     pt.z = 10.0 + 24.0 * r1;
-                    pt.vz = 110.0 + 190.0 * r2;
-                    pt.maxLife = 0.70 + 0.85 * r3;
+                    pt.vz = 105.0 + 180.0 * r2;
+                    pt.maxLife = 0.65 + 0.80 * r3;
                     pt.life = pt.maxLife;
-                    if (r3 < 0.55) {
-                        pt.color = vec4(mix(vec3(0.22, 0.88, 1.0), vec3(0.92, 0.98, 1.0), r1), 0.0);
-                    } else if (r3 < 0.85) {
-                        pt.color = vec4(vec3(0.65, 0.35, 1.0), 0.0);
+                    if (r3 < 0.60) {
+                        pt.color = vec4(mix(vec3(0.14, 0.82, 1.0), vec3(0.84, 0.96, 1.0), r1), float(MAT_EMBER));
+                    } else if (r3 < 0.86) {
+                        pt.color = vec4(vec3(0.45, 0.32, 0.98), 0.0);
                     } else {
-                        pt.color = vec4(vec3(1.0, 0.92, 0.35), float(MAT_EMBER));
+                        pt.color = vec4(vec3(1.0, 0.86, 0.28), float(MAT_EMBER));
                     }
                 } else if (e.kind == EV_RICOCHET_TRAIL) {
                     pt.pos = pArena;
-                    pt.vel = -e.dir * (40.0 + 75.0 * r2) + randDir * 45.0;
+                    pt.vel = -e.dir * (40.0 + 75.0 * r2) + randDir * 42.0;
                     pt.z = 12.0 + 5.0 * r3;
                     pt.vz = 18.0 + 40.0 * r2;
-                    pt.maxLife = 0.24 + 0.30 * r3;
+                    pt.maxLife = 0.24 + 0.28 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(0.25, 0.92, 1.0), vec3(1.0, 0.96, 0.62), r3), 0.0);
+                    pt.color = vec4(mix(vec3(0.18, 0.88, 1.0), vec3(0.88, 0.98, 1.0), r3), float(MAT_EMBER));
                 } else if (e.kind == EV_HEART_SPAWN) {
-                    // Rising ruby-gold beacon motes continuously lifting off the floating Heart!
                     pt.pos = spawnArena + randDir * (e.radius * (0.25 + 0.65 * r2));
                     pt.vel = randDir * (14.0 + 34.0 * r2);
                     pt.z = 6.0 + 16.0 * r1;
                     pt.vz = 68.0 + 95.0 * r2;
                     pt.maxLife = 0.55 + 0.55 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(1.0, 0.16, 0.42), vec3(1.0, 0.94, 0.45), r3), 0.0);
+                    pt.color = vec4(mix(vec3(0.95, 0.10, 0.32), vec3(1.0, 0.84, 0.30), r3), 0.0);
                 } else if (e.kind == EV_HEART_PICKUP) {
-                    // Glorious soaring spiral fountain of golden & ruby voxel sparkles!
                     pt.pos = spawnArena + randDir * (e.radius * 0.45 * sqrt(r2));
                     vec2 tang = vec2(-randDir.y, randDir.x);
                     pt.vel = randDir * (95.0 + 230.0 * r2) + tang * 85.0;
@@ -148,39 +194,39 @@ void main() {
                     pt.vz = 115.0 + 185.0 * r2;
                     pt.maxLife = 0.72 + 0.78 * r3;
                     pt.life = pt.maxLife;
-                    vec3 cGold = vec3(1.0, 0.92, 0.36);
-                    vec3 cRose = vec3(1.0, 0.24, 0.52);
-                    vec3 cPure = vec3(1.0, 0.98, 0.88);
+                    vec3 cGold = vec3(1.0, 0.86, 0.28);
+                    vec3 cRose = vec3(0.96, 0.14, 0.42);
+                    vec3 cPure = vec3(1.0, 0.95, 0.84);
                     pt.color = vec4((r3 < 0.48) ? cGold : ((r3 < 0.80) ? cRose : cPure), 0.0);
                 } else if (e.kind == EV_NPC_DEATH) {
-                    // Shattering 2.5D white/crimson voxel armor chunks!
+                    // Bronze-steel plates, dark iron & vivid crimson cloth/crest shards!
                     pt.pos = pArena;
                     pt.vel = randDir * (55.0 + 180.0 * r2) + e.dir * 75.0 * r3;
                     pt.z = 6.0 + 18.0 * r1;
                     pt.vz = 65.0 + 125.0 * r2;
                     pt.maxLife = 0.58 + 0.66 * r3;
                     pt.life = pt.maxLife;
-                    if (r3 < 0.48) {
-                        pt.color = vec4(vec3(0.88, 0.91, 0.96) * (0.76 + 0.24 * r1), float(MAT_ARMOR_SHARD));
+                    if (r3 < 0.44) {
+                        pt.color = vec4(mix(vec3(0.55, 0.44, 0.34), vec3(0.76, 0.62, 0.44), r1), float(MAT_ARMOR_SHARD));
                     } else if (r3 < 0.78) {
-                        pt.color = vec4(vec3(0.98, 0.16, 0.16), float(MAT_ARMOR_SHARD));
+                        pt.color = vec4(vec3(0.92, 0.12, 0.14), float(MAT_ARMOR_SHARD));
                     } else {
-                        pt.color = vec4(vec3(1.0, 0.74, 0.18), float(MAT_EMBER));
+                        pt.color = vec4(vec3(1.0, 0.62, 0.14), float(MAT_EMBER));
                     }
                 } else if (e.kind == EV_ROCK_DESTROY) {
-                    // Exploding stepped voxel stone & moss rubble!
+                    // Shattered rune monolith: stone blocks + emerald moss + glittering amber crystal shards!
                     pt.pos = pArena;
                     pt.vel = randDir * (55.0 + 195.0 * r2);
                     pt.z = 4.0 + 20.0 * r1;
                     pt.vz = 75.0 + 145.0 * r2;
                     pt.maxLife = 0.62 + 0.72 * r3;
                     pt.life = pt.maxLife;
-                    if (r3 < 0.68) {
-                        pt.color = vec4(vec3(0.45, 0.49, 0.53) * (0.65 + 0.55 * r1), float(MAT_ASH));
-                    } else if (r3 < 0.88) {
-                        pt.color = vec4(vec3(0.24, 0.42, 0.16), float(MAT_ASH));
+                    if (r3 < 0.52) {
+                        pt.color = vec4(vec3(0.42, 0.40, 0.38) * (0.65 + 0.50 * r1), float(MAT_ASH));
+                    } else if (r3 < 0.72) {
+                        pt.color = vec4(vec3(0.18, 0.38, 0.16), float(MAT_ASH));
                     } else {
-                        pt.color = vec4(vec3(1.0, 0.68, 0.20), float(MAT_EMBER));
+                        pt.color = vec4(mix(vec3(1.0, 0.52, 0.08), vec3(1.0, 0.88, 0.30), r1), float(MAT_AMBER));
                     }
                 } else if (e.kind == EV_ROCK_SPAWN) {
                     pt.pos = spawnArena + randDir * (e.radius * (0.55 + 0.45 * r2));
@@ -189,7 +235,30 @@ void main() {
                     pt.vz = 55.0 + 95.0 * r2;
                     pt.maxLife = 0.45 + 0.45 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(0.48, 0.36, 0.24), vec3(0.55, 0.60, 0.62), r3), 0.0);
+                    pt.color = vec4(mix(vec3(0.42, 0.34, 0.24), vec3(0.48, 0.52, 0.54), r3), 0.0);
+                } else if (e.kind == EV_LOL_FLASH) {
+                    // Crisp golden-white LoL Flash starburst sparks at both origin & destination!
+                    vec2 ptBase = (r3 < 0.45) ? e.prevPos : e.pos;
+                    pt.pos = ptBase + randDir * (e.radius * 0.34 * sqrt(r2));
+                    vec2 tang = vec2(-randDir.y, randDir.x);
+                    pt.vel = randDir * (120.0 + 185.0 * r2) + tang * (45.0 * (r1 - 0.5));
+                    pt.z = 10.0 + 16.0 * r3;
+                    pt.vz = 45.0 + 95.0 * r1;
+                    pt.maxLife = 0.28 + 0.34 * r3;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(mix(vec3(1.0, 0.90, 0.26), vec3(1.0, 1.0, 0.94), r1), 0.0);
+                } else if (e.kind == EV_WATER_EVAPORATE) {
+                    // Rising white steam puffs ONLY over the evaporated water channel!
+                    vec2 steamPos = e.pos + randDir * (e.radius * sqrt(r2));
+                    if (evalWaterSdf(steamPos) < 6.0) {
+                        pt.pos = steamPos;
+                        pt.vel = randDir * (18.0 + 48.0 * r2);
+                        pt.z = 3.0 + 12.0 * r1;
+                        pt.vz = 42.0 + 78.0 * r3;
+                        pt.maxLife = 0.65 + 0.85 * r2;
+                        pt.life = pt.maxLife;
+                        pt.color = vec4(mix(vec3(0.76, 0.86, 0.92), vec3(0.96, 0.98, 1.0), r1), 32.0);
+                    }
                 } else if (e.kind == EV_FLASH_ORIGIN || e.kind == EV_FLASH_DEST) {
                     pt.pos = spawnArena + randDir * (e.radius * 0.42);
                     vec2 tang = vec2(-randDir.y, randDir.x);
@@ -198,7 +267,10 @@ void main() {
                     pt.vz = 35.0 + 75.0 * r1;
                     pt.maxLife = 0.36 + 0.40 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(1.0, 0.92, 0.16), vec3(1.0, 1.0, 0.82), r3), 0.0);
+                    vec3 fc = (uParams.playerAwakened != 0u)
+                        ? mix(vec3(0.25, 0.88, 1.0), vec3(0.95, 0.98, 1.0), r3)
+                        : mix(vec3(1.0, 0.84, 0.16), vec3(1.0, 0.98, 0.78), r3);
+                    pt.color = vec4(fc, 0.0);
                 } else if (e.kind == EV_ROCK_HIT || e.kind == EV_VOLLEY_HIT) {
                     pt.pos = pArena;
                     pt.vel = randDir * (55.0 + 140.0 * r2) + e.dir * 55.0;
@@ -206,18 +278,17 @@ void main() {
                     pt.vz = 45.0 + 85.0 * r2;
                     pt.maxLife = 0.32 + 0.36 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(0.98, 0.65, 0.22), vec3(0.72, 0.76, 0.82), r3 * 0.55), 0.0);
-                } else if (e.kind == EV_FOOTSTEP && r3 < 0.35) {
+                    pt.color = vec4(mix(vec3(0.96, 0.58, 0.16), vec3(0.68, 0.70, 0.74), r3 * 0.55), 0.0);
+                } else if (e.kind == EV_FOOTSTEP && r3 < 0.30) {
                     pt.pos = pArena;
-                    pt.vel = e.dir * 22.0 + randDir * 16.0;
+                    pt.vel = e.dir * 20.0 + randDir * 14.0;
                     pt.z = 2.0;
-                    pt.vz = 16.0 + 20.0 * r2;
-                    pt.maxLife = 0.22 + 0.20 * r3;
+                    pt.vz = 15.0 + 18.0 * r2;
+                    pt.maxLife = 0.20 + 0.18 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(vec3(0.56, 0.46, 0.32), 0.0);
+                    pt.color = vec4(vec3(0.42, 0.36, 0.26), 0.0);
                 }
 
-                // Only write to VRAM when a dead particle actually spawned (saves >95% SSBO write bandwidth!)
                 if (pt.life > 0.0) {
                     particles[idx] = pt;
                 }
@@ -226,30 +297,50 @@ void main() {
         return;
     }
 
-    // Integrate live 2.5D particle in arena space + Navier-Stokes vortex advection!
+    // Integrate live 2.5D particle + Navier-Stokes advection
     pt.life -= dt;
     vec2 fuv = clamp(pt.pos / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
     vec2 fluidVel = texture(sVel0, fuv).xy;
 
-    pt.vel += fluidVel * 22.0 * dt;
-    pt.vel *= pow(0.20, dt);
-    pt.pos += pt.vel * dt;
-
-    pt.vz -= 340.0 * dt;
-    pt.z += pt.vz * dt;
-    if (pt.z <= 0.0) {
-        pt.z = 0.0;
-        if (abs(pt.vz) > 24.0) {
-            pt.vz = -pt.vz * 0.42;
-            pt.vel *= 0.62;
+    bool isAmbient = (pt.color.a > 30.0);
+    if (isAmbient) {
+        pt.vel += fluidVel * 14.0 * dt;
+        pt.vel *= pow(0.35, dt);
+        pt.pos += pt.vel * dt;
+        if (pt.color.a < 31.5) {
+            // Firefly gentle sine hover
+            pt.vz = 5.5 * sin(uParams.time * 1.8 + float(idx) * 1.3);
+            pt.z = clamp(pt.z + pt.vz * dt, 4.0, 38.0);
+        } else if (pt.color.a < 32.5) {
+            // Waterfall mist light gravity
+            pt.vz -= 45.0 * dt;
+            pt.z = max(1.0, pt.z + pt.vz * dt);
         } else {
-            pt.vz = 0.0;
-            pt.vel *= 0.72;
-            if (pt.color.a > 0.5 && pt.life < pt.maxLife * 0.58) {
-                depositToSand(pt.pos, pt.color, h);
-                pt.life = 0.0;
-                particles[idx] = pt;
-                return;
+            // Brazier ember rises gently
+            pt.z += pt.vz * dt;
+            pt.vz *= pow(0.55, dt);
+        }
+    } else {
+        pt.vel += fluidVel * 22.0 * dt;
+        pt.vel *= pow(0.20, dt);
+        pt.pos += pt.vel * dt;
+
+        pt.vz -= 340.0 * dt;
+        pt.z += pt.vz * dt;
+        if (pt.z <= 0.0) {
+            pt.z = 0.0;
+            if (abs(pt.vz) > 24.0) {
+                pt.vz = -pt.vz * 0.42;
+                pt.vel *= 0.62;
+            } else {
+                pt.vz = 0.0;
+                pt.vel *= 0.72;
+                if (pt.color.a > 0.5 && pt.life < pt.maxLife * 0.58) {
+                    depositToSand(pt.pos, pt.color, h);
+                    pt.life = 0.0;
+                    particles[idx] = pt;
+                    return;
+                }
             }
         }
     }
@@ -262,7 +353,6 @@ void main() {
 
     particles[idx] = pt;
 
-    // Project (arenaPos, z) through exact 2.5D perspective camera into uParticleOverlay!
     if (pt.life > 0.0) {
         float lifeFrac = clamp(pt.life / max(pt.maxLife, 0.01), 0.0, 1.0);
         float invD;
@@ -270,23 +360,26 @@ void main() {
         ivec2 dim = ivec2(uParams.simWidth, uParams.simHeight);
         ivec2 drawCoord = ivec2(suv * vec2(dim));
         if (drawCoord.x >= 0 && drawCoord.y >= 0 && drawCoord.x < dim.x && drawCoord.y < dim.y) {
-            float prio = clamp(0.18 + lifeFrac * 0.52 + clamp(pt.z / 38.0, 0.0, 0.30), 0.05, 1.0);
-            vec3 c = pt.color.rgb * (0.48 + 0.52 * lifeFrac);
-            uint packed = packOverlayPixel(c, prio);
-            // Read-before-atomic avoids hardware L2 atomic contention when many explosion sparks overlap!
+            float fade = isAmbient ? (sin(lifeFrac * 3.14159265) * 0.85) : (0.55 + 0.45 * lifeFrac);
+            float emGain = 0.25;
+            if (isAmbient) {
+                emGain = (pt.color.a > 32.5) ? 0.65 : ((pt.color.a < 31.5) ? 0.55 : 0.15);
+            } else if (pt.color.r > 0.78 || pt.color.b > 0.80) {
+                emGain = 0.75;
+            }
+            vec3 c = clamp(pt.color.rgb * (0.52 + 0.48 * lifeFrac), 0.0, 1.0);
+            uint packed = packOverlayDepthPixel(c, pt.pos.y, fade, emGain);
             if (imageLoad(uParticleOverlay, drawCoord).r < packed) {
                 imageAtomicMax(uParticleOverlay, drawCoord, packed);
             }
 
-            // Adaptive voxel cube splat: 1x1 on low-res (<960w), 2x2 on 540p-1080p, 3x3 fresh on 1440p
             int rad = 0;
-            if (uParams.simWidth >= 2560u && lifeFrac > 0.55) {
-                rad = 2;
-            } else if (uParams.simWidth >= 960u && lifeFrac > 0.34) {
-                rad = 1;
+            if (!isAmbient) {
+                if (uParams.simWidth >= 2560u && lifeFrac > 0.55) rad = 2;
+                else if (uParams.simWidth >= 960u && lifeFrac > 0.36) rad = 1;
             }
             if (rad > 0) {
-                uint subPack = packOverlayPixel(c * 0.86, prio * 0.88);
+                uint subPack = packOverlayDepthPixel(c * 0.86, pt.pos.y, fade * 0.85, emGain * 0.85);
                 for (int dy = 0; dy <= rad; ++dy) {
                     for (int dx = 0; dx <= rad; ++dx) {
                         if (dx == 0 && dy == 0) continue;

@@ -86,6 +86,7 @@ set(SANDSHOT_SHADER_FILES
     sim/fluid_gradient.comp
     sim/sand_ca.comp
     sim/particles.comp
+    render/sprite_bake.comp
     render/composite.comp
     render/bloom_h.comp
     render/bloom_v.comp
@@ -159,3 +160,16 @@ target_compile_options(score_db_tests PRIVATE
     $<$<BOOL:${SANDSHOT_WERROR}>:-Werror>
 )
 add_test(NAME score_db_tests COMMAND score_db_tests)
+
+# --- Unit tests for ArenaWorld gameplay mechanics (CPU-only, headless) ---
+add_executable(gameplay_tests
+    tests/gameplay_test.cpp
+    src/game/world.cpp
+)
+target_include_directories(gameplay_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(gameplay_tests PRIVATE glm::glm)
+target_compile_options(gameplay_tests PRIVATE
+    -Wall -Wextra -Wpedantic
+    $<$<BOOL:${SANDSHOT_WERROR}>:-Werror>
+)
+add_test(NAME gameplay_tests COMMAND gameplay_tests)

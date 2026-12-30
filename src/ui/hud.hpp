@@ -14,8 +14,8 @@ namespace sandshot::ui {
 enum class RebindAction : int {
     None = -1,
     CastQ = 0,
-    CastW = 1,
-    CastE = 2,
+    CastE = 1,
+    CastF = 2,
     CastR = 3,
     StopMove = 4,
     ToggleHitboxes = 5,

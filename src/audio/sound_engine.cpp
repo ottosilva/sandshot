@@ -528,6 +528,66 @@ std::vector<float> synthRicochetQ(float sr) {
     return buf;
 }
 
+// 16. F Instant LoL-style Flash: iconic sharp photonic snap + bright ascending golden chime + clean spatial whoosh!
+std::vector<float> synthCastF(float sr) {
+    auto buf = makeClip(0.36f);
+    NoiseGen rng{0x9F0Fu};
+    SvfFilter filtSnap{}, filtAir{};
+    float phPunch = 0.0f, phC1 = 0.0f, phC2 = 0.0f, phC3 = 0.0f;
+
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+
+        // Instant photonic teleport snap right on t = 0..14ms (380 -> 110 Hz crisp pop)
+        const float fPunch = 110.0f + 280.0f * std::exp(-t * 85.0f);
+        phPunch += kTwoPi * fPunch / sr;
+        const float punch = std::sin(phPunch) * std::exp(-t * 42.0f) * 0.72f;
+
+        // Signature bright golden summoner flash shimmer (E6 + B6 + E7 rising swiftly into crystalline sparkle)
+        const float glide = 1.0f + 0.14f * (1.0f - std::exp(-t * 45.0f));
+        phC1 += kTwoPi * (1318.5f * glide) / sr;
+        phC2 += kTwoPi * (1975.5f * glide) / sr;
+        phC3 += kTwoPi * (2637.0f * glide) / sr;
+        const float shimmerEnv = std::min(1.0f, t / 0.0025f) * std::exp(-t * 10.5f);
+        const float shimmer = (std::sin(phC1) * 0.48f + std::sin(phC2) * 0.34f + std::sin(phC3) * 0.24f) * shimmerEnv;
+
+        // High-frequency photonic crack / zip ("PSH-SHING!")
+        const float n = rng.next();
+        float lp1, bp1, hp1, lp2, bp2, hp2;
+        filtSnap.step(n, 2200.0f + 3600.0f * std::exp(-t * 28.0f), 2.1f, sr, lp1, bp1, hp1);
+        filtAir.step(n, 820.0f + 3400.0f * std::exp(-t * 9.5f), 1.3f, sr, lp2, bp2, hp2);
+
+        const float snap = (bp1 * 0.85f + hp1 * 0.65f) * std::min(1.0f, t / 0.001f) * std::exp(-t * 36.0f);
+        const float air  = (bp2 * 0.62f + hp2 * 0.28f) * std::min(1.0f, t / 0.008f) * std::exp(-t * 10.0f);
+
+        buf[i] = softSat(punch + shimmer * 0.92f + snap * 0.95f + air * 0.62f, 1.35f);
+    }
+    normalizePeak(buf, 0.92f);
+    return buf;
+}
+
+// 17. Water Evaporation Steam: pressurized sizzling hiss when Chaos R boils the stream/pools!
+std::vector<float> synthWaterSteam(float sr) {
+    auto buf = makeClip(0.76f);
+    NoiseGen rng{0xAA10u};
+    SvfFilter filtHiss{}, filtBoil{};
+
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        const float n = rng.next();
+        float lp1, bp1, hp1, lp2, bp2, hp2;
+        filtHiss.step(n, 2400.0f + 2600.0f * std::exp(-t * 4.5f), 1.2f, sr, lp1, bp1, hp1);
+        filtBoil.step(n, 720.0f + 980.0f * std::exp(-t * 5.0f), 1.9f, sr, lp2, bp2, hp2);
+
+        const float env = std::min(1.0f, t / 0.025f) * std::exp(-t * 4.0f);
+        const float sizzle = (std::abs(n) > 0.48f) ? 1.35f : 0.55f;
+        const float sig = (hp1 * 0.52f * sizzle + bp1 * 0.68f + bp2 * 0.45f) * env;
+        buf[i] = softSat(sig, 1.25f);
+    }
+    normalizePeak(buf, 0.84f);
+    return buf;
+}
+
 } // namespace
 
 SoundEngine::~SoundEngine() {
@@ -580,6 +640,8 @@ void SoundEngine::synthesizeAllClips() {
     m_clips[static_cast<std::size_t>(game::AudioCueKind::ReviveExplosion)] = synthReviveExplosion(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::RicochetQ)]       = synthRicochetQ(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::HeartSpawn)]      = synthHeartSpawn(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::CastF)]           = synthCastF(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::WaterSteam)]      = synthWaterSteam(sr);
 }
 
 void SoundEngine::setMasterVolume(float vol) {

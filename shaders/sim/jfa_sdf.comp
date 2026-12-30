@@ -3,15 +3,20 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// Dynamic JFA Obstacle SDF baker using dedicated uObstacleSdf <-> uJfaScratch (never touches active smoke!)
-// aux0 == 0: Seed rocks (entities[kind==4]) & cliff borders into uObstacleSdf
+// Dynamic JFA Obstacle SDF + Static Directional/Brazier Shadow & AO Lightmap Baker
+// aux0 == 0: Seed rocks (entities[kind==4]) & localized waterfall rock outcrop into uObstacleSdf
 // aux0 == 1: JFA jump step (pc.passIndex = stepSize, pc.srcParity ping-pongs uObstacleSdf <-> uJfaScratch)
 // aux0 == 2: Finalize clean Euclidean SDF + solid mask into uObstacleSdf
+// aux0 == 3: Bake static directional visibility (R), brazier group A SDF light (G),
+//            brazier group B SDF light (B), and multi-radius AO (A) into uJfaScratch (sLight)!
 bool isSolidAtFluid(ivec2 fcoord) {
     vec2 arenaPos = fluidToArena(vec2(fcoord) + 0.5);
-    float edgeDist = min(min(arenaPos.x, uParams.arenaWidth - arenaPos.x),
-                         min(arenaPos.y, uParams.arenaHeight - arenaPos.y));
-    if (edgeDist < 12.0) return true;
+
+    // Localized upper-left waterfall rock bank (NO closed perimeter walls — open 360°!)
+    float isFalls = 0.0;
+    if (evalWaterfallOutcropH(arenaPos, isFalls) > 6.0 && isFalls < 0.5) {
+        return true;
+    }
 
     uint count = pc.aux1;
     for (uint i = 0u; i < count; ++i) {
@@ -26,10 +31,94 @@ bool isSolidAtFluid(ivec2 fcoord) {
     return false;
 }
 
+float bakeShadowRay(vec2 origF, vec2 lightF, ivec2 dim) {
+    vec2 toL = lightF - origF;
+    float maxDist = length(toL);
+    if (maxDist < 2.0) return 1.0;
+    vec2 dir = toL / maxDist;
+    float t = 2.0;
+    float shade = 1.0;
+    for (int i = 0; i < 12; ++i) {
+        if (t >= maxDist - 1.5) break;
+        ivec2 ic = clamp(ivec2(origF + dir * t), ivec2(0), dim - ivec2(1));
+        float d = imageLoad(uObstacleSdf, ic).z;
+        if (d < 0.35) return 0.14;
+        shade = min(shade, clamp(2.8 * d / t, 0.14, 1.0));
+        if (shade <= 0.15) return 0.14;
+        t += max(d * 0.92, 1.6);
+    }
+    return shade;
+}
+
 void main() {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     ivec2 dim = ivec2(uParams.fluidWidth, uParams.fluidHeight);
     if (coord.x >= dim.x || coord.y >= dim.y) return;
+
+    if (pc.aux0 == 3u) {
+        // Bake static lightmap into uJfaScratch (sampled as sLight at 0 extra VRAM!)
+        vec2 a = fluidToArena(vec2(coord) + 0.5);
+        vec2 fPos = vec2(coord) + 0.5;
+
+        // 1. Directional key-light soft SDF shadow (from upper-left monoliths & waterfall bank)
+        float keyVis = 1.0;
+        float t = 1.6;
+        for (int i = 0; i < 14 && t < 24.0; ++i) {
+            ivec2 q = clamp(ivec2(fPos + kToKeyLight * t), ivec2(0), dim - ivec2(1));
+            float d = imageLoad(uObstacleSdf, q).z;
+            if (d < 0.35) {
+                keyVis = min(keyVis, smoothstep(16.0, 24.0, t));
+                break;
+            }
+            keyVis = min(keyVis, clamp(2.4 * d / t + smoothstep(14.0, 24.0, t), 0.15, 1.0));
+            t += max(d * 0.90, 1.4);
+        }
+
+        // Dappled woodland canopy shade ONLY around the 10 corner/outer trees (center stays open!)
+        float canopy = 1.0;
+        for (int i = 0; i < 10; ++i) {
+            vec2 c = kGladeTreePos[i] - kToKeyLight * 28.0;
+            float r = length((a - c) / vec2(68.0, 56.0)) + (valueNoise(a * 0.08) - 0.5) * 0.45;
+            float leaf = smoothstep(0.38, 0.64, valueNoise(a * 0.15 + float(i) * 3.1));
+            float shadeVal = mix(0.24 + 0.55 * leaf * smoothstep(0.30, 0.95, r), 1.0, smoothstep(0.75, 1.15, r));
+            canopy = min(canopy, shadeVal);
+        }
+        float sunTotal = keyVis * canopy;
+
+        // 2. Six open perimeter braziers (Group A -> G, Group B -> B) with real SDF shadows!
+        float brazierA = 0.0;
+        float brazierB = 0.0;
+        for (int i = 0; i < 6; ++i) {
+            vec2 bp = kBrazierPos[i];
+            vec2 dV = a - bp;
+            float dSq = dot(dV, dV);
+            if (dSq < 250.0 * 250.0) {
+                float att = 1.0 / (1.0 + dSq / (68.0 * 68.0));
+                float fade = smoothstep(250.0, 175.0, sqrt(dSq));
+                float shd = bakeShadowRay(fPos, arenaToFluid(bp), dim);
+                float contrib = att * fade * shd;
+                if ((i & 1) == 0) brazierA += contrib;
+                else              brazierB += contrib;
+            }
+        }
+
+        // 3. Multi-radius Ambient Occlusion (sandengine pattern: near + wide rock & woodland framing)
+        float dHere = imageLoad(uObstacleSdf, coord).z;
+        float aoNear = smoothstep(0.0, 5.5, dHere);
+        float aoWide = smoothstep(0.0, 18.0, dHere);
+        float ao = mix(0.50, 1.0, aoNear * 0.68 + aoWide * 0.32);
+
+        // Gentle fallen-column contact AO
+        for (int c = 0; c < 2; ++c) {
+            vec2 p0 = kFallenColPos[c] - kFallenColDir[c] * 22.0;
+            vec2 p1 = kFallenColPos[c] + kFallenColDir[c] * 22.0;
+            float dc = sdSegment(a, p0, p1);
+            ao = min(ao, mix(0.55, 1.0, smoothstep(5.0, 17.0, dc)));
+        }
+
+        imageStore(uJfaScratch, coord, vec4(sunTotal, brazierA, brazierB, ao));
+        return;
+    }
 
     if (pc.aux0 == 0u) {
         bool solid = isSolidAtFluid(coord);

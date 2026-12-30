@@ -2,6 +2,7 @@
 
 #include "game/types.hpp"
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -9,6 +10,8 @@ namespace sandshot::game {
 
 class ArenaWorld {
 public:
+    static constexpr std::size_t kWaterStations = 48;
+
     explicit ArenaWorld(Difficulty diff = Difficulty::Medium, std::uint32_t seed = 0);
 
     void setDifficulty(Difficulty diff, bool resetNow = false);
@@ -18,9 +21,9 @@ public:
     void step(float dt, const InputState& input);
 
     bool tryCastQ(Vec2 targetWorld);
-    bool tryCastW(Vec2 targetWorld);
     bool tryCastE(Vec2 targetWorld);
-    bool tryCastR(); // Chaos Ultimate Explosion (30s CD)
+    bool tryCastF(Vec2 targetWorld); // Instant LoL-style Flash
+    bool tryCastR();                 // Chaos Ultimate Explosion (30s CD + evaporates water)
 
     void spawnNpcAt(Vec2 pos, float speedOverride = -1.0f);
     void triggerChaosBurst(); // Stress-test helper
@@ -29,7 +32,7 @@ public:
     std::vector<AudioCue> consumeAudioCues();
     std::vector<HitboxDebug> collectHitboxes() const;
 
-    // Signals VulkanEngine to refresh obstacle SDF + terrain rubble/rocks
+    // Signals VulkanEngine to refresh obstacle SDF
     bool consumeObstaclesDirty();
 
     const ArenaConfig& config() const { return m_config; }
@@ -41,17 +44,21 @@ public:
     const HeartPickup& heartPickup() const { return m_heart; }
 
     bool isAlive() const { return m_alive; }
-    bool isAwakened() const { return m_awakened; }
-    bool heartSpawnedOnce() const { return m_heartSpawnedOnce; }
+    bool isAwakened() const { return false; } // Kept for interface simplicity; Q/E no longer gain Awakened buffs
     int extraLives() const { return m_extraLives; }
-    float activeRCooldownMax() const;
+    std::uint32_t nextHeartScore() const { return m_nextHeartScore; }
+    float activeRCooldownMax() const { return m_config.rCooldown; }
     std::uint32_t score() const { return m_score; }
     std::uint32_t bestScore() const { return m_bestScore; }
     void setBestScore(std::uint32_t best) { m_bestScore = best; }
-    std::uint32_t rocksBrokenTotal() const { return m_rocksBrokenTotal; }
+    std::uint32_t rocksBrokenTotal() const { return 0u; }
     float survivalTime() const { return m_survivalTime; }
     float screenShake() const { return m_screenShake; }
     float currentSpawnInterval() const;
+
+    // CPU-side water presence check (matches GPU waterfall -> stream -> lower pool & R evaporation)
+    bool isWaterWetAt(Vec2 pos) const;
+    float waterFillFraction() const;
 
     void setAutoSpawn(bool enabled) { m_autoSpawn = enabled; }
     bool autoSpawn() const { return m_autoSpawn; }
@@ -60,18 +67,15 @@ public:
 
 private:
     void applyDifficultyConfig(Difficulty diff);
-    void buildDefaultRocks();
-    void spawnRandomRocks(int count);
     void checkHeartMilestone();
     void spawnHeartPickup();
-    void triggerReviveAwakening();
-    void damageRock(std::size_t rockIndex, int dmg, Vec2 hitPos, Vec2 hitDir);
+    void triggerReviveExplosion();
+    bool evaporateWaterInRadius(Vec2 center, float radius);
+    void updateWater(float dt);
     void updatePlayer(float dt, const InputState& input);
     void updateProjectiles(float dt);
     void updateNpcs(float dt);
-    void updateRocks(float dt);
     void spawnWaveNpc();
-    Vec2 resolveRockCollision(Vec2 pos, float radius) const;
     Vec2 clampToArena(Vec2 pos, float radius) const;
     float nextRandFloat();
 
@@ -80,24 +84,25 @@ private:
     Player m_player;
     std::vector<Npc> m_npcs;
     std::vector<Projectile> m_projectiles;
-    std::vector<RockObstacle> m_rocks;
+    std::vector<RockObstacle> m_rocks; // Intentionally empty (destructible rocks removed)
     std::vector<VisualEvent> m_events;
     std::vector<AudioCue> m_audioCues;
     HeartPickup m_heart{};
 
+    std::array<float, kWaterStations> m_waterFill{};
+    std::array<float, kWaterStations> m_waterHeat{};
+
     bool m_alive{true};
-    bool m_awakened{false};
-    bool m_heartSpawnedOnce{false};
     int m_extraLives{0};
+    int m_pendingHeartSpawns{0};
+    std::uint32_t m_nextHeartScore{50};
     bool m_autoSpawn{true};
     bool m_godMode{false};
     bool m_obstaclesDirty{false};
     std::uint32_t m_score{0};
     std::uint32_t m_bestScore{0};
-    std::uint32_t m_rocksBrokenTotal{0};
     float m_survivalTime{0.0f};
     float m_spawnTimer{0.0f};
-    float m_rockRespawnTimer{0.0f};
     float m_screenShake{0.0f};
     std::uint32_t m_nextEntityId{1};
     std::uint32_t m_seed{0x5A17D507u};
