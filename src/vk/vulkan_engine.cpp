@@ -1416,7 +1416,7 @@ void VulkanEngine::renderFrame(
                 m_sandStepCounter,
                 m_sandParity,
                 static_cast<std::uint32_t>(p == 0 ? 1u : 0u), // apply emitters on pass 0 only
-                m_dyeParity
+                static_cast<std::uint32_t>(passes)            // pass count for FPS/pass-invariant CA timing
             };
             vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
             vkCmdDispatch(cmd, mgx, mgy, 1);

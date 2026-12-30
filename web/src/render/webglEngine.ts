@@ -43,7 +43,7 @@ const kAtlasH = 512;
 const kMaxEmitters = 16;
 const kMaxLights = 12;
 const kMaxShadowChars = 16;
-const kMaxParticles = 2400;
+const kMaxParticles = 4200;
 
 const kBrazierPos: readonly Vec2[] = [
   { x: 38, y: 162 },
@@ -768,58 +768,62 @@ export class WebGLEngine {
           );
         }
       } else if (ev.kind === VisualEventKind.FireballExplode || ev.kind === VisualEventKind.PlayerHit) {
-        const count = ev.kind === VisualEventKind.PlayerHit ? 42 : 20;
+        // Punchy Desktop-grade kinetic hit sparks blasting forward through target!
+        const count = ev.kind === VisualEventKind.PlayerHit ? 78 : 56;
         const jetBase = Math.random() * Math.PI * 2;
         const numJets = 5;
         for (let k = 0; k < count; ++k) {
           const useJet = Math.random() < 0.72;
           const a = useJet
-            ? jetBase + (k % numJets) * ((Math.PI * 2) / numJets) + (Math.random() - 0.5) * 0.50
+            ? jetBase + (k % numJets) * ((Math.PI * 2) / numJets) + (Math.random() - 0.5) * 0.48
             : Math.random() * Math.PI * 2;
-          const spd = 45 + Math.pow(Math.random(), 0.75) * 165;
-          const isHot = Math.random() < 0.48;
+          const spd = 55 + Math.pow(Math.random(), 0.72) * 195;
+          const roll = Math.random();
+          const isWhite = roll < 0.24;
+          const isHot = !isWhite && roll < 0.68;
           this.spawnParticle(
-            ev.pos.x + Math.cos(a) * (2 + Math.random() * 6),
-            ev.pos.y + Math.sin(a) * (2 + Math.random() * 6),
-            10 + Math.random() * 8,
-            Math.cos(a) * spd + ev.dir.x * (75 + Math.random() * 80),
-            Math.sin(a) * spd + ev.dir.y * (75 + Math.random() * 80),
-            38 + Math.random() * 85,
-            210, 0.92,
-            0.22 + Math.random() * 0.24,
-            isHot ? 2.5 : 1.95,
-            isHot ? 1.45 : 0.48,
-            isHot ? 0.30 : 0.06,
-            2.3 + Math.random() * 1.1
+            ev.pos.x + Math.cos(a) * (2 + Math.random() * 5),
+            ev.pos.y + Math.sin(a) * (2 + Math.random() * 5),
+            10 + Math.random() * 9,
+            Math.cos(a) * spd + ev.dir.x * (95 + Math.random() * 115),
+            Math.sin(a) * spd + ev.dir.y * (95 + Math.random() * 115),
+            48 + Math.random() * 105,
+            245, 0.92,
+            0.24 + Math.random() * 0.28,
+            isWhite ? 3.2 : isHot ? 2.65 : 2.15,
+            isWhite ? 2.85 : isHot ? 1.48 : 0.46,
+            isWhite ? 1.65 : isHot ? 0.26 : 0.05,
+            2.4 + Math.random() * 1.4
           );
         }
       } else if (ev.kind === VisualEventKind.NpcDeath) {
+        // Dense ballistic fiery detonation matching Desktop Vulkan: cinders, charcoal flakes & armor shards!
         const jetBase = Math.random() * Math.PI * 2;
         const numJets = 5;
-        for (let k = 0; k < 28; ++k) {
+        for (let k = 0; k < 88; ++k) {
           const useJet = Math.random() < 0.66;
           const a = useJet
-            ? jetBase + (k % numJets) * ((Math.PI * 2) / numJets) + (Math.random() - 0.5) * 0.62
+            ? jetBase + (k % numJets) * ((Math.PI * 2) / numJets) + (Math.random() - 0.5) * 0.60
             : Math.random() * Math.PI * 2;
-          const spd = 34 + Math.pow(Math.random(), 0.70) * 175;
+          const spd = 42 + Math.pow(Math.random(), 0.68) * 215;
           const roll = Math.random();
-          const isAsh = roll < 0.42;
-          const isEmber = !isAsh && roll < 0.76;
-          const isBronze = !isAsh && !isEmber && roll < 0.90;
+          const isAsh = roll < 0.34;
+          const isEmber = !isAsh && roll < 0.74;
+          const isBronze = !isAsh && !isEmber && roll < 0.88;
           this.spawnParticle(
             ev.pos.x + Math.cos(a) * (2 + Math.random() * 7),
             ev.pos.y + Math.sin(a) * (2 + Math.random() * 7),
-            6 + Math.random() * 14,
-            Math.cos(a) * spd + ev.dir.x * (55 + Math.random() * 85),
-            Math.sin(a) * spd + ev.dir.y * (55 + Math.random() * 85),
-            52 + Math.random() * 105,
-            isAsh ? 135 : 235,
+            7 + Math.random() * 15,
+            Math.cos(a) * spd + ev.dir.x * (68 + Math.random() * 105),
+            Math.sin(a) * spd + ev.dir.y * (68 + Math.random() * 105),
+            65 + Math.random() * 135,
+            isAsh ? 155 : 275,
             isAsh ? 0.91 : 0.93,
-            0.40 + Math.random() * 0.44,
-            isAsh ? 0.36 : isEmber ? 2.15 : isBronze ? 0.92 : 1.35,
-            isAsh ? 0.33 : isEmber ? 0.68 : isBronze ? 0.62 : 0.14,
-            isAsh ? 0.31 : isEmber ? 0.10 : isBronze ? 0.28 : 0.14,
-            isAsh ? 3.3 : 2.3 + Math.random() * 1.2
+            0.44 + Math.random() * 0.48,
+            isAsh ? 0.42 : isEmber ? 2.45 : isBronze ? 1.05 : 1.55,
+            isAsh ? 0.38 : isEmber ? 0.82 : isBronze ? 0.70 : 0.16,
+            isAsh ? 0.36 : isEmber ? 0.12 : isBronze ? 0.30 : 0.16,
+            isAsh ? 3.2 : 2.4 + Math.random() * 1.4
           );
         }
       } else if (ev.kind === VisualEventKind.LolFlash) {
@@ -1352,10 +1356,9 @@ export class WebGLEngine {
 
         for (const dn of world.dyingNpcs) {
           const deathT = Math.max(0, Math.min(1, dn.age / Math.max(0.01, dn.duration)));
-          if (deathT >= 0.38 && deathT <= 0.50) continue;
           const seedF = (dn.id * 37) & 63;
           gl.uniform1i(this.loc(pr, "uVfxKind"), 1);
-          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), dn.pos.x, dn.pos.y, 16.5, 34.0);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), dn.pos.x, dn.pos.y, 16.5, 38.0);
           gl.uniform4f(this.loc(pr, "uVfxParam"), deathT, seedF, 0, 0);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }

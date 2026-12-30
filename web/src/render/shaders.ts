@@ -1748,13 +1748,30 @@ void main() {
       }
 
       if (kind == EV_FIREBALL_TRAIL) {
-        if (normD < 0.52) {
+        float edgeN = valueNoise(arenaPos * 0.18 + vec2(3.1, 7.7));
+        float trailR = 0.44 + 0.24 * edgeN;
+        if (normD < trailR) {
           if (mat == MAT_WATER) {
             cell = packCell(MAT_WATER, 225, shade, aux6, 1); break;
           } else if (mat == MAT_STONE_TILE) {
-            cell = packCell(MAT_STONE_TILE, int(clamp((1.0 - normD) * 190.0, 60.0, 200.0)), shade, aux6, 1); break;
-          } else if (rnd < 0.34) {
-            cell = packCell(MAT_FIRE, int(clamp((1.0 - normD) * 215.0 + 35.0 * rnd, 85.0, 240.0)), shade, aux6, 1); break;
+            cell = packCell(MAT_STONE_TILE, int(clamp((1.0 - normD / trailR) * 195.0, 55.0, 205.0)), shade, aux6, 1); break;
+          } else if (mat == MAT_BUSH) {
+            if (rnd < 0.56) {
+              cell = packCell(MAT_FIRE, int(clamp(165.0 + 75.0 * rnd + (1.0 - normD / trailR) * 20.0, 145.0, 250.0)), shade, aux6, 1); break;
+            }
+          } else if (mat == MAT_GRASS || mat == MAT_MOSS) {
+            float patchN = valueNoise(arenaPos * 0.26 + vec2(11.3, 4.9));
+            if (normD < trailR * 0.62) {
+              if (patchN > 0.46 && rnd < 0.26) {
+                cell = packCell(MAT_FIRE, int(clamp(145.0 + 75.0 * rnd, 125.0, 232.0)), shade, aux6, 1); break;
+              } else if (rnd < 0.44) {
+                cell = packCell(MAT_SCORCH, int(125.0 + 55.0 * rnd), int(30.0 + 36.0 * rnd), aux6, 0); break;
+              }
+            } else if (rnd < 0.16 * edgeN) {
+              cell = packCell(MAT_FIRE, int(clamp(130.0 + 70.0 * rnd, 115.0, 215.0)), shade, aux6, 1); break;
+            }
+          } else if (normD < trailR * 0.52 && rnd < 0.16) {
+            cell = packCell(MAT_FIRE, int(clamp(135.0 + 70.0 * rnd, 110.0, 215.0)), shade, aux6, 1); break;
           }
         }
       } else if (kind == EV_FIREBALL_EXPLODE || kind == EV_PLAYER_HIT || kind == EV_CHAOS_EXPLOSION) {
@@ -1905,10 +1922,10 @@ void main() {
     cell = packCell(MAT_RUNE, nh, shade, aux6, (nh > 70) ? flags : 0);
   } else if (mat == MAT_SCORCH && heat > 1 && rnd < 0.35 * dtScale) {
     cell = packCell(MAT_SCORCH, heat - 1, shade, aux6, 0);
-  } else if (isFlammable(mat) && maxFireHeat > 110) {
-    float chance = (mat == MAT_BUSH ? 0.14 : 0.055) * dtScale;
+  } else if (isFlammable(mat) && maxFireHeat > 95) {
+    float chance = (mat == MAT_BUSH ? 0.24 : (mat == MAT_MOSS ? 0.09 : 0.065)) * dtScale;
     if (rnd < chance) {
-      cell = packCell(MAT_FIRE, int(155.0 + 90.0 * rnd), shade, aux6, 1);
+      cell = packCell(MAT_FIRE, int((mat == MAT_BUSH ? 185.0 : 155.0) + 65.0 * rnd), shade, aux6, 1);
     }
   }
 
@@ -2249,10 +2266,11 @@ vec3 shadeTerrainCell(ivec2 sandCoord, vec4 cell, vec2 arenaPos, vec2 fluidUv, o
     if (mL == MAT_FIRE || mL == MAT_EMBER) core += 0.25;
     if (mU == MAT_FIRE || mU == MAT_EMBER) core += 0.25;
     if (mD == MAT_FIRE || mD == MAT_EMBER) core += 0.25;
-    float flick = 0.90 + 0.18 * sin(uTime * 24.0 + sh * 31.0);
-    float temp = clamp(0.18 + 0.52 * core + 0.32 * heat, 0.0, 1.0);
-    pureEmissiveCol = fireColour(temp) * (1.25 + 0.55 * temp) * flick;
-    emissive = 1.20 + temp * 1.10;
+    float tongue = valueNoise(arenaPos * 0.30 + vec2(sin(uTime * 2.5) * 0.6, uTime * 7.5));
+    float flick = 0.86 + 0.22 * sin(uTime * 22.0 + sh * 31.0);
+    float temp = clamp(0.12 + 0.30 * core + 0.28 * heat + 0.26 * tongue, 0.0, 0.94);
+    pureEmissiveCol = fireColour(temp) * (0.95 + 0.48 * temp) * flick;
+    emissive = 0.55 + temp * 0.85;
     return vec3(0.08, 0.03, 0.01);
   }
   if (mat == MAT_EMBER) {
@@ -2706,11 +2724,11 @@ void main() {
       float pEdge = smoothstep(0.0, 22.0, min(min(plumeArena.x, kArenaW - plumeArena.x),
                                               min(plumeArena.y, kArenaH - plumeArena.y)));
       plumeDye = texture(uDyeTex, pFuv) * (4.0 * pEdge);
-      float smokeDensity = clamp(plumeDye.a * 0.11, 0.0, 0.20);
+      float smokeDensity = clamp(plumeDye.a * 0.21, 0.0, 0.34);
       vec3 softFlame = flameTone(plumeDye.rgb);
-      hdr = mix(hdr, vec3(0.045, 0.068, 0.095) + softFlame * 0.22, smokeDensity);
-      hdr += softFlame * 0.30;
-      bloomMask = max(bloomMask, clamp(max(softFlame.r, max(softFlame.g, softFlame.b)) * 0.45, 0.0, 0.72));
+      hdr = mix(hdr, vec3(0.035, 0.042, 0.055) + softFlame * 0.26, smokeDensity);
+      hdr += softFlame * 0.28;
+      bloomMask = max(bloomMask, clamp(max(softFlame.r, max(softFlame.g, softFlame.b)) * 0.42, 0.0, 0.68));
     }
   }
   {
@@ -3252,34 +3270,40 @@ void main() {
     addCol = vec3(1.5, 0.32, 0.03) * outer * 1.30 + vec3(2.1, 0.95, 0.16) * mid * 0.92 + vec3(2.4, 2.1, 1.25) * core;
     addBloom = clamp(outer + mid, 0.0, 1.0);
   } else if (uVfxKind == 1) {
+    // Punchy Desktop-grade 3-stage impact flash, shock-ring & fiery detonation!
     float deathT = uVfxParam.x;
     float seedF = uVfxParam.y;
     float rSq = dot(vLocalPx, vLocalPx);
-    if (rSq >= 34.0 * 34.0) discard;
+    if (rSq >= 38.0 * 38.0) discard;
     float rD = sqrt(rSq);
-    if (deathT < 0.38) {
-      float p1 = deathT / 0.38;
-      float ringR = mix(3.5, 22.0, sqrt(p1));
-      float ring = smoothstep(3.0, 0.0, abs(rD - ringR)) * (1.0 - p1);
-      float core = exp(-rSq / 52.0) * (1.0 - p1);
-      vec3 impC = mix(vec3(2.4, 0.92, 0.16), vec3(3.2, 2.75, 1.75), core);
-      addCol += impC * (ring * 1.15 + core * 1.25);
-      addBloom = max(addBloom, clamp(ring + core, 0.0, 1.0));
+    if (deathT < 0.42) {
+      float p1 = deathT / 0.42;
+      float ringR = mix(3.5, 25.0, sqrt(p1));
+      float ring = smoothstep(3.4, 0.0, abs(rD - ringR)) * (1.0 - p1);
+      float innerRing = smoothstep(2.4, 0.0, abs(rD - ringR * 0.56)) * (1.0 - p1) * 0.72;
+      float core = exp(-rSq / 68.0) * pow(1.0 - p1, 0.85);
+      // Sharp white-gold kinetic hit-cross on collision impact!
+      float crossH = exp(-abs(vLocalPx.y) * 0.72) * exp(-abs(vLocalPx.x) * 0.12);
+      float crossV = exp(-abs(vLocalPx.x) * 0.72) * exp(-abs(vLocalPx.y) * 0.12);
+      float hitStar = (crossH + crossV) * smoothstep(0.55, 0.0, p1) * 0.95;
+      vec3 impC = mix(vec3(2.6, 0.96, 0.16), vec3(3.4, 2.95, 1.95), clamp(core + hitStar * 0.65, 0.0, 1.0));
+      addCol += impC * (ring * 1.45 + innerRing + core * 1.65 + hitStar * 1.35);
+      addBloom = max(addBloom, clamp(ring + core + hitStar, 0.0, 1.0));
     }
-    if (deathT > 0.50) {
-      float p3 = clamp((deathT - 0.50) / 0.50, 0.0, 1.0);
+    if (deathT > 0.45) {
+      float p3 = clamp((deathT - 0.45) / 0.55, 0.0, 1.0);
       float ang = atan(vLocalPx.y, vLocalPx.x);
       float wob = 0.80 + 0.22 * sin(ang * 4.0 + seedF) + 0.14 * cos(ang * 6.0 - seedF * 1.7);
-      float blastR = mix(5.0, 29.0, pow(p3, 0.62)) * wob;
+      float blastR = mix(5.5, 33.0, pow(p3, 0.58)) * wob;
       float normR = rD / max(blastR, 1.0);
-      if (normR < 1.12) {
+      if (normR < 1.15) {
         float env = sin(p3 * 3.14159265);
-        float coreF = exp(-(normR * normR) * 2.8) * env;
-        float shock = smoothstep(0.28, 0.0, abs(normR - 0.84)) * (1.0 - p3);
-        float temp = clamp((1.0 - normR * 0.85) * (1.15 - p3 * 0.55), 0.0, 1.0);
-        vec3 fCol = fireColour(temp) * (1.45 + 0.75 * coreF);
-        addCol += fCol * (coreF * 1.15 + shock * 0.95);
-        addBloom = max(addBloom, clamp((coreF + shock) * 0.95, 0.0, 1.0));
+        float coreF = exp(-(normR * normR) * 2.5) * env;
+        float shock = smoothstep(0.28, 0.0, abs(normR - 0.86)) * (1.0 - p3);
+        float temp = clamp((1.0 - normR * 0.80) * (1.20 - p3 * 0.50), 0.0, 1.0);
+        vec3 fCol = fireColour(temp) * (1.70 + 0.95 * coreF);
+        addCol += fCol * (coreF * 1.45 + shock * 1.25);
+        addBloom = max(addBloom, clamp((coreF + shock) * 1.0, 0.0, 1.0));
       }
     }
     if (addBloom <= 0.004 && dot(addCol, addCol) <= 1e-5) discard;
@@ -3362,7 +3386,7 @@ in vec4 vColor;
 out vec4 outColor;
 void main() {
   vec2 p = abs(gl_PointCoord - 0.5) * 2.0;
-  float mask = smoothstep(1.05, 0.35, max(p.x, p.y));
+  float mask = smoothstep(0.96, 0.52, max(p.x, p.y));
   if (mask <= 0.01) discard;
   outColor = vec4(vColor.rgb * mask, clamp(vColor.a * mask, 0.0, 1.0));
 }

@@ -30,7 +30,7 @@ struct CliOptions {
     std::string dumpFramePath;
     std::string dumpScreenPath;
     std::string dumpAtlasPath;
-    std::string demoScene; // "", "evap", "refill", "flash", "hud_x2", "gameover"
+    std::string demoScene; // "", "evap", "refill", "flash", "hud_x2", "gameover", "qburn"
 };
 
 CliOptions parseArgs(int argc, char** argv) {
@@ -184,6 +184,13 @@ int main(int argc, char** argv) {
             world.setGodMode(true);
             world.tryCastF({545.0f, 165.0f});
             world.tryCastR();
+        } else if (cli.demoScene == "qburn") {
+            world.setAutoSpawn(false);
+            world.setGodMode(true);
+            world.reset(1337u);
+            world.spawnNpcAt({268.0f, 170.0f}, 0.01f);
+            world.spawnNpcAt({775.0f, 216.0f}, 0.01f);
+            world.tryCastQ({268.0f, 170.0f});
         } else if (cli.demoScene == "flash") {
             world.setGodMode(true);
             world.tryCastF({650.0f, 210.0f});
@@ -377,6 +384,9 @@ int main(int argc, char** argv) {
         const std::uint64_t nowTicks = SDL_GetPerformanceCounter();
         double rawDt = static_cast<double>(nowTicks - prevTicks) / perfFreq;
         prevTicks = nowTicks;
+        if (cli.demoScene == "qburn") {
+            rawDt = 1.0 / 120.0;
+        }
         rawDt = std::clamp(rawDt, 0.0005, 0.05);
         simClock += rawDt;
 
@@ -389,6 +399,10 @@ int main(int argc, char** argv) {
         const SDL_MouseButtonFlags mouseBtns = SDL_GetMouseState(&mx, &my);
         const ImGuiIO& io = ImGui::GetIO();
         frameInput.cursorWorld = engine.screenToArena(mx, my, world.config().width, world.config().height);
+        if (cli.demoScene == "qburn" && renderedFrames == 68) {
+            frameInput.cursorWorld = {812.0f, 212.0f};
+            frameInput.castQ = true;
+        }
         frameInput.rightClickHeld = !hudState.showMainMenu && !io.WantCaptureMouse && ((mouseBtns & SDL_BUTTON_RMASK) != 0);
 
         // WASD direct movement (works alongside right-click mouse movement; releasing WASD stops immediately!)
