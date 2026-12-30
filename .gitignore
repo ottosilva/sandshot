@@ -33,3 +33,8 @@ sandshot_settings.cfg
 sandshot_scores.db
 sandshot_scores.db-wal
 sandshot_scores.db-shm
+
+# Web / Vercel build artifacts
+web/node_modules/
+web/dist/
+.vercel/

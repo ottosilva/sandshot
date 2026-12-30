@@ -32,6 +32,27 @@ bool isAnchored(uint m)  { return isInert(m) || m == MAT_WATER || m == MAT_STONE
 bool isFlammable(uint m) { return (m == MAT_GRASS || m == MAT_BUSH || m == MAT_MOSS); }
 bool isLoose(uint m)     { return (m == MAT_FIRE || m == MAT_EMBER || m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER); }
 
+// Organic non-circular blast distance: unique per impact, directional cone + jagged splatter lobes!
+float organicBlastNormD(vec2 arenaPos, vec2 center, vec2 blastDir, float baseR) {
+    vec2 rel = arenaPos - center;
+    float dist = length(rel);
+    if (dist < 0.5) return 0.0;
+    vec2 dirToCell = rel / dist;
+    float ang = atan(rel.y, rel.x);
+    float seed = fract(sin(dot(floor(center * 0.5), vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+    float dirLen = length(blastDir);
+    vec2 bDir = (dirLen > 1e-3) ? (blastDir / dirLen) : vec2(cos(seed), sin(seed));
+    float forward = dot(dirToCell, bDir);
+    float lobes = 0.62
+                + 0.34 * sin(ang * 3.0 + seed)
+                + 0.25 * cos(ang * 5.0 - seed * 1.73)
+                + 0.18 * sin(ang * 7.0 + seed * 2.91);
+    float nJit = (valueNoise(arenaPos * 0.15 + vec2(seed * 7.3, seed * 3.1)) - 0.5) * 0.60;
+    float dirStretch = 1.0 + max(forward, 0.0) * 0.68 - max(-forward, 0.0) * 0.24;
+    float effR = max(baseR * 0.28, baseR * lobes * dirStretch + baseR * nJit);
+    return dist / effR;
+}
+
 uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCount) {
     uint mat = cellMat(cell);
     if (isInert(mat)) return cell;
@@ -44,7 +65,7 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
         GpuEmitter e = emitters[sTileEmitters[ti]];
         float r = max(e.radius, 2.0);
         float d = sdSegment(arenaPos, e.prevPos, e.pos);
-        if (d > r * 1.45) continue;
+        if (d > r * 1.85) continue;
         float normD = d / r;
 
         // Water evaporation from Chaos R always takes absolute priority (independent of parallel sTileEmitters order!)
@@ -58,7 +79,7 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
         GpuEmitter e = emitters[sTileEmitters[ti]];
         float r = max(e.radius, 2.0);
         float d = sdSegment(arenaPos, e.prevPos, e.pos);
-        if (d > r * 1.45) continue;
+        if (d > r * 1.85) continue;
         float normD = d / r;
 
         // Sanctuary runes surge with luminous energy whenever magic passes near!
@@ -84,18 +105,24 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
                 }
             }
         } else if (e.kind == EV_FIREBALL_EXPLODE || e.kind == EV_PLAYER_HIT || e.kind == EV_CHAOS_EXPLOSION) {
-            if (normD < 1.05) {
+            float splatD = (e.kind == EV_CHAOS_EXPLOSION)
+                ? normD
+                : organicBlastNormD(arenaPos, e.pos, e.dir, r * 1.08);
+            if (splatD < 1.15) {
+                float falloff = clamp(1.0 - splatD * 0.84, 0.0, 1.0);
                 if (mat == MAT_WATER) {
-                    if (e.kind == EV_CHAOS_EXPLOSION) {
+                    if (e.kind == EV_CHAOS_EXPLOSION && normD < 1.05) {
                         return packCell(MAT_SHORE, 250u, shade, aux, 1u);
                     }
                     return packCell(MAT_WATER, 250u, shade, aux, 1u);
                 } else if (mat == MAT_STONE_TILE) {
-                    return packCell(MAT_STONE_TILE, uint(clamp((1.0 - normD) * 245.0, 90.0, 250.0)), shade, aux, 1u);
-                } else if (normD < 0.48 && rnd < 0.84) {
-                    return packCell(MAT_SCORCH, uint(200.0 * (1.0 - normD)), uint(40.0 + 35.0 * rnd), aux, 0u);
-                } else if (rnd < 0.74) {
-                    return packCell(MAT_FIRE, uint(225.0 + 30.0 * rnd), shade, aux, 1u);
+                    return packCell(MAT_STONE_TILE, uint(clamp(falloff * 245.0, 60.0, 250.0)), shade, aux, 1u);
+                } else if (splatD < 0.56 && rnd < 0.72 * falloff + 0.14) {
+                    return packCell(MAT_SCORCH, uint(190.0 * falloff), uint(38.0 + 38.0 * rnd), aux, 0u);
+                } else if (rnd < 0.78 * falloff) {
+                    return packCell(MAT_FIRE, uint(195.0 + 58.0 * rnd), shade, aux, 1u);
+                } else if (rnd < 0.92 * falloff) {
+                    return packCell(MAT_ASH, 0u, uint(55.0 + 90.0 * rnd), aux, 0u);
                 }
             }
         } else if (e.kind == EV_REVIVE_EXPLOSION) {
@@ -144,15 +171,21 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
                 return packCell(MAT_DIRT, 0u, uint(80.0 + 75.0 * rnd), aux, 0u);
             }
         } else if (e.kind == EV_NPC_DEATH) {
-            if (normD < 0.92 && mat != MAT_WATER && mat != MAT_STONE_TILE) {
-                if (rnd < 0.36) {
-                    // Bronze-dark steel (aux 40) or scarlet crimson cloth/crest shard (aux 240)
-                    uint isCrimson = (rnd < 0.16) ? 240u : 40u;
+            // Irregular directional explosion splatter + scattered ashes & crimson/bronze debris (no neat circle!)
+            vec2 blastCenter = e.pos + e.dir * (r * 0.24);
+            float splatD = organicBlastNormD(arenaPos, blastCenter, e.dir, r * 1.28);
+            if (splatD < 1.20 && mat != MAT_WATER && mat != MAT_RUNE) {
+                float falloff = clamp(1.0 - splatD * 0.80, 0.0, 1.0);
+                float grainMask = valueNoise(arenaPos * 0.34 + e.pos * 0.17);
+                if (rnd < 0.48 * falloff && grainMask > 0.30) {
+                    return packCell(MAT_ASH, 0u, uint(56.0 + 115.0 * rnd), aux, 0u);
+                } else if (rnd < 0.70 * falloff && grainMask > 0.46) {
+                    uint isCrimson = (rnd < 0.58 * falloff) ? 240u : 40u;
                     return packCell(MAT_ARMOR_SHARD, uint(110.0 + 70.0 * rnd), uint(120.0 + 110.0 * rnd), isCrimson, 0u);
-                } else if (rnd < 0.64) {
-                    return packCell(MAT_FIRE, uint(175.0 + 75.0 * rnd), shade, aux, 1u);
-                } else if (normD < 0.55) {
-                    return packCell(MAT_SCORCH, 145u, uint(40.0 + 40.0 * rnd), aux, 0u);
+                } else if (mat != MAT_STONE_TILE && splatD < 0.72 && rnd < 0.80 * falloff) {
+                    return packCell(MAT_FIRE, uint(165.0 + 85.0 * rnd), shade, aux, 1u);
+                } else if (mat != MAT_STONE_TILE && splatD < 0.44 && rnd < 0.88 * falloff) {
+                    return packCell(MAT_SCORCH, 130u, uint(36.0 + 42.0 * rnd), aux, 0u);
                 }
             }
         } else if (e.kind == EV_WATER_EVAPORATE) {
@@ -289,7 +322,7 @@ void main() {
 
         for (uint i = localIdx; i < totalEmitters; i += 64u) {
             GpuEmitter e = emitters[i];
-            float pad = max(e.radius, 2.0) * 1.45;
+            float pad = max(e.radius, 2.0) * 1.90;
             vec2 eMin = min(e.prevPos, e.pos) - vec2(pad);
             vec2 eMax = max(e.prevPos, e.pos) + vec2(pad);
             if (eMax.x >= tileMin.x && eMin.x <= tileMax.x &&
@@ -368,16 +401,16 @@ void main() {
     vec2 fluidVel = texture(sVel0, clamp(fuv, vec2(0.001), vec2(0.999))).xy;
     float fluidSpeedSq = dot(fluidVel, fluidVel);
 
-    if (anyActive || fluidSpeedSq > 4.84) {
+    if (anyActive || fluidSpeedSq > 1.80) {
         v[0] = evolveCell(v[0], maxFireHeat, maxElecHeat, anyWater, r0, dtScale);
         v[1] = evolveCell(v[1], maxFireHeat, maxElecHeat, anyWater, r1, dtScale);
         v[2] = evolveCell(v[2], maxFireHeat, maxElecHeat, anyWater, r2, dtScale);
         v[3] = evolveCell(v[3], maxFireHeat, maxElecHeat, anyWater, r3, dtScale);
 
-        // Directional fluid-coupled advection respecting fluid velocity SIGN (Proposal C + sandengine mirror)!
-        if (fluidSpeedSq > 4.84) {
+        // Directional fluid-coupled advection: footsteps & ambient wind gusts sweep & part ashes/embers!
+        if (fluidSpeedSq > 1.80) {
             float fluidSpeed = sqrt(fluidSpeedSq);
-            float prob = clamp((fluidSpeed - 2.0) * 0.11 * dtScale, 0.0, 0.80);
+            float prob = clamp((fluidSpeed - 1.15) * 0.14 * dtScale, 0.0, 0.86);
 
             if (abs(fluidVel.x) > abs(fluidVel.y) * 0.45 && r0 < prob) {
                 bool moveRight = (fluidVel.x > 0.0);
@@ -468,12 +501,15 @@ void main() {
         }
     }
 
-    // Organic terrain regrowth (sandengine rule_grow): scorch/ash/amber heal back to uGroundBase (~18s mean)!
+    // Organic terrain regrowth (sandengine rule_grow): scorch heals in ~18s, while fallen
+    // enemy ashes & armor shards linger ~4x longer (~70s) so wind gusts & footsteps can scatter them!
     // NOTE: Never randomly regrow cells whose base material is MAT_WATER — water ONLY refills from the waterfall!
     if (fract(r2 * 61.7 + r3 * 19.3) < uParams.dt * 0.115) {
         int k = int(r3 * 4.0) & 3;
         uint m = cellMat(v[k]);
-        if (m != MAT_FIRE && m != MAT_EMBER && m != MAT_WATER && cellHeat(v[k]) < 24u) {
+        bool isDebris = (m == MAT_ASH || m == MAT_ARMOR_SHARD);
+        if (m != MAT_FIRE && m != MAT_EMBER && m != MAT_WATER && cellHeat(v[k]) < 24u &&
+            (!isDebris || r0 < 0.24)) {
             ivec2 rc = p + ivec2(k & 1, k >> 1);
             if (rc.x >= 0 && rc.y >= 0 && rc.x < dim.x && rc.y < dim.y) {
                 uint baseCell = imageLoad(uGroundBase, rc).r;
