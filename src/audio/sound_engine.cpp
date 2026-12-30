@@ -703,6 +703,108 @@ std::vector<float> synthCastStormR(float sr) {
     return buf;
 }
 
+// 21. Pickup Treasure (Golden Coin Cascade & Solar Sparkle Chord)
+std::vector<float> synthPickupTreasure(float sr) {
+    auto buf = makeClip(0.56f);
+    const float freqs[4] = {1046.5f, 1318.5f, 1568.0f, 2093.0f};
+    const float delays[4] = {0.00f, 0.045f, 0.090f, 0.140f};
+    float ph[4]{0, 0, 0, 0};
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        float s = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            const float lt = t - delays[k];
+            if (lt < 0.0f) continue;
+            ph[k] += kTwoPi * freqs[k] / sr;
+            const float env = std::min(1.0f, lt / 0.003f) * std::exp(-lt * (k == 3 ? 6.2f : 9.5f));
+            s += (std::sin(ph[k]) + 0.32f * std::sin(ph[k] * 2.0f) + 0.14f * std::sin(ph[k] * 3.0f)) * env * 0.34f;
+        }
+        buf[i] = softSat(s, 1.22f);
+    }
+    normalizePeak(buf, 0.88f);
+    return buf;
+}
+
+// 22. Pickup Attack (Fiery Punch + Electric Rising Power Chord)
+std::vector<float> synthPickupAttack(float sr) {
+    auto buf = makeClip(0.50f);
+    NoiseGen rng{0xA419u};
+    SvfFilter filt{};
+    float phSub = 0.0f, ph1 = 0.0f, ph2 = 0.0f;
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        const float fSub = 68.0f + 185.0f * std::exp(-t * 24.0f);
+        phSub += kTwoPi * fSub / sr;
+        const float sub = std::sin(phSub) * std::exp(-t * 11.0f) * 0.85f;
+
+        const float f1 = 440.0f + 440.0f * (1.0f - std::exp(-t * 14.0f));
+        const float f2 = f1 * 1.498f;
+        ph1 += kTwoPi * f1 / sr;
+        ph2 += kTwoPi * f2 / sr;
+        const float chordEnv = std::min(1.0f, t / 0.004f) * std::exp(-t * 6.8f);
+        const float chord = (std::sin(ph1) * 0.55f + std::sin(ph2) * 0.42f + 0.22f * std::sin(ph1 * 2.0f)) * chordEnv;
+
+        float lp, bp, hp;
+        filt.step(rng.next(), 2400.0f * std::exp(-t * 7.0f) + 650.0f, 1.8f, sr, lp, bp, hp);
+        const float spark = (bp * 0.45f + hp * 0.35f) * std::exp(-t * 12.0f);
+        buf[i] = softSat(sub + chord * 0.85f + spark * 0.55f, 1.35f);
+    }
+    normalizePeak(buf, 0.90f);
+    return buf;
+}
+
+// 23. Pickup Control (Crystalline Glacial Frost Bell & Shimmer)
+std::vector<float> synthPickupControl(float sr) {
+    auto buf = makeClip(0.58f);
+    NoiseGen rng{0xC020u};
+    SvfFilter filt{};
+    const float freqs[3] = {1174.66f, 1760.0f, 2349.32f};
+    float ph[3]{0, 0, 0};
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        float bell = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            const float lt = t - static_cast<float>(k) * 0.032f;
+            if (lt < 0.0f) continue;
+            ph[k] += kTwoPi * freqs[k] / sr;
+            const float env = std::min(1.0f, lt / 0.004f) * std::exp(-lt * (5.2f + static_cast<float>(k) * 1.4f));
+            bell += (std::sin(ph[k]) + 0.25f * std::sin(ph[k] * 2.756f)) * env * 0.38f;
+        }
+        float lp, bp, hp;
+        filt.step(rng.next(), 3600.0f + 1200.0f * std::exp(-t * 6.0f), 2.2f, sr, lp, bp, hp);
+        const float frost = hp * std::min(1.0f, t / 0.015f) * std::exp(-t * 8.0f) * 0.38f;
+        buf[i] = softSat(bell + frost, 1.18f);
+    }
+    normalizePeak(buf, 0.86f);
+    return buf;
+}
+
+// 24. Pickup Tempo (Rising Emerald-Violet Chrono Sweep & Reset Chime)
+std::vector<float> synthPickupTempo(float sr) {
+    auto buf = makeClip(0.56f);
+    NoiseGen rng{0xE721u};
+    SvfFilter filt{};
+    const float freqs[4] = {783.99f, 987.77f, 1174.66f, 1567.98f};
+    float ph[4]{0, 0, 0, 0};
+    for (std::size_t i = 0; i < buf.size(); ++i) {
+        const float t = static_cast<float>(i) / sr;
+        float arp = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            const float lt = t - static_cast<float>(k) * 0.036f;
+            if (lt < 0.0f) continue;
+            ph[k] += kTwoPi * freqs[k] / sr;
+            const float env = std::min(1.0f, lt / 0.003f) * std::exp(-lt * (k == 3 ? 5.6f : 10.5f));
+            arp += (std::sin(ph[k]) + 0.30f * std::sin(ph[k] * 2.0f)) * env * 0.36f;
+        }
+        float lp, bp, hp;
+        filt.step(rng.next(), 900.0f + 3200.0f * (1.0f - std::exp(-t * 9.0f)), 2.0f, sr, lp, bp, hp);
+        const float sweep = bp * std::min(1.0f, t / 0.01f) * std::exp(-t * 7.5f) * 0.55f;
+        buf[i] = softSat(arp + sweep, 1.24f);
+    }
+    normalizePeak(buf, 0.88f);
+    return buf;
+}
+
 } // namespace
 
 SoundEngine::~SoundEngine() {
@@ -760,6 +862,10 @@ void SoundEngine::synthesizeAllClips() {
     m_clips[static_cast<std::size_t>(game::AudioCueKind::CastRainQ)]         = synthCastRainQ(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::ShortCircuitBlast)] = synthShortCircuitBlast(sr);
     m_clips[static_cast<std::size_t>(game::AudioCueKind::CastStormR)]        = synthCastStormR(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::PickupTreasure)]    = synthPickupTreasure(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::PickupAttack)]      = synthPickupAttack(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::PickupControl)]     = synthPickupControl(sr);
+    m_clips[static_cast<std::size_t>(game::AudioCueKind::PickupTempo)]       = synthPickupTempo(sr);
 }
 
 void SoundEngine::setMasterVolume(float vol) {

@@ -32,6 +32,27 @@ public:
     void spawnNpcAt(Vec2 pos, float speedOverride = -1.0f);
     void triggerChaosBurst(); // Stress-test helper
 
+    // --- Shared Floor Floating-Orb Objectives API (identical in Classic & ElectroCoop!) ---
+    void spawnPickup(PickupKind kind, bool applyDirectly = false);
+    void spawnRandomPickup();
+    void spawnPickupFromGroup(PickupGroup group, bool applyDirectly = false);
+    void clearPickupsAndBuffs();
+    void resetCooldowns();
+
+    void setAutoPickups(bool enabled) { m_autoPickups = enabled; }
+    bool autoPickups() const { return m_autoPickups; }
+    void setAutoPickupInterval(float sec) { m_autoPickupInterval = std::max(4.0f, sec); }
+    float autoPickupInterval() const { return m_autoPickupInterval; }
+    float nextAutoPickupIn() const { return m_autoPickupTimer; }
+    PickupGroup nextAutoPickupGroup() const;
+    GamePhase currentGamePhase() const;
+
+    const std::vector<FloorPickup>& floorPickups() const { return m_pickups; }
+    const std::vector<PickupBurst>& pickupBursts() const { return m_pickupBursts; }
+    const ActiveBuffs& activeBuffs() const { return m_buffs; }
+    const std::array<PickupStats, static_cast<std::size_t>(PickupKind::Count)>& pickupStats() const { return m_pickupStats; }
+    std::uint32_t coinsCollected() const { return m_coinsCollected; }
+
     std::vector<VisualEvent> consumeEvents();
     std::vector<AudioCue> consumeAudioCues();
     std::vector<HudNotice> consumeHudNotices();
@@ -56,6 +77,9 @@ public:
     int extraLives() const { return m_extraLives; }
     int totalHearts() const { return m_alive ? (1 + m_extraLives) : 0; }
     std::uint32_t kills() const { return m_kills; }
+    std::uint32_t heartBonus() const { return m_heartBonus; }
+    std::uint32_t heartProgressTotal() const { return m_kills + m_heartBonus; }
+    std::uint32_t heartProgressMod() const;
     std::uint32_t nextHeartKills() const { return m_nextHeartKills; }
     std::uint32_t skillshotStreak() const { return m_skillshotStreak; }
     std::uint32_t bestSkillshotStreak() const { return m_bestSkillshotStreak; }
@@ -63,7 +87,8 @@ public:
     std::uint32_t pointsPerKill() const { return isDoubleScoreActive() ? 2u : 1u; }
     float distanceKm() const { return m_distanceUnits / std::max(1.0f, m_config.unitsPerKm); }
     FinalScoreBreakdown computeFinalScore() const;
-    float activeQCooldownMax() const { return m_config.qCooldown; }
+    float effectiveQCooldown() const;
+    float activeQCooldownMax() const { return effectiveQCooldown(); }
     float activeRCooldownMax() const { return m_config.rCooldown; }
     std::uint32_t score() const { return m_score; }
     std::uint32_t bestScore() const { return m_bestScore; }
@@ -85,7 +110,12 @@ public:
 private:
     void applyDifficultyConfig(Difficulty diff);
     void spawnShortCircuitArcs(Vec2 center, Vec2 impactDir, int count, float reach, float duration = 0.22f);
-    void registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain = 0.88f, bool emitDeathSfx = true);
+    void registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain = 0.88f, bool emitDeathSfx = true, bool allowExplosiveChain = true);
+    void applyPickupEffect(PickupKind kind, Vec2 atPos, std::uint32_t groupId);
+    void updatePickupsAndBuffs(float dt);
+    void refillGroupBag(GamePhase phase);
+    void addHeartBonus(std::uint32_t bonus);
+    void triggerShieldPop();
     void updateDyingNpcs(float dt);
     void processRainZoneHits(RainZone& zone);
     void updateRainZones(float dt);
@@ -99,6 +129,7 @@ private:
     void updateProjectiles(float dt);
     void updateNpcs(float dt);
     void spawnWaveNpc();
+    Vec2 pickOpenSpawnPos(float minDist = 165.0f, float maxDist = 320.0f);
     Vec2 clampToArena(Vec2 pos, float radius) const;
     float nextRandFloat();
 
@@ -117,6 +148,25 @@ private:
     std::vector<HudNotice> m_hudNotices;
     HeartPickup m_heart{};
 
+    // Shared Floor Floating-Orb Objectives & Kinetic Detonations (mode-agnostic!)
+    std::vector<FloorPickup> m_pickups;
+    std::vector<PickupBurst> m_pickupBursts;
+    ActiveBuffs m_buffs{};
+    std::array<PickupStats, static_cast<std::size_t>(PickupKind::Count)> m_pickupStats{};
+    std::array<PickupGroup, 4> m_groupBag{
+        PickupGroup::Treasure, PickupGroup::Treasure, PickupGroup::Treasure, PickupGroup::Tempo
+    };
+    std::size_t m_groupBagPos{0};
+    GamePhase m_bagPhase{GamePhase::Early};
+    bool m_autoPickups{true};
+    float m_autoPickupInterval{7.5f};
+    float m_autoPickupTimer{3.0f};
+    std::uint32_t m_nextCoinGroupId{1};
+    std::uint32_t m_coinsCollected{0};
+    std::array<PickupKind, 4> m_lastPickedInGroup{
+        PickupKind::None, PickupKind::None, PickupKind::None, PickupKind::None
+    };
+
     std::array<float, kWaterStations> m_waterFill{};
     std::array<float, kWaterStations> m_waterHeat{};
 
@@ -124,6 +174,7 @@ private:
     int m_extraLives{0};
     int m_pendingHeartSpawns{0};
     std::uint32_t m_kills{0};
+    std::uint32_t m_heartBonus{0};
     std::uint32_t m_nextHeartKills{100};
     std::uint32_t m_skillshotStreak{0};
     std::uint32_t m_bestSkillshotStreak{0};

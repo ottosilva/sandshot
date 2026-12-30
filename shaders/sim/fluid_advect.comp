@@ -26,6 +26,13 @@ void main() {
     vec2 prevUv = clamp(uv - vel * dtScale * invDim, invDim * 0.5, 1.0 - invDim * 0.5);
 
     vec2 advVel = texture(sVel0, prevUv).xy * pow(uParams.fluidDissipation, dtScale);
+    // Gentle rolling breeze wafts stale combat smoke cleanly across the arena in both scenarios
+    vec2 arenaPos = uv * vec2(uParams.arenaWidth, uParams.arenaHeight);
+    float gust = 0.5 + 0.5 * sin(arenaPos.x * 0.011 + arenaPos.y * 0.0055 - uParams.time * 1.15);
+    float breeze = smoothstep(0.45, 0.92, gust);
+    vec2 breezeDir = normalize(vec2(0.90, 0.30 + 0.22 * sin(uParams.time * 0.32 + arenaPos.y * 0.007)));
+    advVel += breezeDir * (0.085 * breeze * dtScale);
+
     vec4 advDye = (pc.srcParity == 0u) ? texture(sDye0, prevUv) : texture(sDye1, prevUv);
 
     // Fire/arc radiance cools faster than dark smoke density (Mode B arc-flash snaps rapidly into lingering thick BLACK smoke!)

@@ -288,6 +288,29 @@ void main() {
             vel += (e.dir * 12.0 + perp * side * 5.0) * gTight * e.strength * fluidScale;
             dye.rgb += vec3(0.20, 0.92, 1.65) * gTight * e.strength * 0.65;
             dye.a   += 0.08 * gTight * e.strength;
+        } else if (e.kind == EV_PICKUP_TREASURE || e.kind == EV_PICKUP_ATTACK ||
+                   e.kind == EV_PICKUP_CONTROL || e.kind == EV_PICKUP_TEMPO) {
+            // Enemy-death-style turbulent radial blast wave tinted cleanly per group (shared across both modes!)
+            float turb = 0.48 + 0.88 * fbm(arenaPos * 0.075 + vec2(e.pos.y * 0.08, e.pos.x * 0.05));
+            float ring = exp(-pow((distC - r * 0.52) / (r * 0.32), 2.0)) * turb;
+            vel += radial * 34.0 * (g + ring * 0.75) * e.strength * fluidScale;
+            vec3 cInner, cOuter;
+            if (e.kind == EV_PICKUP_TREASURE) {
+                cInner = vec3(2.45, 1.72, 0.24);
+                cOuter = vec3(0.72, 0.42, 0.08);
+            } else if (e.kind == EV_PICKUP_ATTACK) {
+                cInner = vec3(2.40, 0.48, 0.10);
+                cOuter = vec3(0.24, 0.85, 1.15);
+            } else if (e.kind == EV_PICKUP_CONTROL) {
+                cInner = vec3(0.45, 1.95, 2.70);
+                cOuter = vec3(0.22, 0.52, 0.95);
+            } else {
+                cInner = vec3(0.32, 2.20, 1.15);
+                cOuter = vec3(0.88, 0.28, 1.45);
+            }
+            float edgeMix = smoothstep(0.22, 0.88, distC / max(r, 1.0));
+            dye.rgb += mix(cInner, cOuter, edgeMix) * (g + ring * 0.58) * e.strength * 0.88;
+            dye.a   += 1.45 * (g + ring * 0.62) * turb * e.strength;
         } else if (e.kind == EV_FOOTSTEP) {
             // Running feet & skidding knocked-back enemies kick loose ashes outward in a crisp local wake!
             vel += (e.dir * 8.0 + radial * 9.5) * g * e.strength * fluidScale;

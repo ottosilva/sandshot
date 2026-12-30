@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 #include <glm/vec2.hpp>
 
@@ -66,6 +68,10 @@ enum class VisualEventKind : std::uint32_t {
     RainFall = 19,
     ShortCircuitBlast = 20,
     WaterWaveTrail = 21,
+    PickupTreasure = 22,
+    PickupAttack = 23,
+    PickupControl = 24,
+    PickupTempo = 25,
 };
 
 enum class AudioCueKind : std::uint8_t {
@@ -90,6 +96,10 @@ enum class AudioCueKind : std::uint8_t {
     CastRainQ = 18,
     ShortCircuitBlast = 19,
     CastStormR = 20,
+    PickupTreasure = 21,
+    PickupAttack = 22,
+    PickupControl = 23,
+    PickupTempo = 24,
 };
 
 struct AudioCue {
@@ -105,13 +115,133 @@ enum class HudNoticeKind : std::uint8_t {
     HeartSpawned = 3,
     HeartCollected = 4,
     ReviveTriggered = 5,
+    PickupGrabbed = 6,
 };
+
+enum class GamePhase : std::uint8_t {
+    Early = 0, // 0-35s y <22 bajas: foco en Tesoro (monedas/estrellas) + Prisa ligera
+    Mid   = 1, // 35-75s o 22-54 bajas: entran Control, Reset Total y primeros de Ataque
+    Late  = 2, // 75s+ o 55+ bajas: arsenal completo con foco en combate pesado
+};
+
+inline const char* gamePhaseLabel(GamePhase ph) {
+    switch (ph) {
+        case GamePhase::Early: return "EARLY (Tesoro / Puntos)";
+        case GamePhase::Mid:   return "MID (Mixto + Control)";
+        case GamePhase::Late:  return "LATE (Combate Pesado)";
+    }
+    return "EARLY";
+}
+
+enum class PickupGroup : std::uint8_t {
+    Treasure = 0, // Dorado: monedas, estrella tesoro, puntos y avance de Corazon
+    Attack   = 1, // Fuego/Cian: mejoras explosivas de Q y bajas
+    Control  = 2, // Hielo/Cristal: ralentizacion y escudo defensivo
+    Tempo    = 3, // Esmeralda/Violeta: reset total de CDs (incl. Ulti R!) y velocidad
+};
+
+inline const char* pickupGroupLabel(PickupGroup g) {
+    switch (g) {
+        case PickupGroup::Treasure: return "TESORO";
+        case PickupGroup::Attack:   return "ATAQUE";
+        case PickupGroup::Control:  return "CONTROL";
+        case PickupGroup::Tempo:    return "TEMPO";
+    }
+    return "TESORO";
+}
 
 struct HudNotice {
     HudNoticeKind kind{HudNoticeKind::KillScore};
     Vec2 worldPos{480.0f, 270.0f};
     std::uint32_t value{0};
     bool bonus{false};
+    std::string title;
+    std::string detail;
+    PickupGroup group{PickupGroup::Treasure};
+    bool isMajorBurst{false};
+};
+
+// ============================================================================
+// Shared Floor Floating-Orb Objectives (identical across ALL arena scenarios!)
+// ============================================================================
+enum class PickupKind : std::uint8_t {
+    None = 0,
+    GoldCoins      = 1, // TESORO: 5 orbes dorados en arco (+5 pts & +3 Corazon c/u; +25 pts & +10 Corazon al completar)
+    GoldJackpot    = 2, // TESORO: Estrella Dorada (+30 pts y +15 al Corazon al instante)
+    BounceQ        = 3, // ATAQUE: Q rebota automaticamente al enemigo mas cercano (hasta 2 rebotes) 10s (+12 pts)
+    RapidQ         = 4, // ATAQUE: CD de Q a la mitad (0.25s) 8s (+12 pts)
+    TripleQ        = 5, // ATAQUE: Cada Q dispara 3 proyectiles en abanico 8s (+15 pts)
+    ExplosiveKills = 6, // ATAQUE: Cada baja detona en area (r82u, sin danarte) 10s (+15 pts)
+    SlowMinions    = 7, // CONTROL: Todos los enemigos 45% mas lentos 8s (+15 pts)
+    ArcaneShield   = 8, // CONTROL: Absorbe 1 golpe letal y despeja enemigos cercanos (+15 pts)
+    ResetCooldowns = 9, // TEMPO: Reset total de Q, E, F y ULTI R a 0.0s al instante (+20 pts)
+    SpeedHaste     = 10,// TEMPO: +35% velocidad de movimiento 8s (+15 pts)
+    Count          = 11,
+};
+
+struct PickupMeta {
+    PickupKind kind;
+    PickupGroup group;
+    std::uint32_t basePoints;
+    const char* shortTag;
+    const char* name;
+    const char* desc;
+};
+
+inline constexpr std::array<PickupMeta, 10> kPickupCatalog = {{
+    {PickupKind::GoldCoins,      PickupGroup::Treasure,  5u, "MONEDA",     "Orbes Dorados (x5)",     "Arco de 5 orbes: +5 pts y +3 Corazon c/u (+25 pts y +10 Corazon al juntarlos)."},
+    {PickupKind::GoldJackpot,    PickupGroup::Treasure, 30u, "TESORO +30", "Estrella de Tesoro",     "+30 puntos extra y +15 al progreso de Vida Extra al instante."},
+    {PickupKind::BounceQ,        PickupGroup::Attack,   12u, "Q REBOTE",   "Q con Rebote (10s)",     "+12 pts · Cada Q rebota al enemigo mas cercano (hasta 2 rebotes)."},
+    {PickupKind::RapidQ,         PickupGroup::Attack,   12u, "FRENESI Q",  "Frenesi de Q (8s)",      "+12 pts · Cooldown de Q a la mitad (0.25s) durante 8s."},
+    {PickupKind::TripleQ,        PickupGroup::Attack,   15u, "TRIPLE Q",   "Triple Q Abanico (8s)",  "+15 pts · Cada Q dispara 3 proyectiles en abanico (laterales no rompen racha)."},
+    {PickupKind::ExplosiveKills, PickupGroup::Attack,   15u, "EXPLOSIVO",  "Bajas Explosivas (10s)", "+15 pts · Cada baja detona en area (r82u) matando cercanos, sin danarte."},
+    {PickupKind::SlowMinions,    PickupGroup::Control,  15u, "ESCARCHA",   "Escarcha (Lentos 8s)",   "+15 pts · Todos los enemigos van 45% mas lentos durante 8s."},
+    {PickupKind::ArcaneShield,   PickupGroup::Control,  15u, "ESCUDO",     "Escudo Arcano",          "+15 pts · Absorbe 1 impacto letal y despeja enemigos cercanos."},
+    {PickupKind::ResetCooldowns, PickupGroup::Tempo,    20u, "RESET ALL",  "Reset Total (Q/E/F/R)",  "+20 pts · Reinicia Q, E, F y la ULTI R a 0.0s al instante."},
+    {PickupKind::SpeedHaste,     PickupGroup::Tempo,    15u, "PRISA",      "Prisa +35% Vel. (8s)",   "+15 pts · +35% velocidad de movimiento durante 8s."},
+}};
+
+inline const PickupMeta* findPickupMeta(PickupKind k) {
+    for (const auto& m : kPickupCatalog) {
+        if (m.kind == k) return &m;
+    }
+    return nullptr;
+}
+
+struct FloorPickup {
+    std::uint32_t id{0};
+    PickupKind kind{PickupKind::GoldCoins};
+    Vec2 pos{480.0f, 270.0f};
+    float radius{24.0f};
+    float age{0.0f};
+    float maxLife{18.0f};
+    std::uint32_t groupId{0};
+};
+
+struct PickupBurst {
+    std::uint32_t id{0};
+    Vec2 pos{480.0f, 270.0f};
+    PickupGroup group{PickupGroup::Treasure};
+    float age{0.0f};
+    float duration{0.38f};
+    float scale{1.0f};
+};
+
+struct ActiveBuffs {
+    float slowMinionsTimer{0.0f};
+    float bounceQTimer{0.0f};
+    float rapidQTimer{0.0f};
+    float tripleQTimer{0.0f};
+    float speedHasteTimer{0.0f};
+    float explosiveKillsTimer{0.0f};
+    bool hasShield{false};
+    float shieldTimer{0.0f};
+};
+
+struct PickupStats {
+    std::uint32_t spawned{0};
+    std::uint32_t picked{0};
+    std::uint32_t bonusKills{0};
 };
 
 struct FinalScoreBreakdown {
@@ -281,6 +411,10 @@ struct Projectile {
     bool castShadow{true};
     bool fromPlayerQ{false};
     bool isWaterBolt{false};
+    bool countedStreak{false};
+    int bouncesLeft{0};
+    bool isBounceShot{false};
+    std::vector<std::uint32_t> hitNpcIds;
 };
 
 // Mode B (ElectroCoop): Active Q Rain Downpour zone drenching & short-circuiting groups of robot chickens

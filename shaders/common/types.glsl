@@ -40,6 +40,10 @@ const uint EV_WATER_EVAPORATE  = 18u;
 const uint EV_RAIN_FALL        = 19u;
 const uint EV_SHORT_CIRCUIT    = 20u;
 const uint EV_WATER_TRAIL      = 21u;
+const uint EV_PICKUP_TREASURE  = 22u;
+const uint EV_PICKUP_ATTACK    = 23u;
+const uint EV_PICKUP_CONTROL   = 24u;
+const uint EV_PICKUP_TEMPO     = 25u;
 
 // --- Exact 2.5D Perspective Camera Constants (1:1 with VulkanEngine::screenToArena) ---
 const float kCamD0     = 1.24;
@@ -66,7 +70,7 @@ struct GpuEntity {
     vec2 facing; // For rocks (kind==4): x = hpFraction, y = hitFlash
     float radius;
     float animPhase;
-    uint kind;   // 0=player, 1=npc, 2=Q, 3=W, 4=rock, 5=heart, 6=rain_zone, 7=lightning_arc
+    uint kind;   // 0=player, 1=npc, 2=Q, 3=W, 4=rock, 5=heart, 6=rain_zone, 7=lightning_arc, 8=pickup_orb, 9=pickup_burst
     uint flags;  // For rocks: stable rock ID seed
 };
 

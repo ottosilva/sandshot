@@ -574,8 +574,9 @@ void drawCenteredText(ImFont* font, float size, const char* text, ImVec4 col) {
     ImGui::PopFont();
 }
 
-void queueCallout(HudState& state, CalloutKind kind, std::string title, std::string sub, float duration) {
-    HudCallout next{kind, std::move(title), std::move(sub), 0.0f, duration};
+void queueCallout(HudState& state, CalloutKind kind, std::string title, std::string sub, float duration,
+                  game::PickupGroup group = game::PickupGroup::Treasure) {
+    HudCallout next{kind, std::move(title), std::move(sub), 0.0f, duration, group};
     if (state.activeCallout.kind == CalloutKind::None) {
         state.activeCallout = std::move(next);
         return;
@@ -922,6 +923,8 @@ void resetHudRunAnimations(HudState& state) {
     state.scorePopTimer = 0.0f;
     for (auto& pip : state.scorePips) pip = ScorePip{};
     state.nextScorePip = 0;
+    for (auto& wp : state.worldPointPops) wp = WorldPointPop{};
+    state.nextWorldPointPop = 0;
 
     state.prevTotalHearts = 1;
     state.brokenHeartSlot = 0;
@@ -1010,8 +1013,246 @@ void pushHudNotice(HudState& state, const game::HudNotice& notice) {
                          "CORAZÓN CONSUMIDO · INVULNERABLE", 2.25f);
             break;
         }
+        case HudNoticeKind::PickupGrabbed: {
+            if (notice.value > 0u) {
+                WorldPointPop& wp = state.worldPointPops[static_cast<std::size_t>(state.nextWorldPointPop)];
+                state.nextWorldPointPop = (state.nextWorldPointPop + 1) % static_cast<int>(state.worldPointPops.size());
+                wp.worldPos = notice.worldPos;
+                wp.points = notice.value;
+                wp.group = notice.group;
+                wp.age = 0.0f;
+                wp.duration = notice.isMajorBurst ? 1.24f : 0.88f;
+                wp.jitterX = static_cast<float>((state.nextWorldPointPop % 5) - 2) * 8.0f;
+                wp.isBig = notice.isMajorBurst;
+                wp.isX2 = notice.bonus;
+                wp.active = true;
+            }
+            if (!notice.title.empty()) {
+                std::string subLine = notice.detail;
+                if (notice.value > 0u) {
+                    char ptTag[32];
+                    std::snprintf(ptTag, sizeof(ptTag), "+%u PTS · ", notice.value);
+                    subLine = std::string(ptTag) + subLine;
+                }
+                queueCallout(state, CalloutKind::PickupGrabbed,
+                             notice.title, std::move(subLine), 1.95f, notice.group);
+            }
+            break;
+        }
     }
 }
+
+namespace {
+
+ImU32 groupPrimaryColor(game::PickupGroup g) {
+    using game::PickupGroup;
+    switch (g) {
+        case PickupGroup::Treasure: return IM_COL32(255, 214, 58, 255);
+        case PickupGroup::Attack:   return IM_COL32(255, 114, 48, 255);
+        case PickupGroup::Control:  return IM_COL32(98, 216, 255, 255);
+        case PickupGroup::Tempo:    return IM_COL32(72, 240, 146, 255);
+    }
+    return kGoldBright;
+}
+
+ImU32 groupSecondaryColor(game::PickupGroup g) {
+    using game::PickupGroup;
+    switch (g) {
+        case PickupGroup::Treasure: return IM_COL32(255, 248, 194, 255);
+        case PickupGroup::Attack:   return IM_COL32(52, 232, 252, 255);
+        case PickupGroup::Control:  return IM_COL32(230, 248, 255, 255);
+        case PickupGroup::Tempo:    return IM_COL32(198, 112, 255, 255);
+    }
+    return kTextIvory;
+}
+
+ImU32 pickupPrimaryColor(game::PickupKind k) {
+    using game::PickupKind;
+    switch (k) {
+        case PickupKind::GoldCoins:      return IM_COL32(255, 214, 58, 255);
+        case PickupKind::GoldJackpot:    return IM_COL32(255, 192, 42, 255);
+        case PickupKind::BounceQ:        return IM_COL32(52, 232, 252, 255);
+        case PickupKind::RapidQ:         return IM_COL32(255, 118, 36, 255);
+        case PickupKind::TripleQ:        return IM_COL32(255, 168, 48, 255);
+        case PickupKind::ExplosiveKills: return IM_COL32(255, 78, 96, 255);
+        case PickupKind::SlowMinions:    return IM_COL32(96, 214, 255, 255);
+        case PickupKind::ArcaneShield:   return IM_COL32(210, 244, 255, 255);
+        case PickupKind::ResetCooldowns: return IM_COL32(196, 116, 255, 255);
+        case PickupKind::SpeedHaste:     return IM_COL32(72, 240, 146, 255);
+        default:                         return kGoldBright;
+    }
+}
+
+void drawPickupsAndBuffWorldOverlays(
+    ImDrawList* dl,
+    const game::ArenaWorld& world,
+    const vk::VulkanEngine& engine,
+    const HudState& state,
+    ImFont* uiFont,
+    ImFont* titleFont,
+    ImVec2 disp,
+    float tNow
+) {
+    const auto& cfg   = world.config();
+    const auto& p     = world.player();
+    const auto& buffs = world.activeBuffs();
+
+    auto toScr = [&](game::Vec2 pos, float z = 0.0f) -> ImVec2 {
+        const auto s = engine.arenaToScreen(pos, z, cfg.width, cfg.height);
+        return {s.x, s.y};
+    };
+
+    // 1. Subtle frost rings under slowed enemies (works identically for lancers & robot chickens!)
+    if (buffs.slowMinionsTimer > 0.01f) {
+        const float fade = std::clamp(buffs.slowMinionsTimer, 0.0f, 1.0f);
+        for (const auto& n : world.npcs()) {
+            const ImVec2 sc = toScr(n.pos, 2.0f);
+            dl->AddCircle(sc, 15.0f, withAlpha(IM_COL32(96, 214, 255, 200), fade), 18, 1.8f);
+        }
+    }
+
+    // 2. Player active buff auras (Shield bubble + Haste wind rings)
+    if (world.isAlive()) {
+        const ImVec2 pScr = toScr(p.pos, 14.0f);
+        if (buffs.hasShield) {
+            const float pulse = 0.5f + 0.5f * std::sin(tNow * 6.5f);
+            dl->AddCircleFilled(pScr, 24.0f, IM_COL32(140, 234, 255, 36), 28);
+            dl->AddCircle(pScr, 24.0f + pulse * 2.0f, IM_COL32(215, 248, 255, 220), 28, 2.2f);
+        }
+        if (buffs.speedHasteTimer > 0.01f) {
+            const ImVec2 foot = toScr(p.pos, 2.0f);
+            dl->AddCircle(foot, 19.0f + std::fmod(tNow * 24.0f, 10.0f),
+                          IM_COL32(74, 236, 134, 150), 22, 1.8f);
+        }
+    }
+
+    // 3. Minimalist whisper labels & subtle compass pointers for the real Vulkan 2.5D Floating Orbs
+    const ImVec2 pScr = toScr(p.pos, 12.0f);
+    bool drewCoinPointer = false;
+    for (const auto& pk : world.floorPickups()) {
+        const float remain = pk.maxLife - pk.age;
+        if (remain < 3.0f && std::sin(tNow * 22.0f) < -0.25f) continue;
+
+        const ImU32 col = pickupPrimaryColor(pk.kind);
+        const bool isCoin = (pk.kind == game::PickupKind::GoldCoins);
+        const float bob = std::sin(tNow * (isCoin ? 5.2f : 3.6f) + static_cast<float>(pk.id & 63u) * 1.37f) * (isCoin ? 2.4f : 3.6f);
+        const ImVec2 baseScr = toScr(pk.pos, 2.0f);
+
+        if (isCoin) {
+            if (!drewCoinPointer && world.isAlive()) {
+                const float dx = baseScr.x - pScr.x, dy = baseScr.y - pScr.y;
+                const float dist = std::hypot(dx, dy);
+                if (dist > 118.0f) {
+                    drewCoinPointer = true;
+                    const float ux = dx / dist, uy = dy / dist;
+                    const float px = -uy, py = ux;
+                    const float orbR = 40.0f;
+                    dl->AddTriangleFilled(
+                        {pScr.x + ux * (orbR + 10.0f), pScr.y + uy * (orbR + 10.0f)},
+                        {pScr.x + ux * orbR + px * 5.2f, pScr.y + uy * orbR + py * 5.2f},
+                        {pScr.x + ux * orbR - px * 5.2f, pScr.y + uy * orbR - py * 5.2f},
+                        IM_COL32(255, 218, 64, 220));
+                }
+            }
+            continue;
+        }
+
+        const ImVec2 labelAnchor = toScr(pk.pos, 32.0f + bob);
+        const auto* meta = game::findPickupMeta(pk.kind);
+        if (meta) {
+            const ImVec2 tsz = uiFont->CalcTextSizeA(11.5f, FLT_MAX, 0.0f, meta->shortTag);
+            drawSoftBackdrop(dl, {labelAnchor.x, labelAnchor.y - 4.0f}, tsz.x * 0.55f + 8.0f, 8.5f, 0.42f);
+            drawOutlinedText(dl, uiFont, 11.5f, {labelAnchor.x - tsz.x * 0.5f, labelAnchor.y - 10.0f},
+                             withAlpha(col, 0.94f), meta->shortTag);
+        }
+
+        if (world.isAlive()) {
+            const float dx = baseScr.x - pScr.x, dy = baseScr.y - pScr.y;
+            const float dist = std::hypot(dx, dy);
+            if (dist > 118.0f) {
+                const float ux = dx / dist, uy = dy / dist;
+                const float px = -uy, py = ux;
+                const float orbR = 40.0f;
+                dl->AddTriangleFilled(
+                    {pScr.x + ux * (orbR + 10.0f), pScr.y + uy * (orbR + 10.0f)},
+                    {pScr.x + ux * orbR + px * 5.2f, pScr.y + uy * orbR + py * 5.2f},
+                    {pScr.x + ux * orbR - px * 5.2f, pScr.y + uy * orbR - py * 5.2f},
+                    withAlpha(col, 0.88f));
+            }
+        }
+    }
+
+    // 4. Juicy World-Space -> Score-Counter "+POINTS" Flying Animation!
+    const ImVec2 scoreTarget{disp.x * 0.5f, 30.0f};
+    for (const auto& wp : state.worldPointPops) {
+        if (!wp.active || wp.points == 0u) continue;
+        const float u = std::clamp(wp.age / std::max(0.1f, wp.duration), 0.0f, 1.0f);
+        const ImU32 c1 = groupPrimaryColor(wp.group);
+        const ImU32 c2 = groupSecondaryColor(wp.group);
+
+        const ImVec2 origin = toScr(wp.worldPos, 24.0f);
+        const ImVec2 hoverPos{origin.x + wp.jitterX, origin.y - (wp.isBig ? 54.0f : 36.0f)};
+
+        ImVec2 drawPos{};
+        float textScale = 1.0f;
+        float alpha = 1.0f;
+
+        if (u < 0.52f) {
+            const float p1 = u / 0.52f;
+            const float rise = easeOutCubic(p1);
+            drawPos = {origin.x + wp.jitterX * rise, origin.y - (wp.isBig ? 54.0f : 36.0f) * rise};
+            if (p1 < 0.28f) {
+                const float ep = p1 / 0.28f;
+                textScale = 0.48f + 0.94f * easeOutCubic(ep);
+            } else {
+                const float settle = (p1 - 0.28f) / 0.72f;
+                textScale = 1.42f - 0.34f * easeOutCubic(settle);
+            }
+            alpha = 1.0f;
+        } else {
+            const float p2 = (u - 0.52f) / 0.48f;
+            const float t = p2 * p2 * (3.0f - 2.0f * p2);
+            const ImVec2 ctrl{
+                (hoverPos.x + scoreTarget.x) * 0.5f + (hoverPos.x < scoreTarget.x ? -42.0f : 42.0f),
+                std::min(hoverPos.y, scoreTarget.y) - 30.0f
+            };
+            const float inv = 1.0f - t;
+            drawPos = {
+                inv * inv * hoverPos.x + 2.0f * inv * t * ctrl.x + t * t * scoreTarget.x,
+                inv * inv * hoverPos.y + 2.0f * inv * t * ctrl.y + t * t * scoreTarget.y
+            };
+            textScale = 1.08f * (1.0f - 0.45f * t);
+            alpha = (p2 > 0.78f) ? (1.0f - (p2 - 0.78f) / 0.22f) : 1.0f;
+
+            for (int k = 1; k <= 3; ++k) {
+                const float tk = std::max(0.0f, t - static_cast<float>(k) * 0.055f);
+                const float ik = 1.0f - tk;
+                const ImVec2 tp{
+                    ik * ik * hoverPos.x + 2.0f * ik * tk * ctrl.x + tk * tk * scoreTarget.x,
+                    ik * ik * hoverPos.y + 2.0f * ik * tk * ctrl.y + tk * tk * scoreTarget.y
+                };
+                const float tr = (wp.isBig ? 3.8f : 2.6f) * (1.0f - static_cast<float>(k) * 0.22f);
+                dl->AddCircleFilled(tp, tr, withAlpha((k & 1) ? c2 : c1, alpha * (0.72f - static_cast<float>(k) * 0.16f)), 10);
+            }
+        }
+
+        char ptBuf[32];
+        if (wp.isBig) {
+            if (wp.isX2) std::snprintf(ptBuf, sizeof(ptBuf), "+%u PTS x2!", wp.points);
+            else         std::snprintf(ptBuf, sizeof(ptBuf), "+%u PTS", wp.points);
+        } else {
+            std::snprintf(ptBuf, sizeof(ptBuf), "+%u", wp.points);
+        }
+
+        const float px = (wp.isBig ? 22.5f : 17.0f) * textScale;
+        const ImVec2 sz = titleFont->CalcTextSizeA(px, FLT_MAX, 0.0f, ptBuf);
+        drawSoftBackdrop(dl, drawPos, sz.x * 0.60f + 10.0f, sz.y * 0.62f + 5.0f, 0.52f * alpha);
+        drawOutlinedText(dl, titleFont, px, {drawPos.x - sz.x * 0.5f, drawPos.y - sz.y * 0.5f},
+                         wp.isX2 ? kSolarGold : c1, ptBuf, alpha);
+    }
+}
+
+} // namespace
 
 HudActions drawGameHudAndProfiler(
     game::ArenaWorld& world,
@@ -1049,6 +1290,14 @@ HudActions drawGameHudAndProfiler(
             if (!pip.active) continue;
             pip.age += uiDt;
             if (pip.age >= 0.65f) pip.active = false;
+        }
+        for (auto& wp : state.worldPointPops) {
+            if (!wp.active) continue;
+            wp.age += uiDt;
+            if (wp.age >= wp.duration) {
+                wp.active = false;
+                state.scorePopTimer = 0.24f;
+            }
         }
 
         const int curHearts = world.totalHearts();
@@ -1116,6 +1365,9 @@ HudActions drawGameHudAndProfiler(
 
     // --- 1. Frameless Floating Gameplay HUD (melts directly over the glade terrain — zero boxes/frames!) ---
     if (!state.showMainMenu || state.hasStartedOnce) {
+        // Draw shared floating-orb micro-labels, buff auras & flying +PTS across BOTH scenarios!
+        drawPickupsAndBuffWorldOverlays(bgDl, world, engine, state, uiFont, titleFont, disp, tNow);
+
         const float cx = disp.x * 0.5f;
         const bool isX2 = world.isDoubleScoreActive();
         const float ov = state.overdriveBlend;
@@ -1195,10 +1447,10 @@ HudActions drawGameHudAndProfiler(
                                  kGoldBright, ovBuf);
             }
 
-            // Next-100-Kills mini crystal heart + slim frameless progress bar
+            // Next-100-Kills mini crystal heart + slim frameless progress bar (includes Treasure heart bonus!)
             const float gX = hX0 + heartsBlockW + 10.0f;
             const std::uint32_t interval = std::max<std::uint32_t>(1u, cfg.heartKillsInterval);
-            const std::uint32_t modKills = world.kills() % interval;
+            const std::uint32_t modKills = world.heartProgressMod();
             const float heartFrac = world.heartPickup().active ? 1.0f : (static_cast<float>(modKills) / static_cast<float>(interval));
             const ImVec2 miniC{gX + 8.0f, hCy};
             const float miniPulse = world.heartPickup().active ? (1.0f + 0.15f * std::sin(tNow * 10.0f)) : 1.0f;
@@ -1469,6 +1721,11 @@ HudActions drawGameHudAndProfiler(
                     titleCol = kTealBright; subCol = IM_COL32(255, 236, 170, 255); ruleCol = kTealArcane; break;
                 case CalloutKind::StreakBroken:
                     titleCol = IM_COL32(255, 146, 154, 255); subCol = IM_COL32(210, 194, 200, 240); ruleCol = kAshBreak; break;
+                case CalloutKind::PickupGrabbed:
+                    titleCol = groupPrimaryColor(co.group);
+                    subCol   = groupSecondaryColor(co.group);
+                    ruleCol  = groupPrimaryColor(co.group);
+                    break;
                 case CalloutKind::None:
                     break;
             }
@@ -1586,6 +1843,47 @@ HudActions drawGameHudAndProfiler(
                           p.fCooldownLeft, cfg.fCooldown, 2, state.slotReadyFlash[2], electroMode);
             drawSkillSlot(bgDl, {startX + (boxSize + gap) * 3.0f, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castR),
                           p.rCooldownLeft, world.activeRCooldownMax(), 3, state.slotReadyFlash[3], electroMode);
+
+            // Compact Floating Active Buff Pills cleanly centered above Q/E/F/R (shared in both modes!)
+            {
+                struct BuffPill { const char* lbl; float secs; ImU32 col; };
+                std::vector<BuffPill> pills;
+                const auto& b = world.activeBuffs();
+                if (b.slowMinionsTimer > 0.05f)    pills.push_back({"ESCARCHA",  b.slowMinionsTimer,    pickupPrimaryColor(game::PickupKind::SlowMinions)});
+                if (b.bounceQTimer > 0.05f)        pills.push_back({"Q REBOTE",  b.bounceQTimer,        pickupPrimaryColor(game::PickupKind::BounceQ)});
+                if (b.rapidQTimer > 0.05f)         pills.push_back({"FRENESI Q", b.rapidQTimer,         pickupPrimaryColor(game::PickupKind::RapidQ)});
+                if (b.tripleQTimer > 0.05f)        pills.push_back({"TRIPLE Q",  b.tripleQTimer,        pickupPrimaryColor(game::PickupKind::TripleQ)});
+                if (b.hasShield)                   pills.push_back({"ESCUDO",    b.shieldTimer,         pickupPrimaryColor(game::PickupKind::ArcaneShield)});
+                if (b.speedHasteTimer > 0.05f)     pills.push_back({"PRISA",     b.speedHasteTimer,     pickupPrimaryColor(game::PickupKind::SpeedHaste)});
+                if (b.explosiveKillsTimer > 0.05f) pills.push_back({"EXPLOSIVO", b.explosiveKillsTimer, pickupPrimaryColor(game::PickupKind::ExplosiveKills)});
+
+                if (!pills.empty()) {
+                    const float pillH = 21.0f;
+                    const float pillGap = 7.0f;
+                    const float pillY = slotY - (p.invulnTimer > 0.22f ? 48.0f : 30.0f);
+                    float totalW = 0.0f;
+                    std::vector<std::string> texts;
+                    std::vector<float> widths;
+                    for (const auto& bp : pills) {
+                        char buf[36];
+                        std::snprintf(buf, sizeof(buf), "%s %.1fs", bp.lbl, bp.secs);
+                        texts.emplace_back(buf);
+                        const float w = uiFont->CalcTextSizeA(12.0f, FLT_MAX, 0.0f, buf).x + 16.0f;
+                        widths.push_back(w);
+                        totalW += w;
+                    }
+                    totalW += pillGap * static_cast<float>(pills.size() - 1);
+                    float px = cx - totalW * 0.5f;
+                    for (std::size_t i = 0; i < pills.size(); ++i) {
+                        const ImVec2 pMin{px, pillY};
+                        const ImVec2 pMax{px + widths[i], pillY + pillH};
+                        bgDl->AddRectFilled(pMin, pMax, IM_COL32(8, 16, 26, 210), 10.0f);
+                        bgDl->AddRect(pMin, pMax, withAlpha(pills[i].col, 0.85f), 10.0f, 0, 1.5f);
+                        drawOutlinedText(bgDl, uiFont, 12.0f, {px + 8.0f, pillY + 3.5f}, pills[i].col, texts[i].c_str());
+                        px += widths[i] + pillGap;
+                    }
+                }
+            }
 
             // Left Floating Stat: Kills ("BAJAS") directly over terrain!
             {
@@ -2317,6 +2615,22 @@ HudActions drawGameHudAndProfiler(
             }
             ImGui::SliderFloat("Player Hitbox", &world.configMut().playerRadius, 8.0f, 24.0f);
             ImGui::SliderFloat("Q Hitbox", &world.configMut().qRadius, 6.0f, 22.0f);
+
+            ImGui::SeparatorText("Orbes / Objetivos en el Piso");
+            ImGui::Text("Fase: %s | Orbes: %zu | Monedas: %u",
+                        game::gamePhaseLabel(world.currentGamePhase()),
+                        world.floorPickups().size(), world.coinsCollected());
+            bool autoPk = world.autoPickups();
+            if (ImGui::Checkbox("Auto-Spawn Orbes", &autoPk)) {
+                world.setAutoPickups(autoPk);
+            }
+            if (ImGui::Button("Tesoro", ImVec2(80, 24)))  { world.setGodMode(true); world.spawnPickupFromGroup(game::PickupGroup::Treasure, false); }
+            ImGui::SameLine();
+            if (ImGui::Button("Ataque", ImVec2(80, 24)))  { world.setGodMode(true); world.spawnPickupFromGroup(game::PickupGroup::Attack, false); }
+            ImGui::SameLine();
+            if (ImGui::Button("Control", ImVec2(80, 24))) { world.setGodMode(true); world.spawnPickupFromGroup(game::PickupGroup::Control, false); }
+            ImGui::SameLine();
+            if (ImGui::Button("Tempo", ImVec2(80, 24)))   { world.setGodMode(true); world.spawnPickupFromGroup(game::PickupGroup::Tempo, false); }
         }
         ImGui::End();
     }

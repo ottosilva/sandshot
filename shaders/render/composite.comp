@@ -611,6 +611,139 @@ vec3 shadeTerrainCell(ivec2 sandCoord, ivec2 dim, uint cell, vec2 arenaPos, out 
     return vec3(0.04, 0.11, 0.06);
 }
 
+// Shared palette for 2.5D volumetric floating pickup orbs (kind == 8) & kinetic detonations (kind == 9)
+void pickupOrbPalette(uint flags, out vec3 primary, out vec3 coreCol, out vec3 rimCol) {
+    uint grp = flags & 3u;
+    uint pk  = (flags >> 2u) & 15u;
+    if (grp == 0u) {
+        primary = vec3(1.88, 1.32, 0.14);
+        coreCol = vec3(2.90, 2.58, 1.55);
+        rimCol  = vec3(2.45, 1.92, 0.36);
+    } else if (grp == 1u) {
+        if (pk == 3u) {
+            primary = vec3(0.18, 1.62, 2.45);
+            coreCol = vec3(2.15, 2.90, 3.20);
+            rimCol  = vec3(0.55, 2.15, 2.85);
+        } else if (pk == 6u) {
+            primary = vec3(2.25, 0.24, 0.28);
+            coreCol = vec3(3.05, 1.95, 1.15);
+            rimCol  = vec3(2.55, 0.62, 0.30);
+        } else {
+            primary = vec3(2.15, 0.72, 0.10);
+            coreCol = vec3(3.05, 2.48, 1.20);
+            rimCol  = vec3(2.45, 1.28, 0.26);
+        }
+    } else if (grp == 2u) {
+        if (pk == 8u) {
+            primary = vec3(0.75, 1.72, 2.38);
+            coreCol = vec3(2.80, 2.96, 3.20);
+            rimCol  = vec3(1.65, 2.42, 2.92);
+        } else {
+            primary = vec3(0.24, 1.52, 2.48);
+            coreCol = vec3(2.30, 2.86, 3.20);
+            rimCol  = vec3(0.82, 2.22, 2.95);
+        }
+    } else {
+        if (pk == 9u) {
+            primary = vec3(1.48, 0.46, 2.42);
+            coreCol = vec3(2.68, 2.32, 3.12);
+            rimCol  = vec3(0.36, 2.35, 1.38);
+        } else {
+            primary = vec3(0.20, 1.95, 0.92);
+            coreCol = vec3(2.10, 3.00, 2.22);
+            rimCol  = vec3(0.68, 2.48, 1.48);
+        }
+    }
+}
+
+// Cohesive enemy-death-style blast gradient for pickup detonations (kind == 9)
+vec3 pickupBlastGradient(uint grp, float temp) {
+    float t = clamp(temp, 0.0, 1.0);
+    if (grp == 0u) {
+        vec3 c0 = vec3(0.95, 0.36, 0.04);
+        vec3 c1 = vec3(2.25, 1.58, 0.18);
+        vec3 c2 = vec3(3.10, 2.88, 1.95);
+        return (t < 0.55) ? mix(c0, c1, t / 0.55) : mix(c1, c2, (t - 0.55) / 0.45);
+    } else if (grp == 1u) {
+        vec3 c0 = vec3(1.45, 0.14, 0.06);
+        vec3 c1 = vec3(2.55, 0.78, 0.14);
+        vec3 c2 = vec3(3.15, 2.65, 1.65);
+        return (t < 0.55) ? mix(c0, c1, t / 0.55) : mix(c1, c2, (t - 0.55) / 0.45);
+    } else if (grp == 2u) {
+        vec3 c0 = vec3(0.14, 0.42, 1.55);
+        vec3 c1 = vec3(0.42, 1.85, 2.75);
+        vec3 c2 = vec3(2.75, 3.05, 3.25);
+        return (t < 0.55) ? mix(c0, c1, t / 0.55) : mix(c1, c2, (t - 0.55) / 0.45);
+    } else {
+        vec3 c0 = vec3(0.92, 0.24, 1.75);
+        vec3 c1 = vec3(0.28, 2.15, 1.22);
+        vec3 c2 = vec3(2.55, 3.08, 2.65);
+        return (t < 0.55) ? mix(c0, c1, t / 0.55) : mix(c1, c2, (t - 0.55) / 0.45);
+    }
+}
+
+// Volumetric 2.5D Floating Crystal/Energy Orb (shared identically across Classic & Cortocircuito!)
+vec4 evalFloatingOrb25D(vec2 suv, GpuEntity e, out float outEm) {
+    outEm = 0.0;
+    float remain = e.facing.x - e.animPhase;
+    if (remain < 3.0 && sin(uParams.time * 22.0) < -0.25) return vec4(0.0);
+
+    uint pk = (e.flags >> 2u) & 15u;
+    bool isCoin = (pk == 1u);
+    bool isJackpot = (pk == 2u);
+    float seed = e.facing.y;
+    float bobZ = (isCoin ? 11.5 : 17.5) + sin(uParams.time * (isCoin ? 5.2 : 3.6) + seed * 1.37) * (isCoin ? 2.4 : 3.6);
+
+    float invD;
+    vec2 centerUv = projectArenaToScreenUv(e.pos, bobZ, invD);
+    vec2 d = vec2((suv.x - centerUv.x) * uParams.arenaWidth  / (kCamScaleX * invD),
+                  (suv.y - centerUv.y) * uParams.arenaHeight / (kCamLiftZ  * invD));
+
+    float rad = e.radius;
+    float rSq = dot(d, d);
+    if (rSq > (rad + 2.2) * (rad + 2.2)) return vec4(0.0);
+
+    float r = sqrt(rSq);
+    float rNorm = r / max(rad, 1.0);
+    float sphereAlpha = smoothstep(1.04, 0.86, rNorm);
+    if (sphereAlpha < 0.02) return vec4(0.0);
+
+    vec3 primary, coreCol, rimCol;
+    pickupOrbPalette(e.flags, primary, coreCol, rimCol);
+
+    float nz = sqrt(max(0.0, 1.0 - min(rNorm * rNorm, 0.999)));
+    vec3 N = normalize(vec3(d.x / max(rad, 1.0), -d.y / max(rad, 1.0), nz));
+
+    float ang = atan(d.y, d.x);
+    float swirl = valueNoise(vec2(ang * 2.5 + uParams.time * 2.8 + seed, rNorm * 4.5 - uParams.time * 2.2)) * 0.60
+                + valueNoise(vec2(d.x * 0.24 - uParams.time * 1.8, d.y * 0.24 + uParams.time * 1.5)) * 0.40;
+    float pulse = 0.88 + 0.16 * sin(uParams.time * 5.5 + seed * 2.1);
+
+    float coreGlow = exp(-(rNorm * rNorm) * (isCoin ? 2.6 : 3.4)) * (0.72 + 0.45 * swirl);
+    float fresnel  = pow(1.0 - nz, 2.35);
+    float spec     = pow(max(dot(N, normalize(vec3(-0.46, 0.56, 0.68))), 0.0), 26.0);
+    float darkEdge = smoothstep(0.76, 1.00, rNorm) * 0.45;
+
+    vec3 shellBase = mix(vec3(0.025, 0.035, 0.055), primary * 0.42, 0.35 + 0.65 * swirl);
+    vec3 col = shellBase * (1.0 - darkEdge)
+             + primary * (0.45 + 0.72 * swirl) * (0.45 + 0.55 * nz) * pulse
+             + coreCol * coreGlow * 0.92
+             + rimCol  * fresnel * 1.35
+             + vec3(2.85, 2.90, 2.95) * spec * 1.25;
+
+    if (isJackpot) {
+        float rot = uParams.time * 1.8;
+        float cr = cos(rot), sr = sin(rot);
+        vec2 rd = vec2(d.x * cr - d.y * sr, d.x * sr + d.y * cr);
+        float star = exp(-abs(rd.y) * 0.85) * exp(-abs(rd.x) * 0.16)
+                   + exp(-abs(rd.x) * 0.85) * exp(-abs(rd.y) * 0.16);
+        col += coreCol * star * 0.95 * nz;
+    }
+
+    outEm = clamp(0.45 + coreGlow * 0.65 + fresnel * 0.55 + spec * 0.4, 0.0, 1.0);
+    return vec4(col, sphereAlpha);
+}
+
 // Evaluates dynamic combat lights + dominant light direction for normal-mapped sprites!
 vec3 evalDynamicLights(vec2 arenaPos, bool skipRockShadow, uint tileLightCount, out vec2 domLightDir) {
     vec3 light = vec3(0.0);
@@ -753,6 +886,31 @@ vec3 evalDynamicLights(vec2 arenaPos, bool skipRockShadow, uint tileLightCount, 
                 float att = (1.0 / (1.0 + distSq / (75.0 * 75.0))) * edgeFade;
                 light += mix(vec3(1.95, 0.16, 0.42), vec3(1.85, 1.25, 0.25), 0.35) * att * pulse * 1.35;
                 dirAccum += normalize(-dV + vec2(1e-4)) * (att * 1.1);
+            }
+        } else if (e.kind == 8u) {
+            uint pk = (e.flags >> 2u) & 15u;
+            bool isCoin = (pk == 1u);
+            float maxR = isCoin ? 95.0 : 155.0;
+            if (distSq < maxR * maxR) {
+                vec3 pCol, cCol, rCol;
+                pickupOrbPalette(e.flags, pCol, cCol, rCol);
+                float pulse = 0.86 + 0.18 * sin(uParams.time * 5.0 + e.facing.y);
+                float edgeFade = smoothstep(maxR, maxR * 0.26, sqrt(distSq));
+                float falloff = isCoin ? 30.0 : 48.0;
+                float att = (1.0 / (1.0 + distSq / (falloff * falloff))) * edgeFade;
+                float str = (isCoin ? 0.58 : 0.92) * att * pulse;
+                light += pCol * str;
+                dirAccum += normalize(-dV + vec2(1e-4)) * (str * 0.8);
+            }
+        } else if (e.kind == 9u) {
+            float maxR = 195.0 * e.facing.x;
+            if (distSq < maxR * maxR) {
+                float p = e.animPhase;
+                float flash = sin(clamp(p, 0.0, 1.0) * 3.14159265);
+                vec3 bCol = pickupBlastGradient(e.flags & 3u, 0.65);
+                float edgeFade = smoothstep(maxR, maxR * 0.20, sqrt(distSq));
+                float att = (1.0 / (1.0 + distSq / (60.0 * 60.0))) * edgeFade;
+                light += bCol * att * flash * 0.85;
             }
         }
     }
@@ -1505,6 +1663,48 @@ void main() {
                 uint slot = atomicAdd(sTileArcCount, 1u);
                 if (slot < kMaxTileArcs) sTileArcs[slot] = i;
             }
+        } else if (e.kind == 8u) {
+            // Shared Floating 2.5D Energy Orb (both scenarios!): light pool + contact shadow + depth-sorted sphere
+            uint pk = (e.flags >> 2u) & 15u;
+            float maxR = (pk == 1u) ? 100.0 : 160.0;
+            if (e.pos.x + maxR >= tileRayMin.x && e.pos.x - maxR <= tileRayMax.x &&
+                e.pos.y + maxR >= tileRayMin.y && e.pos.y - maxR <= tileRayMax.y) {
+                uint slot = atomicAdd(sTileLightCount, 1u);
+                if (slot < kMaxTileLights) sTileLights[slot] = i;
+            }
+            if (e.pos.x + 24.0 >= tileGMin.x && e.pos.x - 16.0 <= tileGMax.x &&
+                e.pos.y + 20.0 >= tileGMin.y && e.pos.y - 12.0 <= tileGMax.y) {
+                uint slot = atomicAdd(sTileShadowCount, 1u);
+                if (slot < kMaxTileShadows) sTileShadows[slot] = i;
+            }
+            float oInvD;
+            vec2 oUv = projectArenaToScreenUv(e.pos, 16.0, oInvD);
+            float oExt = e.radius * 3.0 + 12.0;
+            float hx = (oExt * kCamScaleX * oInvD) / uParams.arenaWidth;
+            float hy = (oExt * kCamLiftZ  * oInvD) / uParams.arenaHeight;
+            if (oUv.x + hx >= tileSuvMin.x && oUv.x - hx <= tileSuvMax.x &&
+                oUv.y + hy >= tileSuvMin.y && oUv.y - hy <= tileSuvMax.y) {
+                uint slot = atomicAdd(sTileSpriteCount, 1u);
+                if (slot < kMaxTileSprites) sTileSprites[slot] = i;
+            }
+        } else if (e.kind == 9u) {
+            // Shared Kinetic Enemy-Death-Style Orb Detonation: light flash + additive volumetric blast
+            float maxR = 200.0 * e.facing.x;
+            if (e.pos.x + maxR >= tileRayMin.x && e.pos.x - maxR <= tileRayMax.x &&
+                e.pos.y + maxR >= tileRayMin.y && e.pos.y - maxR <= tileRayMax.y) {
+                uint slot = atomicAdd(sTileLightCount, 1u);
+                if (slot < kMaxTileLights) sTileLights[slot] = i;
+            }
+            float bInvD;
+            vec2 bUv = projectArenaToScreenUv(e.pos, 16.0, bInvD);
+            float bExt = 48.0 * e.facing.x;
+            float hx = (bExt * kCamScaleX * bInvD) / uParams.arenaWidth;
+            float hy = (bExt * kCamLiftZ  * bInvD) / uParams.arenaHeight;
+            if (bUv.x + hx >= tileSuvMin.x && bUv.x - hx <= tileSuvMax.x &&
+                bUv.y + hy >= tileSuvMin.y && bUv.y - hy <= tileSuvMax.y) {
+                uint slot = atomicAdd(sTileSpriteCount, 1u);
+                if (slot < kMaxTileSprites) sTileSprites[slot] = i;
+            }
         }
     }
     barrier();
@@ -1824,10 +2024,11 @@ void main() {
         float wadeRipple = 0.0;
         for (uint si = 0u; si < tileShadowCount; ++si) {
             GpuEntity e = entities[sTileShadows[si]];
-            vec2 dd = groundArena - (e.pos + vec2(6.0, 5.0));
-            vec2 shD = vec2(dot(dd, vec2(0.78, 0.62)) / 15.5, dot(dd, vec2(-0.62, 0.78)) / 8.5);
+            float shScale = (e.kind == 8u) ? clamp(e.radius / 13.5, 0.50, 1.05) : 1.0;
+            vec2 dd = groundArena - (e.pos + vec2(6.0, 5.0) * shScale);
+            vec2 shD = vec2(dot(dd, vec2(0.78, 0.62)) / (15.5 * shScale), dot(dd, vec2(-0.62, 0.78)) / (8.5 * shScale));
             float sh = smoothstep(1.12, 0.32, length(shD));
-            entShadow = min(entShadow, 1.0 - sh * 0.62);
+            entShadow = min(entShadow, 1.0 - sh * ((e.kind == 8u) ? 0.44 : 0.62));
 
             if (e.kind == 1u && (e.flags & 256u) != 0u) {
                 float dw = length(groundArena - e.pos);
@@ -2237,11 +2438,25 @@ void main() {
         float bestEm = 0.0;
         bool bestIsHero = false;
 
-        // Evaluate tile-culled characters & Heart with STRICT stable Y tie-breaker (zero flicker!)
+        // Evaluate tile-culled characters, Heart & Floating Orbs with STRICT stable Y tie-breaker!
         for (uint si = 0u; si < tileSpriteCount; ++si) {
             uint entIdx = sTileSprites[si];
             GpuEntity e = entities[entIdx];
+            if (e.kind == 9u) continue; // Kinetic orb detonations render additively in pass 4a
             if (e.pos.y < bestY || (e.pos.y == bestY && entIdx < bestTie)) continue;
+
+            if (e.kind == 8u) {
+                float orbEm = 0.0;
+                vec4 orbCol = evalFloatingOrb25D(suv, e, orbEm);
+                if (orbCol.a > 0.32) {
+                    bestY = e.pos.y;
+                    bestTie = entIdx;
+                    bestCol = orbCol;
+                    bestEm = orbEm;
+                    bestIsHero = false;
+                }
+                continue;
+            }
 
             vec3 nrm;
             float emM;
@@ -2302,9 +2517,97 @@ void main() {
         }
     }
 
-    // 4a. Silky Additive HDR Kinetic Impact Shock-Ring (Stage 1) & Smooth Fiery Detonation (Stage 3)!
+    // 4a. Silky Additive HDR Kinetic Impact Shock-Rings & Detonations (Enemies + Floating Orbs + Orb Halos!)
     for (uint si = 0u; si < tileSpriteCount; ++si) {
         GpuEntity e = entities[sTileSprites[si]];
+
+        // 4a-i. Volumetric outer atmospheric halo & tilted orbital ring around floating 2.5D Orbs (kind == 8)
+        if (e.kind == 8u) {
+            float remain = e.facing.x - e.animPhase;
+            if (remain < 3.0 && sin(uParams.time * 22.0) < -0.25) continue;
+            uint pk = (e.flags >> 2u) & 15u;
+            bool isCoin = (pk == 1u);
+            float seed = e.facing.y;
+            float bobZ = (isCoin ? 11.5 : 17.5) + sin(uParams.time * (isCoin ? 5.2 : 3.6) + seed * 1.37) * (isCoin ? 2.4 : 3.6);
+            float oInvD;
+            vec2 oUv = projectArenaToScreenUv(e.pos, bobZ, oInvD);
+            vec2 dO = vec2((suv.x - oUv.x) * uParams.arenaWidth  / (kCamScaleX * oInvD),
+                           (suv.y - oUv.y) * uParams.arenaHeight / (kCamLiftZ  * oInvD));
+            float rSq = dot(dO, dO);
+            float maxH = e.radius * 2.6 + 8.0;
+            if (rSq > maxH * maxH) continue;
+
+            vec3 pCol, cCol, rCol;
+            pickupOrbPalette(e.flags, pCol, cCol, rCol);
+            float r = sqrt(rSq);
+            float rad = e.radius;
+            float pulse = 0.86 + 0.18 * sin(uParams.time * 5.2 + seed * 2.0);
+            float aura = exp(-(r * r) / (rad * rad * 2.15)) * smoothstep(maxH, rad * 0.65, r) * (isCoin ? 0.34 : 0.44) * pulse;
+
+            float ringAdd = 0.0;
+            if (!isCoin) {
+                float tilt = 0.34 * sin(uParams.time * 1.4 + seed);
+                float ct = cos(tilt), st = sin(tilt);
+                vec2 tr = vec2(dO.x * ct - dO.y * st, (dO.x * st + dO.y * ct) * 2.45);
+                float ringD = abs(length(tr) - rad * 1.48);
+                bool inFrontOrOutside = (dO.y > 0.0 || r > rad * 0.96);
+                if (inFrontOrOutside) {
+                    float dash = 0.72 + 0.28 * sin(atan(tr.y, tr.x) * 2.0 + uParams.time * 4.5 + seed);
+                    ringAdd = smoothstep(2.2, 0.0, ringD) * 0.65 * dash;
+                }
+            }
+
+            hdr += pCol * aura + rCol * ringAdd;
+            bloomMask = max(bloomMask, clamp(aura * 0.85 + ringAdd * 0.90, 0.0, 1.0));
+            continue;
+        }
+
+        // 4a-ii. Enemy-Death-Style Kinetic Detonation on Floating Orb Grab (kind == 9 — shared in both modes!)
+        if (e.kind == 9u) {
+            float p = e.animPhase;
+            float sc = e.facing.x;
+            float seedF = e.facing.y;
+            uint grp = e.flags & 3u;
+            float bInvD;
+            vec2 bUv = projectArenaToScreenUv(e.pos, 16.5, bInvD);
+            vec2 dB = vec2((suv.x - bUv.x) * uParams.arenaWidth  / (kCamScaleX * bInvD),
+                           (suv.y - bUv.y) * uParams.arenaHeight / (kCamLiftZ  * bInvD));
+            float rSq = dot(dB, dB);
+            float maxB = 42.0 * sc;
+            if (rSq > maxB * maxB) continue;
+            float rD = sqrt(rSq);
+
+            if (p < 0.38) {
+                float p1 = p / 0.38;
+                float ringR = mix(4.0, 26.0 * sc, sqrt(p1));
+                float ring = smoothstep(3.4 * sc, 0.0, abs(rD - ringR)) * (1.0 - p1);
+                float core = exp(-rSq / (64.0 * sc * sc)) * (1.0 - p1);
+                vec3 impC = mix(pickupBlastGradient(grp, 0.65), pickupBlastGradient(grp, 1.0), core);
+                hdr += impC * (ring * 1.18 + core * 1.32);
+                bloomMask = max(bloomMask, clamp(ring + core, 0.0, 1.0));
+            }
+
+            if (p > 0.20) {
+                float p2 = clamp((p - 0.20) / 0.80, 0.0, 1.0);
+                float ang = atan(dB.y, dB.x);
+                float wob = 0.80 + 0.22 * sin(ang * 4.0 + seedF) + 0.14 * cos(ang * 6.0 - seedF * 1.7);
+                float blastR = mix(6.0, 34.0 * sc, pow(p2, 0.58)) * wob;
+                float normR = rD / max(blastR, 1.0);
+                if (normR < 1.15) {
+                    float env = sin(p2 * 3.14159265);
+                    float coreF = exp(-(normR * normR) * 2.8) * env;
+                    float shock = smoothstep(0.28, 0.0, abs(normR - 0.84)) * (1.0 - p2);
+                    float smoke = smoothstep(1.12, 0.35, normR) * smoothstep(0.25, 0.85, p2) * (1.0 - p2) * 0.34;
+                    hdr = mix(hdr, vec3(0.045, 0.045, 0.055), smoke);
+                    float temp = clamp((1.0 - normR * 0.82) * (1.15 - p2 * 0.52), 0.0, 1.0);
+                    vec3 bCol = pickupBlastGradient(grp, temp) * (1.28 + 0.65 * coreF);
+                    hdr += bCol * (coreF * 1.10 + shock * 0.92);
+                    bloomMask = max(bloomMask, clamp((coreF + shock) * 0.92, 0.0, 1.0));
+                }
+            }
+            continue;
+        }
+
         if (e.kind != 1u || (e.flags & 512u) == 0u) continue;
         float deathT = float((e.flags >> 10u) & 255u) / 255.0;
         float seedF  = float((e.flags >> 2u) & 63u);

@@ -17,6 +17,12 @@ Vec2 safeNormalize(Vec2 v, Vec2 fallback = {1.0f, 0.0f}) {
     return v / std::sqrt(lenSq);
 }
 
+Vec2 rotateVec(Vec2 v, float rad) {
+    const float c = std::cos(rad);
+    const float s = std::sin(rad);
+    return {v.x * c - v.y * s, v.x * s + v.y * c};
+}
+
 bool segmentCircleHit(Vec2 a, Vec2 b, Vec2 c, float radius) {
     const Vec2 ab = b - a;
     const float abLenSq = glm::dot(ab, ab);
@@ -201,12 +207,21 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_waterFill.fill(isElectroCoop() ? 0.0f : 1.0f);
     m_waterHeat.fill(0.0f);
 
+    m_pickups.clear();
+    m_pickupBursts.clear();
+    m_buffs = ActiveBuffs{};
+    m_lastPickedInGroup.fill(PickupKind::None);
+    refillGroupBag(GamePhase::Early);
+    m_autoPickupTimer = 3.0f;
+    m_coinsCollected = 0;
+
     m_obstaclesDirty = false; // caller runs resetTerrain()
 
     m_alive = true;
     m_extraLives = 0;
     m_pendingHeartSpawns = 0;
     m_kills = 0;
+    m_heartBonus = 0;
     m_nextHeartKills = m_config.heartKillsInterval;
     m_skillshotStreak = 0;
     m_bestSkillshotStreak = 0;
@@ -262,6 +277,411 @@ Vec2 ArenaWorld::clampToArena(Vec2 pos, float radius) const {
     pos.x = std::clamp(pos.x, margin, m_config.width - margin);
     pos.y = std::clamp(pos.y, margin, m_config.height - margin);
     return pos;
+}
+
+std::uint32_t ArenaWorld::heartProgressMod() const {
+    const std::uint32_t interval = std::max<std::uint32_t>(1u, m_config.heartKillsInterval);
+    return heartProgressTotal() % interval;
+}
+
+float ArenaWorld::effectiveQCooldown() const {
+    return (m_buffs.rapidQTimer > 0.0f) ? (m_config.qCooldown * 0.50f) : m_config.qCooldown;
+}
+
+void ArenaWorld::clearPickupsAndBuffs() {
+    m_pickups.clear();
+    m_pickupBursts.clear();
+    m_buffs = ActiveBuffs{};
+}
+
+void ArenaWorld::resetCooldowns() {
+    m_player.qCooldownLeft = 0.0f;
+    m_player.eCooldownLeft = 0.0f;
+    m_player.fCooldownLeft = 0.0f;
+    m_player.rCooldownLeft = 0.0f;
+}
+
+Vec2 ArenaWorld::pickOpenSpawnPos(float minDist, float maxDist) {
+    const float marginX = 95.0f;
+    const float marginY = 82.0f;
+    Vec2 best{m_config.width * 0.5f, m_config.height * 0.5f};
+    float bestScore = -1e9f;
+
+    for (int attempt = 0; attempt < 36; ++attempt) {
+        Vec2 cand{
+            marginX + nextRandFloat() * (m_config.width - 2.0f * marginX),
+            marginY + nextRandFloat() * (m_config.height - 2.0f * marginY)
+        };
+        const float dPlayer = glm::length(cand - m_player.pos);
+        float minOther = 1e6f;
+        for (const auto& pk : m_pickups) {
+            minOther = std::min(minOther, glm::length(cand - pk.pos));
+        }
+        if (dPlayer >= minDist && dPlayer <= maxDist && minOther >= 72.0f) {
+            return clampToArena(cand, 24.0f);
+        }
+        const float score = -std::abs(dPlayer - (minDist + maxDist) * 0.5f) + std::min(minOther, 120.0f);
+        if (score > bestScore) {
+            bestScore = score;
+            best = cand;
+        }
+    }
+    return clampToArena(best, 24.0f);
+}
+
+GamePhase ArenaWorld::currentGamePhase() const {
+    if (m_survivalTime >= 75.0f || m_kills >= 55u) {
+        return GamePhase::Late;
+    }
+    if (m_survivalTime >= 35.0f || m_kills >= 22u) {
+        return GamePhase::Mid;
+    }
+    return GamePhase::Early;
+}
+
+PickupGroup ArenaWorld::nextAutoPickupGroup() const {
+    return m_groupBag[m_groupBagPos % m_groupBag.size()];
+}
+
+void ArenaWorld::refillGroupBag(GamePhase phase) {
+    m_bagPhase = phase;
+    if (phase == GamePhase::Early) {
+        // Early game (low cadence): 75% Treasure (gold orbs / treasure stars) + 25% light mobility (Haste)
+        m_groupBag = {PickupGroup::Treasure, PickupGroup::Treasure, PickupGroup::Treasure, PickupGroup::Tempo};
+        if (m_survivalTime > 5.0f) {
+            for (std::size_t i = 3; i > 0; --i) {
+                const std::size_t j = static_cast<std::size_t>(nextRandFloat() * static_cast<float>(i + 1)) % (i + 1);
+                std::swap(m_groupBag[i], m_groupBag[j]);
+            }
+        }
+    } else if (phase == GamePhase::Mid) {
+        // Mid game: balanced 4-group rotation (Treasure, Control, Tempo, Attack)
+        m_groupBag = {PickupGroup::Treasure, PickupGroup::Control, PickupGroup::Tempo, PickupGroup::Attack};
+        for (std::size_t i = 3; i > 0; --i) {
+            const std::size_t j = static_cast<std::size_t>(nextRandFloat() * static_cast<float>(i + 1)) % (i + 1);
+            std::swap(m_groupBag[i], m_groupBag[j]);
+        }
+    } else {
+        // Late game: high-impact Attack, Control & Tempo + occasional Treasure
+        m_groupBag = {PickupGroup::Attack, PickupGroup::Attack, PickupGroup::Control, PickupGroup::Tempo};
+        if (nextRandFloat() < 0.45f) {
+            m_groupBag[1] = PickupGroup::Treasure;
+        }
+        for (std::size_t i = 3; i > 0; --i) {
+            const std::size_t j = static_cast<std::size_t>(nextRandFloat() * static_cast<float>(i + 1)) % (i + 1);
+            std::swap(m_groupBag[i], m_groupBag[j]);
+        }
+    }
+    m_groupBagPos = 0;
+}
+
+void ArenaWorld::spawnPickupFromGroup(PickupGroup group, bool applyDirectly) {
+    const GamePhase phase = currentGamePhase();
+    std::vector<PickupKind> pool;
+    for (const auto& m : kPickupCatalog) {
+        if (m.group != group) continue;
+        if (phase == GamePhase::Early && m.kind == PickupKind::ResetCooldowns) continue;
+        if (phase == GamePhase::Mid && (m.kind == PickupKind::TripleQ || m.kind == PickupKind::ExplosiveKills)) continue;
+        pool.push_back(m.kind);
+    }
+    if (pool.empty()) {
+        for (const auto& m : kPickupCatalog) {
+            if (m.group == group) pool.push_back(m.kind);
+        }
+    }
+    if (pool.empty()) return;
+
+    const std::size_t gIdx = static_cast<std::size_t>(group);
+    int idx = static_cast<int>(nextRandFloat() * static_cast<float>(pool.size())) % static_cast<int>(pool.size());
+    PickupKind kind = pool[static_cast<std::size_t>(idx)];
+    if (pool.size() > 1 && kind == m_lastPickedInGroup[gIdx]) {
+        kind = pool[static_cast<std::size_t>((idx + 1) % static_cast<int>(pool.size()))];
+    }
+    m_lastPickedInGroup[gIdx] = kind;
+    spawnPickup(kind, applyDirectly);
+}
+
+void ArenaWorld::spawnRandomPickup() {
+    const GamePhase phase = currentGamePhase();
+    if (m_groupBagPos >= m_groupBag.size() || m_bagPhase != phase) {
+        refillGroupBag(phase);
+    }
+    const PickupGroup grp = m_groupBag[m_groupBagPos++];
+    spawnPickupFromGroup(grp, false);
+}
+
+void ArenaWorld::spawnPickup(PickupKind kind, bool applyDirectly) {
+    if (kind == PickupKind::None || kind >= PickupKind::Count) return;
+    ++m_pickupStats[static_cast<std::size_t>(kind)].spawned;
+
+    if (applyDirectly && kind != PickupKind::GoldCoins) {
+        applyPickupEffect(kind, m_player.pos, 0u);
+        return;
+    }
+
+    if (m_pickups.size() > 14) {
+        m_pickups.erase(m_pickups.begin(), m_pickups.begin() + 4);
+    }
+
+    if (kind == PickupKind::GoldCoins) {
+        const Vec2 center = pickOpenSpawnPos(165.0f, 300.0f);
+        const Vec2 dir = safeNormalize(rotateVec(center - m_player.pos, 1.35f));
+        const Vec2 perp{-dir.y, dir.x};
+        const std::uint32_t grp = m_nextCoinGroupId++;
+        for (int i = 0; i < 5; ++i) {
+            const float u = static_cast<float>(i) - 2.0f;
+            const Vec2 pos = clampToArena(center + dir * (u * 40.0f) + perp * (u * u * 7.5f), 22.0f);
+            FloorPickup fp{};
+            fp.id = m_nextEntityId++;
+            fp.kind = PickupKind::GoldCoins;
+            fp.pos = pos;
+            fp.radius = 23.0f;
+            fp.age = 0.0f;
+            fp.maxLife = 18.0f;
+            fp.groupId = grp;
+            m_pickups.push_back(fp);
+        }
+        m_events.push_back({VisualEventKind::PickupTreasure, center, center, {0.0f, -1.0f}, 34.0f, 1.0f});
+        m_audioCues.push_back({AudioCueKind::HeartSpawn, center, 0.55f});
+        return;
+    }
+
+    const Vec2 pos = pickOpenSpawnPos(155.0f, 315.0f);
+    FloorPickup fp{};
+    fp.id = m_nextEntityId++;
+    fp.kind = kind;
+    fp.pos = pos;
+    fp.radius = (kind == PickupKind::GoldJackpot) ? 26.0f : 24.0f;
+    fp.age = 0.0f;
+    fp.maxLife = 18.0f;
+    m_pickups.push_back(fp);
+
+    const PickupMeta* meta = findPickupMeta(kind);
+    VisualEventKind spawnEv = VisualEventKind::HeartSpawn;
+    if (meta) {
+        switch (meta->group) {
+            case PickupGroup::Treasure: spawnEv = VisualEventKind::PickupTreasure; break;
+            case PickupGroup::Attack:   spawnEv = VisualEventKind::PickupAttack;   break;
+            case PickupGroup::Control:  spawnEv = VisualEventKind::PickupControl;  break;
+            case PickupGroup::Tempo:    spawnEv = VisualEventKind::PickupTempo;    break;
+        }
+    }
+    m_events.push_back({spawnEv, pos, pos, {0.0f, -1.0f}, 32.0f, 1.05f});
+    m_audioCues.push_back({AudioCueKind::HeartSpawn, pos, 0.62f});
+}
+
+void ArenaWorld::applyPickupEffect(PickupKind kind, Vec2 atPos, std::uint32_t groupId) {
+    ++m_pickupStats[static_cast<std::size_t>(kind)].picked;
+    const PickupMeta* meta = findPickupMeta(kind);
+    const PickupGroup group = meta ? meta->group : PickupGroup::Treasure;
+    const std::uint32_t mult = isDoubleScoreActive() ? 2u : 1u;
+
+    if (kind == PickupKind::GoldCoins) {
+        ++m_coinsCollected;
+        const std::uint32_t coinPts = 5u * mult;
+        addHeartBonus(3u);
+        m_score += coinPts;
+        m_bestScore = std::max(m_bestScore, m_score);
+
+        bool completedArc = false;
+        if (groupId > 0u) {
+            bool anyLeft = false;
+            for (const auto& pk : m_pickups) {
+                if (pk.kind == PickupKind::GoldCoins && pk.groupId == groupId) {
+                    anyLeft = true;
+                    break;
+                }
+            }
+            completedArc = !anyLeft;
+        }
+
+        if (completedArc) {
+            const std::uint32_t bonusPts = 25u * mult;
+            addHeartBonus(10u);
+            m_score += bonusPts;
+            m_bestScore = std::max(m_bestScore, m_score);
+            m_pickupBursts.push_back({m_nextEntityId++, atPos, PickupGroup::Treasure, 0.0f, 0.40f, 1.15f});
+            m_events.push_back({VisualEventKind::PickupTreasure, atPos, atPos, {0.0f, -1.0f}, 44.0f, 2.35f});
+            m_audioCues.push_back({AudioCueKind::PickupTreasure, atPos, 1.0f});
+            m_screenShake = std::max(m_screenShake, 0.24f);
+            m_hudNotices.push_back({HudNoticeKind::PickupGrabbed, atPos, coinPts + bonusPts, mult >= 2u,
+                                    "¡ARCO DORADO COMPLETO!", "+10 CORAZON · ESTALLIDO DORADO",
+                                    PickupGroup::Treasure, true});
+        } else {
+            m_pickupBursts.push_back({m_nextEntityId++, atPos, PickupGroup::Treasure, 0.0f, 0.26f, 0.62f});
+            m_events.push_back({VisualEventKind::PickupTreasure, atPos, atPos, {0.0f, -1.0f}, 24.0f, 1.25f});
+            m_audioCues.push_back({AudioCueKind::PickupTreasure, atPos, 0.62f});
+            m_hudNotices.push_back({HudNoticeKind::PickupGrabbed, atPos, coinPts, mult >= 2u,
+                                    "", "", PickupGroup::Treasure, false});
+        }
+        return;
+    }
+
+    const std::uint32_t ptsAwarded = (meta ? meta->basePoints : 15u) * mult;
+    m_score += ptsAwarded;
+    m_bestScore = std::max(m_bestScore, m_score);
+
+    const char* title = "PODER ACTIVO";
+    const char* detail = "";
+    VisualEventKind burstEv = VisualEventKind::PickupTreasure;
+    AudioCueKind burstSfx = AudioCueKind::PickupTreasure;
+
+    switch (group) {
+        case PickupGroup::Treasure: burstEv = VisualEventKind::PickupTreasure; burstSfx = AudioCueKind::PickupTreasure; break;
+        case PickupGroup::Attack:   burstEv = VisualEventKind::PickupAttack;   burstSfx = AudioCueKind::PickupAttack;   break;
+        case PickupGroup::Control:  burstEv = VisualEventKind::PickupControl;  burstSfx = AudioCueKind::PickupControl;  break;
+        case PickupGroup::Tempo:    burstEv = VisualEventKind::PickupTempo;    burstSfx = AudioCueKind::PickupTempo;    break;
+    }
+
+    switch (kind) {
+        case PickupKind::GoldJackpot:
+            addHeartBonus(15u);
+            title = "ESTRELLA DE TESORO";
+            detail = "+15 AL CORAZON · BONO DE PUNTOS";
+            break;
+        case PickupKind::SlowMinions:
+            m_buffs.slowMinionsTimer = std::max(m_buffs.slowMinionsTimer, 8.0f);
+            title = "ESCARCHA · ENEMIGOS LENTOS";
+            detail = "HORDA 45% MAS LENTA POR 8s";
+            break;
+        case PickupKind::BounceQ:
+            m_buffs.bounceQTimer = std::max(m_buffs.bounceQTimer, 10.0f);
+            title = "Q CON REBOTE";
+            detail = "TUS Q REBOTAN HASTA 2 VECES POR 10s";
+            break;
+        case PickupKind::ResetCooldowns:
+            m_player.qCooldownLeft = 0.0f;
+            m_player.eCooldownLeft = 0.0f;
+            m_player.fCooldownLeft = 0.0f;
+            m_player.rCooldownLeft = 0.0f;
+            title = "RESET TOTAL DE COOLDOWNS";
+            detail = "Q, E, F Y ULTI R LISTAS AL INSTANTE";
+            break;
+        case PickupKind::RapidQ:
+            m_buffs.rapidQTimer = std::max(m_buffs.rapidQTimer, 8.0f);
+            title = "FRENESI DE Q";
+            detail = "DOBLE CADENCIA DE DISPARO (0.25s) POR 8s";
+            break;
+        case PickupKind::TripleQ:
+            m_buffs.tripleQTimer = std::max(m_buffs.tripleQTimer, 8.0f);
+            title = "TRIPLE Q EN ABANICO";
+            detail = "3 PROYECTILES POR DISPARO DURANTE 8s";
+            break;
+        case PickupKind::ArcaneShield:
+            m_buffs.hasShield = true;
+            m_buffs.shieldTimer = 25.0f;
+            title = "ESCUDO ARCANO";
+            detail = "ABSORBE 1 GOLPE Y LIMPIA ALREDEDOR";
+            break;
+        case PickupKind::SpeedHaste:
+            m_buffs.speedHasteTimer = std::max(m_buffs.speedHasteTimer, 8.0f);
+            title = "PRISA DEL VIENTO";
+            detail = "+35% VELOCIDAD DE MOVIMIENTO POR 8s";
+            break;
+        case PickupKind::ExplosiveKills:
+            m_buffs.explosiveKillsTimer = std::max(m_buffs.explosiveKillsTimer, 10.0f);
+            title = "BAJAS EXPLOSIVAS";
+            detail = "CADA BAJA DETONA EN AREA (SIN DANARTE) 10s";
+            break;
+        default:
+            break;
+    }
+
+    m_pickupBursts.push_back({m_nextEntityId++, atPos, group, 0.0f, 0.38f, 1.05f});
+    m_events.push_back({burstEv, atPos, atPos, {0.0f, -1.0f}, 38.0f, 2.15f});
+    m_audioCues.push_back({burstSfx, atPos, 0.96f});
+    m_screenShake = std::max(m_screenShake, 0.26f);
+    m_hudNotices.push_back({HudNoticeKind::PickupGrabbed, atPos, ptsAwarded, mult >= 2u, title, detail, group, true});
+}
+
+void ArenaWorld::updatePickupsAndBuffs(float dt) {
+    if (!m_pickupBursts.empty()) {
+        std::vector<PickupBurst> aliveBursts;
+        aliveBursts.reserve(m_pickupBursts.size());
+        for (auto& b : m_pickupBursts) {
+            b.age += dt;
+            if (b.age < b.duration) aliveBursts.push_back(b);
+        }
+        m_pickupBursts = std::move(aliveBursts);
+    }
+
+    const GamePhase curPhase = currentGamePhase();
+    if (m_bagPhase != curPhase) {
+        refillGroupBag(curPhase);
+    }
+
+    m_buffs.slowMinionsTimer    = std::max(0.0f, m_buffs.slowMinionsTimer - dt);
+    m_buffs.bounceQTimer        = std::max(0.0f, m_buffs.bounceQTimer - dt);
+    m_buffs.rapidQTimer         = std::max(0.0f, m_buffs.rapidQTimer - dt);
+    m_buffs.tripleQTimer        = std::max(0.0f, m_buffs.tripleQTimer - dt);
+    m_buffs.speedHasteTimer     = std::max(0.0f, m_buffs.speedHasteTimer - dt);
+    m_buffs.explosiveKillsTimer = std::max(0.0f, m_buffs.explosiveKillsTimer - dt);
+    if (m_buffs.hasShield) {
+        m_buffs.shieldTimer = std::max(0.0f, m_buffs.shieldTimer - dt);
+        if (m_buffs.shieldTimer <= 0.0f) {
+            m_buffs.hasShield = false;
+        }
+    }
+
+    std::vector<FloorPickup> collected;
+    std::vector<FloorPickup> remaining;
+    remaining.reserve(m_pickups.size());
+    for (auto& pk : m_pickups) {
+        pk.age += dt;
+        const float grabR = m_player.radius + pk.radius;
+        const Vec2 d = m_player.pos - pk.pos;
+        if (glm::dot(d, d) <= grabR * grabR) {
+            collected.push_back(pk);
+        } else if (pk.age < pk.maxLife) {
+            remaining.push_back(pk);
+        }
+    }
+    m_pickups = std::move(remaining);
+
+    for (const auto& pk : collected) {
+        applyPickupEffect(pk.kind, pk.pos, pk.groupId);
+    }
+
+    if (m_autoPickups && m_alive) {
+        m_autoPickupTimer -= dt;
+        if (m_autoPickupTimer <= 0.0f) {
+            spawnRandomPickup();
+            m_autoPickupTimer = m_autoPickupInterval;
+        }
+    }
+}
+
+void ArenaWorld::triggerShieldPop() {
+    m_buffs.hasShield = false;
+    m_buffs.shieldTimer = 0.0f;
+    m_player.invulnTimer = std::max(m_player.invulnTimer, 0.90f);
+    m_screenShake = std::max(m_screenShake, 0.55f);
+
+    const Vec2 c = m_player.pos;
+    m_pickupBursts.push_back({m_nextEntityId++, c, PickupGroup::Control, 0.0f, 0.42f, 1.35f});
+    m_events.push_back({VisualEventKind::PickupControl, c, c, m_player.facing, 62.0f, 2.4f});
+    m_audioCues.push_back({AudioCueKind::ReviveExplosion, c, 0.85f});
+    m_hudNotices.push_back({HudNoticeKind::PickupGrabbed, c, 0u, false,
+                            "¡ESCUDO ABSORBIO EL GOLPE!", "ENEMIGOS CERCANOS DESPEJADOS",
+                            PickupGroup::Control, true});
+
+    std::vector<Npc> cleared;
+    std::vector<Npc> keep;
+    for (const auto& n : m_npcs) {
+        if (glm::length(n.pos - c) <= 145.0f + n.radius) cleared.push_back(n);
+        else keep.push_back(n);
+    }
+    m_npcs = std::move(keep);
+    for (const auto& v : cleared) {
+        ++m_pickupStats[static_cast<std::size_t>(PickupKind::ArcaneShield)].bonusKills;
+        registerNpcKill(v, safeNormalize(v.pos - c), 0.72f, false, false);
+    }
+    checkHeartMilestone();
+}
+
+void ArenaWorld::addHeartBonus(std::uint32_t bonus) {
+    m_heartBonus += bonus;
+    checkHeartMilestone();
 }
 
 bool ArenaWorld::isWaterWetAt(Vec2 pos) const {
@@ -349,7 +769,7 @@ void ArenaWorld::spawnShortCircuitArcs(Vec2 center, Vec2 impactDir, int count, f
     }
 }
 
-void ArenaWorld::registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain, bool emitDeathSfx) {
+void ArenaWorld::registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain, bool emitDeathSfx, bool allowExplosiveChain) {
     ++m_kills;
     const std::uint32_t pts = pointsPerKill();
     m_score += pts;
@@ -385,7 +805,41 @@ void ArenaWorld::registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain
             npc.pos, audioGain
         });
     }
-    m_hudNotices.push_back({HudNoticeKind::KillScore, npc.pos, pts, pts >= 2u});
+    m_hudNotices.push_back({HudNoticeKind::KillScore, npc.pos, pts, pts >= 2u, {}, {}, PickupGroup::Treasure, false});
+
+    // Shared "Bajas Explosivas" passive buff (works identically in Classic & Cortocircuito, zero self-damage!)
+    if (allowExplosiveChain && m_buffs.explosiveKillsTimer > 0.0f) {
+        constexpr float kBlastR = 82.0f;
+        std::vector<Npc> chained;
+        std::vector<Npc> rest;
+        rest.reserve(m_npcs.size());
+        for (const auto& other : m_npcs) {
+            if (other.id == npc.id) continue;
+            const Vec2 d = other.pos - npc.pos;
+            const float r = kBlastR + other.radius;
+            if (glm::dot(d, d) <= r * r) chained.push_back(other);
+            else rest.push_back(other);
+        }
+        if (!chained.empty()) {
+            m_npcs = std::move(rest);
+            m_pickupBursts.push_back({m_nextEntityId++, npc.pos, PickupGroup::Attack, 0.0f, 0.34f, 0.95f});
+            m_events.push_back({
+                electro ? VisualEventKind::ShortCircuitBlast : VisualEventKind::FireballExplode,
+                npc.pos, npc.pos, dir, electro ? 26.0f : 42.0f, 2.0f
+            });
+            m_audioCues.push_back({
+                electro ? AudioCueKind::ShortCircuitBlast : AudioCueKind::FireballImpact,
+                npc.pos, 0.78f
+            });
+            for (const auto& v : chained) {
+                ++m_pickupStats[static_cast<std::size_t>(PickupKind::ExplosiveKills)].bonusKills;
+                if (electro && m_lightningArcs.size() < 48u) {
+                    m_lightningArcs.push_back({npc.pos, v.pos, 0.0f, 0.22f, m_nextEntityId++});
+                }
+                registerNpcKill(v, safeNormalize(v.pos - npc.pos, dir), 0.65f, false, false);
+            }
+        }
+    }
 }
 
 void ArenaWorld::updateDyingNpcs(float dt) {
@@ -501,26 +955,27 @@ void ArenaWorld::processRainZoneHits(RainZone& zone) {
         ++m_skillshotStreak;
         m_bestSkillshotStreak = std::max(m_bestSkillshotStreak, m_skillshotStreak);
         if (!wasX2 && isDoubleScoreActive()) {
-            m_hudNotices.push_back({HudNoticeKind::StreakX2Activated, m_player.pos, m_skillshotStreak, true});
+            m_hudNotices.push_back({HudNoticeKind::StreakX2Activated, m_player.pos, m_skillshotStreak, true, {}, {}, PickupGroup::Attack, false});
         }
     }
 
     // 5. Register all short-circuit kills (cap SFX voices per tick so mega-group detonations sound punchy!)
     int sfxEmitted = 0;
+    std::vector<Npc> killedList;
     std::vector<Npc> surviving;
     surviving.reserve(m_npcs.size());
     for (std::size_t i = 0; i < m_npcs.size(); ++i) {
-        if (hit[i]) {
-            const Vec2 outDir = safeNormalize(m_npcs[i].pos - zone.pos, {1.0f, 0.0f});
-            const bool emitSfx = (sfxEmitted < 2);
-            if (emitSfx) ++sfxEmitted;
-            const float gain = (sfxEmitted == 1) ? 1.0f : 0.72f;
-            registerNpcKill(m_npcs[i], outDir, gain, emitSfx);
-        } else {
-            surviving.push_back(m_npcs[i]);
-        }
+        if (hit[i]) killedList.push_back(m_npcs[i]);
+        else surviving.push_back(m_npcs[i]);
     }
     m_npcs = std::move(surviving);
+    for (const auto& victim : killedList) {
+        const Vec2 outDir = safeNormalize(victim.pos - zone.pos, {1.0f, 0.0f});
+        const bool emitSfx = (sfxEmitted < 2);
+        if (emitSfx) ++sfxEmitted;
+        const float gain = (sfxEmitted == 1) ? 1.0f : 0.72f;
+        registerNpcKill(victim, outDir, gain, emitSfx, true);
+    }
     m_screenShake = std::max(m_screenShake, std::min(0.75f, 0.24f + 0.07f * static_cast<float>(killedIndices.size())));
     checkHeartMilestone();
 }
@@ -549,7 +1004,7 @@ void ArenaWorld::updateRainZones(float dt) {
             const bool lostX2 = isDoubleScoreActive();
             m_skillshotStreak = 0u;
             if (lostStreak >= 3u) {
-                m_hudNotices.push_back({HudNoticeKind::StreakBroken, z.pos, lostStreak, lostX2});
+                m_hudNotices.push_back({HudNoticeKind::StreakBroken, z.pos, lostStreak, lostX2, {}, {}, PickupGroup::Attack, false});
             }
         }
     }
@@ -571,7 +1026,8 @@ void ArenaWorld::updateLightningArcs(float dt) {
 
 void ArenaWorld::checkHeartMilestone() {
     const std::uint32_t interval = std::max<std::uint32_t>(1u, m_config.heartKillsInterval);
-    while (m_kills >= m_nextHeartKills) {
+    const std::uint32_t totalProg = heartProgressTotal();
+    while (totalProg >= m_nextHeartKills) {
         ++m_pendingHeartSpawns;
         m_nextHeartKills += interval;
     }
@@ -619,7 +1075,7 @@ void ArenaWorld::spawnHeartPickup() {
 
     m_events.push_back({VisualEventKind::HeartSpawn, bestPos, bestPos, {0.0f, -1.0f}, 44.0f, 2.0f});
     m_audioCues.push_back({AudioCueKind::HeartSpawn, bestPos, 0.85f});
-    m_hudNotices.push_back({HudNoticeKind::HeartSpawned, bestPos, m_kills, false});
+    m_hudNotices.push_back({HudNoticeKind::HeartSpawned, bestPos, m_kills, false, {}, {}, PickupGroup::Treasure, false});
 }
 
 void ArenaWorld::triggerReviveExplosion() {
@@ -638,21 +1094,22 @@ void ArenaWorld::triggerReviveExplosion() {
     constexpr float kReviveBlastR = 460.0f;
     m_events.push_back({VisualEventKind::ReviveExplosion, center, center, m_player.facing, kReviveBlastR * 0.45f, 3.4f});
     m_audioCues.push_back({AudioCueKind::ReviveExplosion, center, 1.0f});
-    m_hudNotices.push_back({HudNoticeKind::ReviveTriggered, center, static_cast<std::uint32_t>(1 + m_extraLives), false});
+    m_hudNotices.push_back({HudNoticeKind::ReviveTriggered, center, static_cast<std::uint32_t>(1 + m_extraLives), false, {}, {}, PickupGroup::Control, false});
     m_screenShake = std::max(m_screenShake, 1.25f);
 
+    std::vector<Npc> victims;
     std::vector<Npc> surviving;
     surviving.reserve(m_npcs.size());
     for (const auto& npc : m_npcs) {
         const Vec2 d = npc.pos - center;
         const float r = kReviveBlastR + npc.radius;
-        if (glm::dot(d, d) <= r * r) {
-            registerNpcKill(npc, safeNormalize(d), 0.70f, false);
-        } else {
-            surviving.push_back(npc);
-        }
+        if (glm::dot(d, d) <= r * r) victims.push_back(npc);
+        else surviving.push_back(npc);
     }
     m_npcs = std::move(surviving);
+    for (const auto& v : victims) {
+        registerNpcKill(v, safeNormalize(v.pos - center), 0.70f, false, false);
+    }
     checkHeartMilestone();
 }
 
@@ -661,30 +1118,48 @@ bool ArenaWorld::tryCastQ(Vec2 targetWorld) {
         return false;
     }
 
-    const Vec2 dir = safeNormalize(targetWorld - m_player.pos, m_player.facing);
-    m_player.facing = dir;
-    m_player.qCooldownLeft = m_config.qCooldown;
+    const Vec2 baseDir = safeNormalize(targetWorld - m_player.pos, m_player.facing);
+    m_player.facing = baseDir;
+    m_player.qCooldownLeft = effectiveQCooldown();
     m_player.castAnimTimer = 0.16f;
 
-    const bool electro = isElectroCoop();
-    Projectile proj{};
-    proj.id = m_nextEntityId++;
-    proj.kind = SkillKind::FireballQ;
-    proj.pos = m_player.pos + dir * (m_player.radius + m_config.qRadius * 0.65f);
-    proj.prevPos = m_player.pos + dir * (m_player.radius * 0.5f);
-    proj.vel = dir * m_config.qSpeed;
-    proj.radius = m_config.qRadius;
-    proj.distanceLeft = m_config.qRange;
-    proj.fromPlayerQ = true;
-    proj.isWaterBolt = electro;
-    m_projectiles.push_back(proj);
+    const bool electro   = isElectroCoop();
+    const bool hasTriple = (m_buffs.tripleQTimer > 0.0f);
+    const int bounces    = (m_buffs.bounceQTimer > 0.0f) ? 2 : 0;
+
+    // ONE shared Q emitter for BOTH Classic (Fireball) & Cortocircuito (Water Bolt) + TripleQ + BounceQ!
+    auto spawnQShot = [&](Vec2 dir, bool trackStreak) {
+        Projectile proj{};
+        proj.id = m_nextEntityId++;
+        proj.kind = SkillKind::FireballQ;
+        proj.pos = m_player.pos + dir * (m_player.radius + m_config.qRadius * 0.65f);
+        proj.prevPos = m_player.pos + dir * (m_player.radius * 0.5f);
+        proj.vel = dir * m_config.qSpeed;
+        proj.radius = m_config.qRadius;
+        proj.distanceLeft = m_config.qRange;
+        proj.fromPlayerQ = trackStreak;
+        proj.isWaterBolt = electro;
+        proj.bouncesLeft = bounces;
+        m_projectiles.push_back(proj);
+
+        if (electro) {
+            m_events.push_back({VisualEventKind::WaterWaveTrail, proj.prevPos, proj.pos, dir, 15.0f, 1.55f});
+        } else {
+            m_events.push_back({(bounces > 0) ? VisualEventKind::RicochetTrail : VisualEventKind::FireballTrail,
+                                proj.prevPos, proj.pos, dir, 15.0f, 1.5f});
+        }
+    };
+
+    spawnQShot(baseDir, true);
+    if (hasTriple) {
+        spawnQShot(rotateVec(baseDir, -0.22f), false);
+        spawnQShot(rotateVec(baseDir, +0.22f), false);
+    }
 
     if (electro) {
-        m_events.push_back({VisualEventKind::WaterWaveTrail, proj.prevPos, proj.pos, dir, 15.0f, 1.55f});
         m_audioCues.push_back({AudioCueKind::CastRainQ, m_player.pos, 0.90f});
     } else {
-        m_events.push_back({VisualEventKind::FireballTrail, proj.prevPos, proj.pos, dir, 15.0f, 1.5f});
-        m_audioCues.push_back({AudioCueKind::CastQ, m_player.pos, 0.90f});
+        m_audioCues.push_back({(bounces > 0) ? AudioCueKind::RicochetQ : AudioCueKind::CastQ, m_player.pos, 0.90f});
     }
     m_screenShake = std::max(m_screenShake, 0.14f);
     return true;
@@ -823,18 +1298,19 @@ bool ArenaWorld::tryCastR() {
     m_screenShake = std::max(m_screenShake, 0.95f);
 
     // 1. Obliterate every NPC caught inside the primary chaos blast
+    std::vector<Npc> victims;
     std::vector<Npc> surviving;
     surviving.reserve(m_npcs.size());
     for (const auto& npc : m_npcs) {
         const Vec2 d = npc.pos - center;
         const float r = blastR + npc.radius;
-        if (glm::dot(d, d) <= r * r) {
-            registerNpcKill(npc, safeNormalize(d), 0.72f, true);
-        } else {
-            surviving.push_back(npc);
-        }
+        if (glm::dot(d, d) <= r * r) victims.push_back(npc);
+        else surviving.push_back(npc);
     }
     m_npcs = std::move(surviving);
+    for (const auto& v : victims) {
+        registerNpcKill(v, safeNormalize(v.pos - center), 0.72f, true, false);
+    }
     checkHeartMilestone();
 
     // 2. Unleash 12 radial blazing chaos fireballs outward across the entire clearing!
@@ -1007,10 +1483,14 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     if (input.castF) tryCastF(input.cursorWorld);
     if (input.castQ) tryCastQ(input.cursorWorld);
 
+    const float effPlayerSpeed = (m_buffs.speedHasteTimer > 0.0f)
+        ? (m_config.playerSpeed * 1.35f)
+        : m_config.playerSpeed;
+
     const Vec2 walkStart = m_player.pos;
     if (hasWasd && !input.stopMove) {
         const Vec2 dir = safeNormalize(input.moveAxis, m_player.facing);
-        const float stepDist = m_config.playerSpeed * dt;
+        const float stepDist = effPlayerSpeed * dt;
         m_player.pos += dir * stepDist;
         if (m_player.castAnimTimer <= 0.0f) {
             m_player.facing = dir;
@@ -1024,7 +1504,7 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     } else if (m_player.hasMoveTarget) {
         const Vec2 delta = m_player.moveTarget - m_player.pos;
         const float dist = glm::length(delta);
-        const float stepDist = m_config.playerSpeed * dt;
+        const float stepDist = effPlayerSpeed * dt;
         if (dist <= stepDist || dist < 1.5f) {
             m_player.pos = m_player.moveTarget;
             m_player.hasMoveTarget = false;
@@ -1064,16 +1544,19 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
             m_screenShake = std::max(m_screenShake, 0.24f);
             m_events.push_back({VisualEventKind::HeartPickup, m_heart.pos, m_heart.pos, {0.0f, -1.0f}, 68.0f, 2.8f});
             m_audioCues.push_back({AudioCueKind::HeartPickup, m_heart.pos, 1.0f});
-            m_hudNotices.push_back({HudNoticeKind::HeartCollected, m_heart.pos, static_cast<std::uint32_t>(1 + m_extraLives), false});
+            m_hudNotices.push_back({HudNoticeKind::HeartCollected, m_heart.pos, static_cast<std::uint32_t>(1 + m_extraLives), false, {}, {}, PickupGroup::Treasure, false});
             checkHeartMilestone();
         }
     }
+
+    updatePickupsAndBuffs(dt);
 }
 
 void ArenaWorld::updateProjectiles(float dt) {
     std::vector<bool> npcKilled(m_npcs.size(), false);
     std::vector<Vec2> npcKillDir(m_npcs.size(), Vec2{1.0f, 0.0f});
     std::vector<Projectile> survivingProjectiles;
+    std::vector<Projectile> spawnedBounces;
     survivingProjectiles.reserve(m_projectiles.size());
 
     for (auto& proj : m_projectiles) {
@@ -1093,25 +1576,33 @@ void ArenaWorld::updateProjectiles(float dt) {
         if (!destroy) {
             for (std::size_t i = 0; i < m_npcs.size(); ++i) {
                 if (npcKilled[i]) continue;
+                if (std::find(proj.hitNpcIds.begin(), proj.hitNpcIds.end(), m_npcs[i].id) != proj.hitNpcIds.end()) {
+                    continue;
+                }
                 if (segmentCircleHit(proj.prevPos, proj.pos, m_npcs[i].pos, proj.radius + m_npcs[i].radius)) {
                     npcKilled[i] = true;
                     npcKillDir[i] = dir;
+                    proj.hitNpcIds.push_back(m_npcs[i].id);
                     hitNpc = true;
                     destroy = true;
 
+                    if (proj.isBounceShot) {
+                        ++m_pickupStats[static_cast<std::size_t>(PickupKind::BounceQ)].bonusKills;
+                    }
+
                     // Consecutive Q skillshot hit streak! Reaching 25 unlocks x2 points per kill!
-                    if (proj.fromPlayerQ) {
+                    if (proj.fromPlayerQ && !proj.countedStreak) {
+                        proj.countedStreak = true;
                         const bool wasX2 = isDoubleScoreActive();
                         ++m_skillshotStreak;
                         m_bestSkillshotStreak = std::max(m_bestSkillshotStreak, m_skillshotStreak);
                         if (!wasX2 && isDoubleScoreActive()) {
-                            m_hudNotices.push_back({HudNoticeKind::StreakX2Activated, m_player.pos, m_skillshotStreak, true});
+                            m_hudNotices.push_back({HudNoticeKind::StreakX2Activated, m_player.pos, m_skillshotStreak, true, {}, {}, PickupGroup::Attack, false});
                         }
                     }
 
                     // Tight kinetic hit-impact flash at contact point (climax blast fires after X-ray/burn!)
                     if (proj.isWaterBolt) {
-                        // Water hits electric robot chicken -> tight wet splash only on contact so X-ray circuits stay 100% crisp!
                         m_events.push_back({VisualEventKind::WaterWaveTrail, proj.prevPos, proj.pos, dir, 13.0f, 1.15f});
                         m_audioCues.push_back({AudioCueKind::ShortCircuitBlast, proj.pos, 1.0f});
                     } else {
@@ -1119,7 +1610,46 @@ void ArenaWorld::updateProjectiles(float dt) {
                         m_audioCues.push_back({AudioCueKind::FireballImpact, proj.pos, 1.0f});
                     }
                     m_screenShake = std::max(m_screenShake, 0.36f);
-                    // Exact same 1-to-2 target splash radius (qSplashRadius = 26u) as Classic Mode!
+
+                    // Shared BounceQ buff: spawn a homing bounce shot (preserving isWaterBolt for Mode B!)
+                    if (proj.bouncesLeft > 0) {
+                        float bestDistSq = 285.0f * 285.0f;
+                        int bestIdx = -1;
+                        for (std::size_t k = 0; k < m_npcs.size(); ++k) {
+                            if (npcKilled[k]) continue;
+                            const Vec2 dv = m_npcs[k].pos - m_npcs[i].pos;
+                            const float dSq = glm::dot(dv, dv);
+                            if (dSq < bestDistSq) {
+                                bestDistSq = dSq;
+                                bestIdx = static_cast<int>(k);
+                            }
+                        }
+                        if (bestIdx >= 0) {
+                            const Vec2 targetPos = m_npcs[static_cast<std::size_t>(bestIdx)].pos;
+                            const Vec2 bDir = safeNormalize(targetPos - m_npcs[i].pos);
+                            Projectile bp{};
+                            bp.id = m_nextEntityId++;
+                            bp.kind = SkillKind::FireballQ;
+                            bp.prevPos = m_npcs[i].pos;
+                            bp.pos = m_npcs[i].pos + bDir * 8.0f;
+                            bp.vel = bDir * (m_config.qSpeed * 1.15f);
+                            bp.radius = m_config.qRadius * 1.05f;
+                            bp.distanceLeft = 320.0f;
+                            bp.fromPlayerQ = false; // never breaks streak on miss!
+                            bp.isWaterBolt = proj.isWaterBolt;
+                            bp.bouncesLeft = proj.bouncesLeft - 1;
+                            bp.isBounceShot = true;
+                            bp.hitNpcIds = proj.hitNpcIds;
+                            spawnedBounces.push_back(std::move(bp));
+                            m_events.push_back({
+                                proj.isWaterBolt ? VisualEventKind::WaterWaveTrail : VisualEventKind::RicochetTrail,
+                                m_npcs[i].pos, targetPos, bDir, 14.0f, 1.8f
+                            });
+                            m_audioCues.push_back({AudioCueKind::RicochetQ, m_npcs[i].pos, 0.85f});
+                        }
+                    }
+
+                    // Exact same 1-to-2 target splash radius (qSplashRadius = 26u) across both modes!
                     for (std::size_t j = 0; j < m_npcs.size(); ++j) {
                         if (npcKilled[j]) continue;
                         const float sr = m_config.qSplashRadius + m_npcs[j].radius;
@@ -1128,7 +1658,6 @@ void ArenaWorld::updateProjectiles(float dt) {
                             npcKilled[j] = true;
                             npcKillDir[j] = safeNormalize(sd + dir * 18.0f, dir);
                             if (proj.isWaterBolt && m_lightningArcs.size() < 48u) {
-                                // Blazing high-voltage jump arc connecting the primary chicken to the splash chicken!
                                 m_lightningArcs.push_back({m_npcs[i].pos, m_npcs[j].pos, 0.0f, 0.24f, m_nextEntityId++});
                             }
                         }
@@ -1139,41 +1668,54 @@ void ArenaWorld::updateProjectiles(float dt) {
         }
 
         // Missed a player Q skillshot -> reset consecutive streak back to 0!
-        if (destroy && !hitNpc && proj.fromPlayerQ && m_skillshotStreak > 0u) {
+        const bool anyHit = proj.countedStreak || hitNpc;
+        if (destroy && !anyHit && proj.fromPlayerQ && m_skillshotStreak > 0u) {
             const std::uint32_t lostStreak = m_skillshotStreak;
             const bool lostX2 = isDoubleScoreActive();
             m_skillshotStreak = 0u;
             if (lostStreak >= 3u) {
-                m_hudNotices.push_back({HudNoticeKind::StreakBroken, proj.pos, lostStreak, lostX2});
+                m_hudNotices.push_back({HudNoticeKind::StreakBroken, proj.pos, lostStreak, lostX2, {}, {}, PickupGroup::Attack, false});
             }
         }
 
         if (!destroy) {
-            m_events.push_back({
-                proj.isWaterBolt ? VisualEventKind::WaterWaveTrail : VisualEventKind::FireballTrail,
-                proj.prevPos, proj.pos, dir, proj.isWaterBolt ? 12.0f : 11.5f, 1.35f
-            });
-            survivingProjectiles.push_back(proj);
+            const VisualEventKind trailKind = proj.isWaterBolt
+                ? VisualEventKind::WaterWaveTrail
+                : ((proj.isBounceShot || proj.bouncesLeft > 0) ? VisualEventKind::RicochetTrail : VisualEventKind::FireballTrail);
+            m_events.push_back({trailKind, proj.prevPos, proj.pos, dir, proj.isWaterBolt ? 12.0f : 11.5f, 1.35f});
+            survivingProjectiles.push_back(std::move(proj));
         }
     }
 
+    for (auto& bp : spawnedBounces) {
+        survivingProjectiles.push_back(std::move(bp));
+    }
     m_projectiles = std::move(survivingProjectiles);
 
+    std::vector<Npc> killedNpcs;
+    std::vector<Vec2> killedDirs;
     std::vector<Npc> survivingNpcs;
     survivingNpcs.reserve(m_npcs.size());
     for (std::size_t i = 0; i < m_npcs.size(); ++i) {
         if (npcKilled[i]) {
-            // In Mode B, impact already emitted the primary ShortCircuitBlast SFX so avoid double-stacking on single kills
-            registerNpcKill(m_npcs[i], npcKillDir[i], 0.88f, !isElectroCoop());
+            killedNpcs.push_back(m_npcs[i]);
+            killedDirs.push_back(npcKillDir[i]);
         } else {
             survivingNpcs.push_back(m_npcs[i]);
         }
     }
     m_npcs = std::move(survivingNpcs);
+
+    for (std::size_t i = 0; i < killedNpcs.size(); ++i) {
+        // In Mode B, impact already emitted the primary ShortCircuitBlast SFX so avoid double-stacking on single kills
+        registerNpcKill(killedNpcs[i], killedDirs[i], 0.88f, !isElectroCoop(), true);
+    }
     checkHeartMilestone();
 }
 
 void ArenaWorld::updateNpcs(float dt) {
+    const float frostMult = (m_buffs.slowMinionsTimer > 0.0f) ? 0.55f : 1.0f;
+
     for (std::size_t i = 0; i < m_npcs.size(); ++i) {
         auto& npc = m_npcs[i];
         const Vec2 prevPos = npc.pos;
@@ -1191,9 +1733,10 @@ void ArenaWorld::updateNpcs(float dt) {
             }
         }
 
-        // Enemies wading through wet water are slowed slightly (~28% slow); evaporated dry bed doesn't slow them!
+        // Enemies wading through wet water are slowed slightly (~28% slow); Escarcha frost slows BOTH modes 45%!
         npc.inWater = isWaterWetAt(npc.pos);
-        const float effSpeed = npc.inWater ? (npc.speed * m_config.waterNpcSlowMult) : npc.speed;
+        float effSpeed = npc.inWater ? (npc.speed * m_config.waterNpcSlowMult) : npc.speed;
+        effSpeed *= frostMult;
 
         const Vec2 moveDir = safeNormalize(desired + sep * 0.95f, desired);
         npc.vel = moveDir * effSpeed;
@@ -1202,7 +1745,7 @@ void ArenaWorld::updateNpcs(float dt) {
         npc.pos.x = std::clamp(npc.pos.x, -outerPad, m_config.width + outerPad);
         npc.pos.y = std::clamp(npc.pos.y, -outerPad, m_config.height + outerPad);
         npc.facing = safeNormalize(m_player.pos - npc.pos, moveDir);
-        npc.animPhase += dt * (npc.inWater ? 6.8f : 9.0f);
+        npc.animPhase += dt * ((npc.inWater || frostMult < 0.99f) ? 6.2f : 9.0f);
 
         npc.stepAccum += effSpeed * dt;
         if (npc.stepAccum >= 32.0f) {
@@ -1214,6 +1757,10 @@ void ArenaWorld::updateNpcs(float dt) {
             const float hitDist = (m_player.radius + npc.radius) * 0.85f;
             const Vec2 d = m_player.pos - npc.pos;
             if (glm::dot(d, d) <= hitDist * hitDist) {
+                if (m_buffs.hasShield) {
+                    triggerShieldPop();
+                    return;
+                }
                 if (m_extraLives > 0) {
                     // Consume 1 Heart -> big electric-smoke blast + brief revive safety
                     triggerReviveExplosion();

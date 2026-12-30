@@ -121,7 +121,7 @@ void main() {
                     pt.maxLife = 0.85 + 0.80 * r1;
                     pt.life = pt.maxLife;
                     pt.color = vec4(mix(vec3(1.0, 0.38, 0.05), vec3(1.0, 0.82, 0.22), r1), 33.0); // 33 = rising ember
-                } else {
+                } else if (r3 < 0.86) {
                     // Sparse twilight fireflies / golden pollen near the outer woodland edge
                     pt.pos = vec2(r1 * uParams.arenaWidth, r2 * uParams.arenaHeight);
                     // Keep sparse in the central combat circle for crystal readability
@@ -132,6 +132,15 @@ void main() {
                     pt.maxLife = 3.5 + 3.5 * r2;
                     pt.life = pt.maxLife;
                     pt.color = vec4(0.78, 0.92, 0.32, 31.0); // 31 = drifting firefly
+                } else {
+                    // Delicate gentle twilight wind motes gliding across the glade (36.0 = cleansing breeze wisp)
+                    pt.pos = vec2(r1 * uParams.arenaWidth * 0.85, r2 * uParams.arenaHeight);
+                    pt.vel = vec2(78.0 + 40.0 * r1, 24.0 + 16.0 * (r2 - 0.5));
+                    pt.z = 5.0 + 16.0 * r1;
+                    pt.vz = 2.0 * (r2 - 0.5);
+                    pt.maxLife = 1.9 + 1.5 * r2;
+                    pt.life = pt.maxLife;
+                    pt.color = vec4(0.70, 0.90, 0.84, 36.0);
                 }
                 particles[idx] = pt;
             }
@@ -250,18 +259,18 @@ void main() {
                     pt.vz = 58.0 + 125.0 * r2;
                     pt.maxLife = 0.48 + 0.58 * r3;
                     pt.life = pt.maxLife;
-                    if (r3 < 0.42) {
-                        // Dark charcoal & warm grey ash flakes settling organically
+                    if (r3 < 0.28) {
+                        // Lighter charcoal ash flakes (less ground clutter)
                         pt.color = vec4(vec3(0.26 + 0.16 * r1, 0.24 + 0.15 * r1, 0.23 + 0.14 * r1), float(MAT_ASH));
                     } else if (r3 < 0.74) {
-                        // Molten fiery embers (deep red -> burning orange, cohesive fire look!)
-                        pt.color = vec4(clamp(fireColour(0.16 + 0.62 * r1) * 0.76, 0.0, 1.0), float(MAT_EMBER));
+                        // Molten fiery embers (vanish cleanly without cluttering floor)
+                        pt.color = vec4(clamp(fireColour(0.16 + 0.62 * r1) * 0.76, 0.0, 1.0), (r1 < 0.45) ? float(MAT_EMBER) : 0.0);
                     } else if (r3 < 0.88) {
                         // Burnt bronze armor fragments
-                        pt.color = vec4(mix(vec3(0.40, 0.29, 0.20), vec3(0.58, 0.42, 0.26), r1), float(MAT_ARMOR_SHARD));
+                        pt.color = vec4(mix(vec3(0.40, 0.29, 0.20), vec3(0.58, 0.42, 0.26), r1), (r1 < 0.55) ? float(MAT_ARMOR_SHARD) : 0.0);
                     } else {
                         // Scorched deep crimson crest remnants
-                        pt.color = vec4(vec3(0.68, 0.08, 0.09), float(MAT_ARMOR_SHARD));
+                        pt.color = vec4(vec3(0.68, 0.08, 0.09), 0.0);
                     }
                 } else if (e.kind == EV_ROCK_DESTROY) {
                     // Shattered rune monolith: stone blocks + emerald moss + glittering amber crystal shards!
@@ -411,6 +420,34 @@ void main() {
                         pt.life = pt.maxLife;
                         pt.color = vec4(mix(vec3(0.28, 0.85, 1.0), vec3(0.92, 0.98, 1.0), r1), 0.0);
                     }
+                } else if (e.kind == EV_PICKUP_TREASURE || e.kind == EV_PICKUP_ATTACK ||
+                           e.kind == EV_PICKUP_CONTROL || e.kind == EV_PICKUP_TEMPO) {
+                    // Tight, punchy 5-jet enemy-death-style kinetic detonation sparks (ZERO confetti shower!)
+                    float jetSeed = fract(sin(dot(floor(e.pos * 0.5), vec2(41.13, 93.71))) * 43758.5453) * 6.2831853;
+                    float jetAng = jetSeed + floor(r0 * 5.0) * 1.256637 + (r1 - 0.5) * 0.58;
+                    vec2 scatterDir = (r2 < 0.68) ? vec2(cos(jetAng), sin(jetAng)) : randDir;
+                    float speed = 42.0 + pow(r2, 0.72) * 185.0;
+                    pt.pos = spawnArena + scatterDir * (e.radius * (0.06 + 0.34 * r1));
+                    pt.vel = scatterDir * speed;
+                    pt.z = 10.0 + 12.0 * r1;
+                    pt.vz = 36.0 + 78.0 * r2;
+                    pt.maxLife = 0.24 + 0.22 * r3;
+                    pt.life = pt.maxLife;
+                    vec3 cMid, cHot;
+                    if (e.kind == EV_PICKUP_TREASURE) {
+                        cMid = vec3(0.95, 0.62, 0.08);
+                        cHot = vec3(1.00, 0.90, 0.42);
+                    } else if (e.kind == EV_PICKUP_ATTACK) {
+                        cMid = vec3(0.95, 0.26, 0.08);
+                        cHot = vec3(1.00, 0.80, 0.28);
+                    } else if (e.kind == EV_PICKUP_CONTROL) {
+                        cMid = vec3(0.20, 0.68, 0.98);
+                        cHot = vec3(0.84, 0.96, 1.00);
+                    } else {
+                        cMid = vec3(0.22, 0.88, 0.52);
+                        cHot = vec3(0.76, 0.46, 0.98);
+                    }
+                    pt.color = vec4(mix(cMid, cHot, r1), 0.0);
                 } else if (e.kind == EV_FOOTSTEP && r3 < 0.30) {
                     pt.pos = pArena;
                     pt.vel = e.dir * 20.0 + randDir * 14.0;
@@ -465,6 +502,11 @@ void main() {
             // Waterfall mist light gravity
             pt.vz -= 45.0 * dt;
             pt.z = max(1.0, pt.z + pt.vz * dt);
+        } else if (pt.color.a > 35.5) {
+            // Soft cleansing breeze wisp gliding across the meadow (color.a == 36.0)
+            vec2 bDir = vec2(82.0, 26.0 + 18.0 * sin(uParams.time * 0.7 + pt.pos.y * 0.01));
+            pt.vel = mix(pt.vel, bDir, clamp(dt * 3.5, 0.0, 1.0));
+            pt.z = clamp(pt.z + sin(uParams.time * 3.0 + float(idx)) * 4.0 * dt, 3.0, 20.0);
         } else {
             // Brazier ember rises gently
             pt.z += pt.vz * dt;
@@ -546,11 +588,11 @@ void main() {
                 return;
             }
 
-            float fade = isAmbient ? (sin(lifeFrac * 3.14159265) * 0.85) : (0.55 + 0.45 * lifeFrac);
+            float fade = isAmbient ? (sin(lifeFrac * 3.14159265) * ((pt.color.a > 35.5) ? 0.52 : 0.85)) : (0.55 + 0.45 * lifeFrac);
             float emGain = 0.25;
             if (isAmbient) {
-                emGain = (pt.color.a > 32.5) ? 0.65 : ((pt.color.a < 31.5) ? 0.55 : 0.15);
-            } else if (pt.color.r > 0.78 || pt.color.b > 0.80) {
+                emGain = (pt.color.a > 35.5) ? 0.26 : ((pt.color.a > 32.5) ? 0.65 : ((pt.color.a < 31.5) ? 0.55 : 0.15));
+            } else if (pt.color.r > 0.78 || pt.color.g > 0.78 || pt.color.b > 0.80) {
                 emGain = 0.75;
             }
             vec3 c = clamp(pt.color.rgb * (0.52 + 0.48 * lifeFrac), 0.0, 1.0);

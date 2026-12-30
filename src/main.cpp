@@ -255,7 +255,7 @@ int main(int argc, char** argv) {
                     sandshot::ui::pushHudNotice(hudState, n);
                 }
                 // Re-push Overdrive x25 callout so the screenshot showcases the callout banner too!
-                sandshot::ui::pushHudNotice(hudState, {sandshot::game::HudNoticeKind::StreakX2Activated, world.player().pos, 27u, true});
+                sandshot::ui::pushHudNotice(hudState, {sandshot::game::HudNoticeKind::StreakX2Activated, world.player().pos, 27u, true, {}, {}, sandshot::game::PickupGroup::Attack, false});
                 world.setAutoSpawn(true);
             } else {
                 // Trigger Game Over cleanly so we can inspect the prorated final score card!
@@ -698,6 +698,35 @@ int main(int argc, char** argv) {
             he.animPhase = world.heartPickup().age;
             he.kind = 5u; // floating 2.5D ruby heart pickup
             gpuEntities.push_back(he);
+        }
+        // Upload shared floating 2.5D volumetric energy orbs (kind = 8) across Classic & Cortocircuito!
+        for (const auto& pk : world.floorPickups()) {
+            if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;
+            const auto* meta = sandshot::game::findPickupMeta(pk.kind);
+            const std::uint32_t grpU = meta ? static_cast<std::uint32_t>(meta->group) : 0u;
+            const std::uint32_t kindU = static_cast<std::uint32_t>(pk.kind);
+            sandshot::sim::GpuEntity oe{};
+            oe.pos = pk.pos;
+            oe.facing = {pk.maxLife, static_cast<float>(pk.id & 63u)};
+            oe.radius = (pk.kind == sandshot::game::PickupKind::GoldCoins)
+                ? 8.2f
+                : ((pk.kind == sandshot::game::PickupKind::GoldJackpot) ? 14.5f : 12.6f);
+            oe.animPhase = pk.age;
+            oe.kind = 8u;
+            oe.flags = (grpU & 3u) | ((kindU & 15u) << 2u);
+            gpuEntities.push_back(oe);
+        }
+        // Upload active enemy-death-style kinetic orb detonations (kind = 9) across both modes!
+        for (const auto& burst : world.pickupBursts()) {
+            if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;
+            sandshot::sim::GpuEntity be{};
+            be.pos = burst.pos;
+            be.facing = {burst.scale, static_cast<float>(burst.id & 63u)};
+            be.radius = 28.0f * burst.scale;
+            be.animPhase = std::clamp(burst.age / std::max(0.01f, burst.duration), 0.0f, 1.0f);
+            be.kind = 9u;
+            be.flags = static_cast<std::uint32_t>(burst.group) & 3u;
+            gpuEntities.push_back(be);
         }
         for (const auto& rock : world.rocks()) {
             if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;

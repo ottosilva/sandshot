@@ -437,6 +437,98 @@ void testElectroCoopRainShortCircuitAndIdenticalEF() {
     check(hadStormSfx, "Mode B R emits AudioCueKind::CastStormR");
 }
 
+void testSharedFloorObjectivesInMode(GameMode mode) {
+    ArenaWorld w(Difficulty::Medium, 2026u, mode);
+    w.setAutoSpawn(false);
+    w.setAutoPickups(false);
+    w.setGodMode(true);
+    w.reset(2026u);
+
+    InputState idle{};
+
+    // 1. Early-game progression curve ONLY spawns Treasure (coins/jackpot) or SpeedHaste — NEVER combat buffs!
+    check(w.currentGamePhase() == GamePhase::Early, "New match starts in Early phase");
+    for (int i = 0; i < 8; ++i) {
+        w.spawnRandomPickup();
+    }
+    bool earlyHadCombat = false;
+    bool earlyHadTreasure = false;
+    for (const auto& pk : w.floorPickups()) {
+        if (pk.kind == PickupKind::GoldCoins || pk.kind == PickupKind::GoldJackpot) earlyHadTreasure = true;
+        if (pk.kind == PickupKind::BounceQ || pk.kind == PickupKind::RapidQ ||
+            pk.kind == PickupKind::TripleQ || pk.kind == PickupKind::ExplosiveKills ||
+            pk.kind == PickupKind::ResetCooldowns) {
+            earlyHadCombat = true;
+        }
+    }
+    check(earlyHadTreasure && !earlyHadCombat,
+          "Early phase focuses on Treasure/Points and Haste, never wasting combat buffs");
+
+    // 2. Treasure orbs: 5-orb coin arc + GoldJackpot (+30 pts, +15 heart progress)
+    w.reset(2026u);
+    w.spawnPickup(PickupKind::GoldCoins, false);
+    check(w.floorPickups().size() == 5u, "GoldCoins spawns 5 floating golden orbs in an arc");
+    w.spawnPickup(PickupKind::GoldJackpot, true);
+    check(w.score() == 30u && w.heartBonus() == 15u, "GoldJackpot awards +30 score and +15 heart progress");
+
+    // 3. SlowMinions slows enemies ~45% and awards +15 pts
+    w.reset(2026u);
+    w.spawnPickup(PickupKind::SlowMinions, true);
+    check(w.score() == 15u, "SlowMinions grants +15 bonus points");
+    w.spawnNpcAt({200.0f, 270.0f}, 100.0f);
+    w.step(1.0f / 60.0f, idle);
+    check(w.npcs().size() == 1u && glm::length(w.npcs()[0].vel) < 60.0f, "SlowMinions slows enemies by ~45%");
+
+    // 4. BounceQ bounces Q (Fireball in Classic OR WaterBolt in Cortocircuito!) to nearby enemy
+    w.reset(2026u);
+    w.spawnPickup(PickupKind::BounceQ, true);
+    w.spawnNpcAt(w.player().pos + Vec2{85.0f, 0.0f}, 0.01f);
+    w.spawnNpcAt(w.player().pos + Vec2{85.0f, 115.0f}, 0.01f);
+    w.tryCastQ(w.player().pos + Vec2{120.0f, 0.0f});
+    for (int s = 0; s < 45; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.npcs().empty(), "BounceQ bounces from first enemy to second enemy in both modes");
+
+    // 5. ResetCooldowns resets Q, E, F AND ULTIMATE R strictly to 0.0s!
+    w.reset(2026u);
+    w.tryCastQ(w.player().pos + Vec2{100.0f, 0.0f});
+    w.tryCastE(w.player().pos + Vec2{50.0f, 0.0f});
+    w.tryCastF(w.player().pos + Vec2{50.0f, 0.0f});
+    w.tryCastR();
+    check(w.player().rCooldownLeft > 25.0f, "R enters 30s cooldown after casting");
+    w.spawnPickup(PickupKind::ResetCooldowns, true);
+    check(w.player().qCooldownLeft <= 0.001f && w.player().eCooldownLeft <= 0.001f &&
+          w.player().fCooldownLeft <= 0.001f && w.player().rCooldownLeft <= 0.001f,
+          "ResetCooldowns resets Q, E, F AND Ultimate R strictly to 0.0s");
+    check(w.score() == 20u, "ResetCooldowns grants +20 bonus points");
+
+    // 6. ArcaneShield absorbs 1 lethal hit and clears nearby enemies
+    w.reset(2026u);
+    w.setGodMode(false);
+    w.spawnPickup(PickupKind::ArcaneShield, true);
+    w.spawnNpcAt(w.player().pos, 100.0f);
+    w.step(1.0f / 60.0f, idle);
+    check(w.isAlive() && !w.activeBuffs().hasShield, "ArcaneShield absorbs lethal hit cleanly");
+
+    // 7. RapidQ halves Q cooldown; TripleQ fires 3 bolts matching the mode's projectile type
+    w.reset(2026u);
+    w.spawnPickup(PickupKind::RapidQ, true);
+    w.spawnPickup(PickupKind::TripleQ, true);
+    check(std::abs(w.effectiveQCooldown() - 0.25f) < 0.001f, "RapidQ halves Q cooldown to 0.25s");
+    w.tryCastQ(w.player().pos + Vec2{120.0f, 0.0f});
+    check(w.projectiles().size() == 3u, "TripleQ spawns 3 projectiles in a fan");
+    for (const auto& pr : w.projectiles()) {
+        check(pr.isWaterBolt == (mode == GameMode::ElectroCoop), "TripleQ projectiles match active mode bolt type");
+    }
+
+    // 8. Reaching 60 kills transitions into Late phase with full combat pool!
+    w.reset(2026u);
+    for (int i = 0; i < 60; ++i) {
+        w.spawnNpcAt(w.player().pos + Vec2{60.0f, 0.0f}, 5.0f);
+    }
+    w.tryCastR();
+    check(w.currentGamePhase() == GamePhase::Late, "60 kills reaches Late phase in both modes");
+}
+
 } // namespace
 
 int main() {
@@ -449,6 +541,8 @@ int main() {
     testWaterSlowEvaporationAndWaterfallRefill();
     testGentlerLateGameCadence();
     testElectroCoopRainShortCircuitAndIdenticalEF();
+    testSharedFloorObjectivesInMode(GameMode::Classic);
+    testSharedFloorObjectivesInMode(GameMode::ElectroCoop);
 
     if (gFailures == 0) {
         std::cout << "ALL GAMEPLAY TESTS PASSED!\n";

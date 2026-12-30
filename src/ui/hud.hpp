@@ -33,10 +33,11 @@ enum class MenuScreen : int {
 enum class CalloutKind : int {
     None = 0,
     StreakBroken = 1,
-    HeartCollected = 2,
-    HeartSpawned = 3,
-    Overdrive25 = 4,
-    HeartRevive = 5,
+    PickupGrabbed = 2,
+    HeartCollected = 3,
+    HeartSpawned = 4,
+    Overdrive25 = 5,
+    HeartRevive = 6,
 };
 
 struct ScorePip {
@@ -46,12 +47,25 @@ struct ScorePip {
     bool active{false};
 };
 
+struct WorldPointPop {
+    game::Vec2 worldPos{480.0f, 270.0f};
+    std::uint32_t points{0};
+    game::PickupGroup group{game::PickupGroup::Treasure};
+    float age{0.0f};
+    float duration{1.22f};
+    float jitterX{0.0f};
+    bool isBig{true};
+    bool isX2{false};
+    bool active{false};
+};
+
 struct HudCallout {
     CalloutKind kind{CalloutKind::None};
     std::string title;
     std::string sub;
     float age{0.0f};
     float duration{2.0f};
+    game::PickupGroup group{game::PickupGroup::Treasure};
 };
 
 struct HudActions {
@@ -109,6 +123,9 @@ struct HudState {
     float scorePopTimer{0.0f};
     std::array<ScorePip, 6> scorePips{};
     int nextScorePip{0};
+
+    std::array<WorldPointPop, 16> worldPointPops{};
+    int nextWorldPointPop{0};
 
     int prevTotalHearts{1};
     int brokenHeartSlot{0};
