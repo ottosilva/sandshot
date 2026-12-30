@@ -1985,11 +1985,13 @@ void main() {
         uint rawCell = (pc.srcParity == 0u) ? imageLoad(uSand0, rawCoord).r : imageLoad(uSand1, rawCoord).r;
         uint rawMat = cellMat(rawCell);
 
-        // Wind bends grass & bushes organically in Mode A ONLY (industrial concrete stays crisp!)
+        // Wind & combat shockwaves bend grass & bushes organically in Mode A (clean, unburned meadow!)
         ivec2 sandCoord = rawCoord;
         uint cell = rawCell;
+        float grassBendMag = 0.0;
         if (uParams.gameMode == 0u && (rawMat == MAT_GRASS || rawMat == MAT_BUSH || rawMat == MAT_MOSS)) {
-            vec2 bend = clamp(texture(sVel0, fluidUv).xy * 0.20, vec2(-3.5), vec2(3.5));
+            vec2 bend = clamp(texture(sVel0, fluidUv).xy * 0.24, vec2(-4.2), vec2(4.2));
+            grassBendMag = length(bend);
             ivec2 bCoord = clamp(ivec2(arenaToSim(groundArena - bend)), ivec2(0), dim - ivec2(1));
             uint bCell = (pc.srcParity == 0u) ? imageLoad(uSand0, bCoord).r : imageLoad(uSand1, bCoord).r;
             uint bm = cellMat(bCell);
@@ -2002,6 +2004,10 @@ void main() {
         float matEmissive = 0.0;
         vec3 pureEmCol = vec3(0.0);
         vec3 albedo = shadeTerrainCell(sandCoord, dim, cell, groundArena, matEmissive, pureEmCol);
+        if (grassBendMag > 0.35) {
+            // Subtle sunlit/moonlit blade sheen as spells & shockwaves ripple cleanly through the grass!
+            albedo *= 1.0 + clamp((grassBendMag - 0.35) * 0.055, 0.0, 0.20);
+        }
 
         // GPU-Falling-Sand-CA 1-pixel micro-bevel (hig / dropSha) on flagstones, shores, moss & rubble!
         float curRank = matBevelRank(cellMat(cell));

@@ -28,8 +28,7 @@ void writeSand(ivec2 c, ivec2 dim, uint val) {
 }
 
 bool isInert(uint m)     { return (m == MAT_CLIFF || m == MAT_SKULL); }
-bool isAnchored(uint m)  { return isInert(m) || m == MAT_WATER || m == MAT_STONE_TILE || m == MAT_RUNE || m == MAT_SHORE || m == MAT_BUSH; }
-bool isFlammable(uint m) { return (m == MAT_GRASS || m == MAT_BUSH || m == MAT_MOSS); }
+bool isAnchored(uint m)  { return isInert(m) || m == MAT_WATER || m == MAT_STONE_TILE || m == MAT_RUNE || m == MAT_SHORE || m == MAT_BUSH || m == MAT_MOSS; }
 bool isLoose(uint m)     { return (m == MAT_EMBER || m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER); }
 
 // Organic non-circular blast distance: unique per impact, directional cone + jagged splatter lobes!
@@ -99,32 +98,8 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
                     // Boiling water -> injects bright steam into Navier-Stokes!
                     return packCell(MAT_WATER, 225u, shade, aux, 1u);
                 } else if (mat == MAT_STONE_TILE) {
-                    // Stone tiles keep their carved geometry and glow hot briefly!
+                    // Stone tiles keep their carved geometry and glow warm briefly!
                     return packCell(MAT_STONE_TILE, uint(clamp((1.0 - normD / trailR) * 195.0, 55.0, 205.0)), shade, aux, 1u);
-                } else if (mat == MAT_BUSH) {
-                    // Bushes catch fire eagerly and blaze into living pixel flames!
-                    if (rnd < 0.56) {
-                        uint h = uint(clamp(165.0 + 75.0 * rnd + (1.0 - normD / trailR) * 20.0, 145.0, 250.0));
-                        return packCell(MAT_FIRE, h, shade, aux, 1u);
-                    }
-                } else if (mat == MAT_GRASS || mat == MAT_MOSS) {
-                    float patchN = valueNoise(arenaPos * 0.26 + vec2(11.3, 4.9));
-                    if (normD < trailR * 0.62) {
-                        // Inner wake: charred smoldering track + organic patchy flame pockets (never a solid ruler beam!)
-                        if (patchN > 0.46 && rnd < (e.kind == EV_FIREBALL_TRAIL ? 0.26 : 0.18)) {
-                            uint h = uint(clamp(145.0 + 75.0 * rnd, 125.0, 232.0));
-                            return packCell(MAT_FIRE, h, shade, aux, 1u);
-                        } else if (rnd < 0.44) {
-                            return packCell(MAT_SCORCH, uint(125.0 + 55.0 * rnd), uint(30.0 + 36.0 * rnd), aux, 0u);
-                        }
-                    } else if (rnd < 0.16 * edgeN) {
-                        // Ragged outer licking flames along the scorched meadow edge
-                        uint h = uint(clamp(130.0 + 70.0 * rnd, 115.0, 215.0));
-                        return packCell(MAT_FIRE, h, shade, aux, 1u);
-                    }
-                } else if (normD < trailR * 0.52 && rnd < 0.16) {
-                    uint h = uint(clamp(135.0 + 70.0 * rnd, 110.0, 215.0));
-                    return packCell(MAT_FIRE, h, shade, aux, 1u);
                 }
             }
         } else if (e.kind == EV_FIREBALL_EXPLODE || e.kind == EV_PLAYER_HIT || e.kind == EV_CHAOS_EXPLOSION) {
@@ -140,25 +115,15 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
                     return packCell(MAT_WATER, 250u, shade, aux, 1u);
                 } else if (mat == MAT_STONE_TILE) {
                     return packCell(MAT_STONE_TILE, uint(clamp(falloff * 245.0, 60.0, 250.0)), shade, aux, 1u);
-                } else if (splatD < 0.56 && rnd < 0.72 * falloff + 0.14) {
-                    return packCell(MAT_SCORCH, uint(190.0 * falloff), uint(38.0 + 38.0 * rnd), aux, 0u);
-                } else if (rnd < 0.78 * falloff) {
-                    return packCell(MAT_FIRE, uint(195.0 + 58.0 * rnd), shade, aux, 1u);
-                } else if (rnd < 0.92 * falloff) {
-                    return packCell(MAT_ASH, 0u, uint(55.0 + 90.0 * rnd), aux, 0u);
                 }
             }
         } else if (e.kind == EV_REVIVE_EXPLOSION) {
             if (normD < 1.15) {
                 if (mat == MAT_WATER) {
-                    // Electrified water! flags == 2 propagates crackling cyan arcs along the entire stream!
+                    // Electrified water! flags == 2 propagates crackling cyan arcs along the stream!
                     return packCell(MAT_WATER, 255u, shade, aux, 2u);
                 } else if (mat == MAT_STONE_TILE) {
                     return packCell(MAT_STONE_TILE, 240u, shade, aux, 2u);
-                } else if (normD < 0.42 && rnd < 0.75) {
-                    return packCell(MAT_SCORCH, uint(180.0 * (1.0 - normD)), uint(45.0 + 40.0 * rnd), aux, 0u);
-                } else if (rnd < 0.72) {
-                    return packCell(MAT_EMBER, uint(215.0 + 40.0 * rnd), uint(200.0 + 55.0 * rnd), 254u, 1u);
                 }
             }
         } else if (e.kind == EV_RICOCHET_TRAIL) {
@@ -166,27 +131,31 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
                 if (mat == MAT_WATER) {
                     // Awakened bouncing Q electrifies the connected waterfall stream & pools!
                     return packCell(MAT_WATER, 255u, shade, aux, 2u);
-                } else if (rnd < 0.45) {
-                    return packCell(MAT_EMBER, uint(195.0 + 58.0 * rnd), 230u, 254u, 1u);
+                } else if (mat == MAT_STONE_TILE) {
+                    return packCell(MAT_STONE_TILE, 210u, shade, aux, 2u);
                 }
             }
         } else if (e.kind == EV_HEART_PICKUP) {
-            if (normD < 1.0 && normD > 0.28 && mat != MAT_WATER && rnd < 0.42) {
-                return packCell(MAT_EMBER, uint(205.0 + 50.0 * rnd), 245u, 255u, 1u);
+            if (normD < 1.0 && normD > 0.28) {
+                if (mat == MAT_WATER) {
+                    return packCell(MAT_WATER, 235u, shade, aux, 1u);
+                } else if (mat == MAT_STONE_TILE) {
+                    return packCell(MAT_STONE_TILE, 220u, shade, aux, 1u);
+                }
             }
         } else if (e.kind == EV_PICKUP_TREASURE || e.kind == EV_PICKUP_ATTACK ||
                    e.kind == EV_PICKUP_CONTROL || e.kind == EV_PICKUP_TEMPO) {
-            if (normD < 1.0 && normD > 0.30 && rnd < 0.38) {
+            if (normD < 1.0 && normD > 0.25) {
+                uint wFlag = (e.kind == EV_PICKUP_CONTROL || e.kind == EV_PICKUP_ATTACK) ? 2u : 1u;
                 if (mat == MAT_WATER) {
-                    uint wFlag = (e.kind == EV_PICKUP_CONTROL || e.kind == EV_PICKUP_ATTACK) ? 2u : 1u;
                     return packCell(MAT_WATER, 235u, shade, aux, wFlag);
+                } else if (mat == MAT_STONE_TILE) {
+                    return packCell(MAT_STONE_TILE, 210u, shade, aux, wFlag);
                 }
-                uint auxCol = (e.kind == EV_PICKUP_CONTROL || e.kind == EV_PICKUP_TEMPO) ? 254u : 255u;
-                return packCell(MAT_EMBER, uint(195.0 + 55.0 * rnd), 240u, auxCol, 1u);
             }
         } else if (e.kind == EV_VOLLEY_HIT) {
-            if (normD < 0.85 && mat != MAT_WATER && mat != MAT_STONE_TILE && rnd < 0.56) {
-                return packCell(MAT_EMBER, uint(180.0 + 60.0 * rnd), shade, aux, 1u);
+            if (normD < 0.85 && mat == MAT_WATER) {
+                return packCell(MAT_WATER, 220u, shade, aux, 1u);
             }
         } else if (e.kind == EV_ROCK_DESTROY) {
             // Shattered rune monolith leaves glittering MAT_AMBER crystal shards & warm rubble!
@@ -204,21 +173,17 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
                 return packCell(MAT_DIRT, 0u, uint(80.0 + 75.0 * rnd), aux, 0u);
             }
         } else if (e.kind == EV_NPC_DEATH) {
-            // Irregular directional explosion splatter + scattered ashes & crimson/bronze debris (no neat circle!)
+            // Clean meadow: NO grass fire or black scorch — only a light wind-swept scatter of loose ash & armor flecks!
             vec2 blastCenter = e.pos + e.dir * (r * 0.24);
-            float splatD = organicBlastNormD(arenaPos, blastCenter, e.dir, r * 1.28);
-            if (splatD < 1.20 && mat != MAT_WATER && mat != MAT_RUNE) {
-                float falloff = clamp(1.0 - splatD * 0.80, 0.0, 1.0);
+            float splatD = organicBlastNormD(arenaPos, blastCenter, e.dir, r * 1.18);
+            if (splatD < 1.12 && mat != MAT_WATER && mat != MAT_RUNE && mat != MAT_BUSH) {
+                float falloff = clamp(1.0 - splatD * 0.84, 0.0, 1.0);
                 float grainMask = valueNoise(arenaPos * 0.34 + e.pos * 0.17);
-                if (rnd < 0.32 * falloff && grainMask > 0.34) {
-                    return packCell(MAT_ASH, 0u, uint(56.0 + 115.0 * rnd), aux, 0u);
-                } else if (rnd < 0.48 * falloff && grainMask > 0.50) {
-                    uint isCrimson = (rnd < 0.58 * falloff) ? 240u : 40u;
-                    return packCell(MAT_ARMOR_SHARD, uint(85.0 + 60.0 * rnd), uint(120.0 + 110.0 * rnd), isCrimson, 0u);
-                } else if (mat != MAT_STONE_TILE && splatD < 0.72 && rnd < 0.72 * falloff) {
-                    return packCell(MAT_FIRE, uint(165.0 + 85.0 * rnd), shade, aux, 1u);
-                } else if (mat != MAT_STONE_TILE && splatD < 0.44 && rnd < 0.82 * falloff) {
-                    return packCell(MAT_SCORCH, 130u, uint(36.0 + 42.0 * rnd), aux, 0u);
+                if (rnd < 0.22 * falloff && grainMask > 0.38) {
+                    return packCell(MAT_ASH, 0u, uint(68.0 + 108.0 * rnd), aux, 0u);
+                } else if (rnd < 0.35 * falloff && grainMask > 0.54) {
+                    uint isCrimson = (rnd < 0.55 * falloff) ? 240u : 40u;
+                    return packCell(MAT_ARMOR_SHARD, uint(24.0 + 28.0 * rnd), uint(125.0 + 105.0 * rnd), isCrimson, 0u);
                 }
             }
         } else if (e.kind == EV_WATER_EVAPORATE) {
@@ -231,21 +196,23 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
             float dOrig = length(arenaPos - e.prevPos);
             float dDest = length(arenaPos - e.pos);
             float fd = min(dOrig, dDest);
-            if (fd < r * 0.88 && rnd < 0.48) {
+            if (fd < r * 0.88) {
                 if (mat == MAT_WATER) {
                     return packCell(MAT_WATER, 225u, shade, aux, 1u);
+                } else if (mat == MAT_STONE_TILE) {
+                    return packCell(MAT_STONE_TILE, 210u, shade, aux, 1u);
                 }
-                return packCell(MAT_EMBER, uint(215.0 + 40.0 * rnd), 250u, 255u, 1u);
             }
         } else if (e.kind == EV_FLASH_ORIGIN || e.kind == EV_FLASH_DEST) {
             vec2 fp = (e.kind == EV_FLASH_ORIGIN) ? e.prevPos : e.pos;
             float fd = length(arenaPos - fp);
-            if (fd < r * 0.92 && abs(fd - r * 0.55) < r * 0.34 && rnd < 0.45) {
+            if (fd < r * 0.92 && abs(fd - r * 0.55) < r * 0.34) {
+                uint wFlag = (uParams.playerAwakened != 0u) ? 2u : 1u;
                 if (mat == MAT_WATER) {
-                    return packCell(MAT_WATER, 240u, shade, aux, (uParams.playerAwakened != 0u) ? 2u : 1u);
+                    return packCell(MAT_WATER, 240u, shade, aux, wFlag);
+                } else if (mat == MAT_STONE_TILE) {
+                    return packCell(MAT_STONE_TILE, 215u, shade, aux, wFlag);
                 }
-                return packCell(MAT_EMBER, uint(200.0 + 55.0 * rnd), uint(200.0 + 55.0 * rnd),
-                                (uParams.playerAwakened != 0u) ? 254u : 255u, 1u);
             }
         } else if (e.kind == EV_RAIN_FALL) {
             // Mode B R Rainstorm: forms scattered natural irregular rain puddles ("charquitos") in concrete dips (NEVER a bomb disc!)
@@ -276,34 +243,29 @@ uint applyEmittersToCell(ivec2 coord, uint cell, float rnd, uint tileEmitterCoun
                 return packCell(MAT_WATER, uint(125.0 + 45.0 * edgeN), shade, uint(55.0 + 75.0 * edgeN), 3u);
             }
         } else if (e.kind == EV_SHORT_CIRCUIT) {
-            // Mode B High-Voltage Short-Circuit: electrifies puddles + leaves pitch-black charred soot crater & robot scrap!
-            float splatD = organicBlastNormD(arenaPos, e.pos, e.dir, r * 1.24);
-            if (splatD < 1.25) {
-                float falloff = clamp(1.0 - splatD * 0.78, 0.0, 1.0);
+            // Mode B High-Voltage Short-Circuit: electrifies puddles + brief wind-swept soot & robot scrap!
+            float splatD = organicBlastNormD(arenaPos, e.pos, e.dir, r * 1.16);
+            if (splatD < 1.18) {
+                float falloff = clamp(1.0 - splatD * 0.80, 0.0, 1.0);
                 if (mat == MAT_WATER) {
                     // Crackling cyan high-voltage electricity races across wet puddles!
                     return packCell(MAT_WATER, 255u, shade, aux, 2u);
                 }
                 float grainMask = valueNoise(arenaPos * 0.34 + e.pos * 0.17);
-                if (splatD < 0.52 && rnd < 0.76 * falloff + 0.14) {
-                    // Deep pitch-black charred electrical burn mark!
-                    return packCell(MAT_SCORCH, uint(165.0 * falloff), uint(16.0 + 26.0 * rnd), aux, 0u);
-                } else if (rnd < 0.58 * falloff && grainMask > 0.24) {
-                    // Heavy black soot ash settling around the short-circuit
-                    return packCell(MAT_ASH, 0u, uint(22.0 + 55.0 * rnd), aux, 0u);
-                } else if (rnd < 0.74 * falloff && grainMask > 0.44) {
-                    // Robot-chicken scrap: chrome/yellow/copper shards!
+                if (splatD < 0.42 && rnd < 0.52 * falloff + 0.10) {
+                    // Brief compact electrical scorch mark (clears cleanly within ~2.5s)
+                    return packCell(MAT_SCORCH, uint(85.0 * falloff), uint(18.0 + 26.0 * rnd), aux, 0u);
+                } else if (rnd < 0.36 * falloff && grainMask > 0.34) {
+                    // Loose soot flecks swept swiftly by the wind
+                    return packCell(MAT_ASH, 0u, uint(26.0 + 55.0 * rnd), aux, 0u);
+                } else if (rnd < 0.48 * falloff && grainMask > 0.52) {
+                    // Compact robot-chicken scrap (blows away cleanly)
                     uint isAccent = (rnd < 0.65 * falloff) ? 240u : 40u;
-                    return packCell(MAT_ARMOR_SHARD, uint(140.0 + 80.0 * rnd), uint(135.0 + 100.0 * rnd), isAccent, 0u);
-                } else if (rnd < 0.84 * falloff) {
-                    // Brief electric-cyan sparking embers (aux == 254u)
-                    return packCell(MAT_EMBER, uint(185.0 + 65.0 * rnd), 240u, 254u, 1u);
+                    return packCell(MAT_ARMOR_SHARD, uint(24.0 + 30.0 * rnd), uint(135.0 + 100.0 * rnd), isAccent, 0u);
                 }
             }
         } else if (e.kind == EV_FOOTSTEP) {
-            if (normD < 0.85 && mat == MAT_GRASS && rnd < 0.22) {
-                return packCell(MAT_DIRT, 0u, uint(90.0 + 55.0 * rnd), aux, 0u);
-            }
+            // Footsteps bend grass via Navier-Stokes fluid wake without scarring the meadow into dirt!
         }
     }
     return cell;
@@ -315,7 +277,7 @@ uint stochCool(float rate, float r) {
     return uint(f) + ((rate - f > r) ? 1u : 0u);
 }
 
-uint evolveCell(uint cell, uint maxNeighborFireHeat, uint maxNeighborElecHeat, bool touchesWater, float rnd, float rnd2, float dtScale, float resScale) {
+uint evolveCell(uint cell, uint maxNeighborElecHeat, bool touchesWater, float rnd, float rnd2, float dtScale) {
     uint mat   = cellMat(cell);
     uint heat  = cellHeat(cell);
     uint shade = cellShade(cell);
@@ -323,23 +285,18 @@ uint evolveCell(uint cell, uint maxNeighborFireHeat, uint maxNeighborElecHeat, b
     uint flags = cellFlags(cell);
 
     if (mat == MAT_FIRE) {
-        // vulkan-sands reaction.hpp: Water + Fire -> Steam + Ash!
-        if (touchesWater) return packCell(MAT_ASH, 40u, 70u, aux, 0u);
-        uint cool = stochCool((2.6 + 4.4 * rnd) * dtScale, rnd2);
+        if (touchesWater) return packCell(MAT_ASH, 0u, 70u, aux, 0u);
+        uint cool = stochCool((4.2 + 5.2 * rnd) * dtScale, rnd2);
         if (heat <= cool) {
-            return (rnd < 0.62)
-                ? packCell(MAT_EMBER, uint(165.0 + 75.0 * rnd), shade, aux, 0u)
-                : packCell(MAT_SCORCH, 130u, uint(36.0 + 36.0 * rnd), aux, 0u);
+            return packCell(MAT_ASH, 0u, uint(58.0 + 55.0 * rnd), aux, 0u);
         }
         return packCell(MAT_FIRE, heat - cool, shade, aux, flags);
     }
     if (mat == MAT_EMBER) {
-        if (touchesWater) return packCell(MAT_ASH, 20u, 60u, aux, 0u);
-        uint cool = stochCool((1.8 + 3.0 * rnd) * dtScale, rnd2);
+        if (touchesWater) return packCell(MAT_ASH, 0u, 60u, aux, 0u);
+        uint cool = stochCool((3.6 + 4.4 * rnd) * dtScale, rnd2);
         if (heat <= cool) {
-            return (rnd < 0.52)
-                ? packCell(MAT_SCORCH, 85u, uint(34.0 + 36.0 * rnd), aux, 0u)
-                : packCell(MAT_ASH, 0u, uint(45.0 + 45.0 * rnd), aux, 0u);
+            return packCell(MAT_ASH, 0u, uint(52.0 + 50.0 * rnd), aux, 0u);
         }
         return packCell(MAT_EMBER, heat - cool, shade, aux, flags);
     }
@@ -394,33 +351,25 @@ uint evolveCell(uint cell, uint maxNeighborFireHeat, uint maxNeighborElecHeat, b
         return cell;
     }
     if (mat == MAT_SCORCH) {
-        // Cool scorched patches promptly (~4s) so each pixel can begin its own organic regrowth/cleanup
-        uint cool = stochCool(1.15 * dtScale, rnd2);
+        // Cool any brief electrical scorch mark promptly (~0.6s) so the ground stays spotless
+        uint cool = stochCool(3.2 * dtScale, rnd2);
         uint newHeat = (heat > cool) ? (heat - cool) : 0u;
         return packCell(MAT_SCORCH, newHeat, shade, aux, 0u);
     }
     if (mat == MAT_ARMOR_SHARD) {
-        // Cool armor/robot scrap quickly (~1.2s) so the gentle breeze sweeps it cleanly in both modes
+        // Cool armor/robot flecks almost immediately (~0.25s) so the breeze sweeps & clears them cleanly
         if (heat > 0u) {
-            uint cool = stochCool(2.4 * dtScale, rnd2);
+            uint cool = stochCool(5.2 * dtScale, rnd2);
             uint newHeat = (heat > cool) ? (heat - cool) : 0u;
             return packCell(MAT_ARMOR_SHARD, newHeat, shade, aux, 0u);
         }
         return cell;
     }
     if (mat == MAT_AMBER) {
-        uint cool = (heat > 0u && rnd < 0.85 * dtScale) ? 1u : 0u;
+        uint cool = (heat > 0u && rnd < 1.2 * dtScale) ? 1u : 0u;
         return packCell(MAT_AMBER, heat - cool, shade, aux, 0u);
     }
-    if (uParams.gameMode == 0u && isFlammable(mat) && maxNeighborFireHeat > 95u) {
-        // Resolution-compensated fire spread: bushes blaze eagerly, meadow grass scorches organically!
-        float mult = (mat == MAT_BUSH) ? 1.65 : ((mat == MAT_MOSS) ? 0.50 : 0.36);
-        float chance = clamp(uParams.fireSpreadRate * mult * resScale * dtScale, 0.0, 0.78);
-        if (rnd < chance) {
-            uint igniteHeat = uint(clamp((mat == MAT_BUSH ? 185.0 : 148.0) + 65.0 * rnd2, 125.0, 245.0));
-            return packCell(MAT_FIRE, igniteHeat, shade, aux, 1u);
-        }
-    }
+    // Grass, bushes & moss stay clean and NEVER ignite or spread ground fires!
     return cell;
 }
 
@@ -490,7 +439,6 @@ void main() {
         v[3] = applyEmittersToCell(c11, v[3], r3, tileEmitterCount);
     }
 
-    uint maxFireHeat = 0u;
     uint maxElecHeat = 0u;
     bool anyWater = false;
     bool allWater = true;
@@ -498,10 +446,7 @@ void main() {
     for (int i = 0; i < 4; ++i) {
         uint m = cellMat(v[i]);
         if (m != MAT_WATER) allWater = false;
-        if (m == MAT_FIRE) {
-            maxFireHeat = max(maxFireHeat, cellHeat(v[i]));
-            anyActive = true;
-        } else if (m == MAT_EMBER || m == MAT_SCORCH || m == MAT_ARMOR_SHARD || m == MAT_ASH || m == MAT_AMBER) {
+        if (m == MAT_FIRE || m == MAT_EMBER || m == MAT_SCORCH || m == MAT_ARMOR_SHARD || m == MAT_ASH || m == MAT_AMBER) {
             anyActive = true;
         } else if (m == MAT_WATER) {
             anyWater = true;
@@ -524,14 +469,13 @@ void main() {
     float passCount = float(max(pc.aux1, 1u));
     float dtPerPass = uParams.dt / passCount;
     float dtScale = clamp(dtPerPass * 60.0, 0.05, 2.0);
-    float resScale = clamp(float(uParams.simWidth) / 640.0, 1.0, 2.6);
 
     vec2 fuv = (vec2(p) + 1.0) / vec2(dim);
     vec2 fluidVel = texture(sVel0, clamp(fuv, vec2(0.001), vec2(0.999))).xy;
     float fluidSpeedSq = dot(fluidVel, fluidVel);
 
     // Gentle, asynchronous rolling breeze ribbons across the arena (both modes!):
-    // sweeps loose ash/armor/scrap smoothly while every pixel independently heals & regrows!
+    // sweeps loose post-kill flecks smoothly while every pixel independently clears back to pristine ground!
     vec2 blockArenaPos = simToArena(vec2(p) + 1.0);
     float gustNoise = fbm(blockArenaPos * 0.0065 + vec2(-uParams.time * 0.16, uParams.time * 0.07));
     float gustWave = 0.5 + 0.5 * sin(blockArenaPos.x * 0.011 + blockArenaPos.y * 0.0055 - uParams.time * 1.15 + gustNoise * 4.4);
@@ -539,17 +483,17 @@ void main() {
     vec2 breezeDir = normalize(vec2(0.90, 0.30 + 0.22 * sin(uParams.time * 0.32 + blockArenaPos.y * 0.007)));
 
     if (anyActive || fluidSpeedSq > 3.20) {
-        v[0] = evolveCell(v[0], maxFireHeat, maxElecHeat, anyWater, r0, r2, dtScale, resScale);
-        v[1] = evolveCell(v[1], maxFireHeat, maxElecHeat, anyWater, r1, r3, dtScale, resScale);
-        v[2] = evolveCell(v[2], maxFireHeat, maxElecHeat, anyWater, r2, r0, dtScale, resScale);
-        v[3] = evolveCell(v[3], maxFireHeat, maxElecHeat, anyWater, r3, r1, dtScale, resScale);
+        v[0] = evolveCell(v[0], maxElecHeat, anyWater, r0, r2, dtScale);
+        v[1] = evolveCell(v[1], maxElecHeat, anyWater, r1, r3, dtScale);
+        v[2] = evolveCell(v[2], maxElecHeat, anyWater, r2, r0, dtScale);
+        v[3] = evolveCell(v[3], maxElecHeat, anyWater, r3, r1, dtScale);
 
-        // Directional fluid-coupled advection + gentle ambient breeze STRICTLY for loose ashes/shards/embers
-        vec2 effVel = fluidVel + breezeDir * (breezeStrength * 2.15);
+        // Directional fluid-coupled advection + gentle rolling breeze STRICTLY for loose post-kill particles
+        vec2 effVel = fluidVel + breezeDir * (1.25 + breezeStrength * 2.65);
         float effSpeedSq = dot(effVel, effVel);
-        if (effSpeedSq > 2.25) {
+        if (effSpeedSq > 1.20) {
             float effSpeed = sqrt(effSpeedSq);
-            float prob = clamp((effSpeed - 1.35) * 0.105 * dtScale, 0.0, 0.65);
+            float prob = clamp((effSpeed - 0.95) * 0.145 * dtScale, 0.0, 0.72);
 
             if (abs(effVel.x) > abs(effVel.y) * 0.45 && r0 < prob) {
                 bool moveRight = (effVel.x > 0.0);
@@ -645,18 +589,10 @@ void main() {
         }
     }
 
-    // Asynchronous per-pixel breeze cleanup & continuous ground regrowth cycle (shared in both modes!):
-    // Every pixel independently clears debris/scorch and restores its pristine uGroundBase
-    // (Mode A: flammable grass/bushes; Mode B: clean concrete yard; NEVER randomly regrows MAT_WATER!)
+    // Asynchronous per-pixel breeze cleanup (shared in both modes!):
+    // Every pixel independently sweeps away post-kill flecks/scorch and restores pristine uGroundBase
+    // (Mode A: clean emerald meadow; Mode B: clean concrete yard; NEVER randomly regrows MAT_WATER!)
     {
-        bool hasHealthyFlora = false;
-        for (int i = 0; i < 4; ++i) {
-            uint mi = cellMat(v[i]);
-            if (mi == MAT_GRASS || mi == MAT_BUSH || mi == MAT_MOSS) {
-                hasHealthyFlora = true;
-                break;
-            }
-        }
         ivec2 csReg[4] = ivec2[4](c00, c10, c01, c11);
         float rndReg[4] = float[4](
             fract(r0 * 53.7 + r2 * 17.3),
@@ -673,15 +609,16 @@ void main() {
 
             float rate = 0.0;
             if (m == MAT_ASH || m == MAT_ARMOR_SHARD || m == MAT_AMBER) {
-                if (heat < 45u) {
-                    rate = 0.16 + 0.36 * breezeStrength;
+                // Loose post-kill flecks drift in the breeze and vanish completely (~1.2-2.6s)
+                if (heat < 65u) {
+                    rate = 0.45 + 0.85 * breezeStrength;
                 }
             } else if (m == MAT_SCORCH) {
-                if (heat < 22u) {
-                    rate = (hasHealthyFlora ? 0.17 : 0.07) + 0.12 * breezeStrength;
+                if (heat < 35u) {
+                    rate = 0.36 + 0.42 * breezeStrength;
                 }
             } else if (m == MAT_DIRT) {
-                rate = 0.08 + 0.05 * breezeStrength;
+                rate = 0.28 + 0.24 * breezeStrength;
             }
             if (rate <= 0.0) continue;
 

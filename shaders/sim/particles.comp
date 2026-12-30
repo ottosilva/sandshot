@@ -194,16 +194,16 @@ void main() {
                     pt.vz = 42.0 + 95.0 * r2;
                     pt.maxLife = 0.24 + 0.30 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(clamp(fireColour(0.28 + 0.65 * r3) * 0.78, 0.0, 1.0), float(MAT_EMBER));
+                    pt.color = vec4(clamp(fireColour(0.28 + 0.65 * r3) * 0.78, 0.0, 1.0), 0.0);
                 } else if (e.kind == EV_CHAOS_EXPLOSION) {
-                    // Rich warm blackbody fire shower (no lemon-yellow washout!)
+                    // Rich warm blackbody fire shower (clean 2.5D sparks — never scars the grass!)
                     pt.pos = spawnArena + randDir * (e.radius * 0.65 * sqrt(r2));
                     pt.vel = randDir * (120.0 + 320.0 * r2);
                     pt.z = 8.0 + 18.0 * r1;
                     pt.vz = 90.0 + 165.0 * r2;
                     pt.maxLife = 0.58 + 0.72 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(clamp(fireColour(0.15 + 0.75 * r3) * 0.76, 0.0, 1.0), float(MAT_EMBER));
+                    pt.color = vec4(clamp(fireColour(0.15 + 0.75 * r3) * 0.76, 0.0, 1.0), 0.0);
                 } else if (e.kind == EV_REVIVE_EXPLOSION) {
                     pt.pos = spawnArena + randDir * (e.radius * 0.55 * sqrt(r2));
                     vec2 tang = vec2(-randDir.y, randDir.x);
@@ -213,11 +213,11 @@ void main() {
                     pt.maxLife = 0.65 + 0.80 * r3;
                     pt.life = pt.maxLife;
                     if (r3 < 0.60) {
-                        pt.color = vec4(mix(vec3(0.14, 0.82, 1.0), vec3(0.84, 0.96, 1.0), r1), float(MAT_EMBER));
+                        pt.color = vec4(mix(vec3(0.14, 0.82, 1.0), vec3(0.84, 0.96, 1.0), r1), 0.0);
                     } else if (r3 < 0.86) {
                         pt.color = vec4(vec3(0.45, 0.32, 0.98), 0.0);
                     } else {
-                        pt.color = vec4(vec3(1.0, 0.86, 0.28), float(MAT_EMBER));
+                        pt.color = vec4(vec3(1.0, 0.86, 0.28), 0.0);
                     }
                 } else if (e.kind == EV_RICOCHET_TRAIL) {
                     pt.pos = pArena;
@@ -226,7 +226,7 @@ void main() {
                     pt.vz = 18.0 + 40.0 * r2;
                     pt.maxLife = 0.24 + 0.28 * r3;
                     pt.life = pt.maxLife;
-                    pt.color = vec4(mix(vec3(0.18, 0.88, 1.0), vec3(0.88, 0.98, 1.0), r3), float(MAT_EMBER));
+                    pt.color = vec4(mix(vec3(0.18, 0.88, 1.0), vec3(0.88, 0.98, 1.0), r3), 0.0);
                 } else if (e.kind == EV_HEART_SPAWN) {
                     pt.pos = spawnArena + randDir * (e.radius * (0.25 + 0.65 * r2));
                     pt.vel = randDir * (14.0 + 34.0 * r2);
@@ -257,19 +257,19 @@ void main() {
                     pt.vel = scatterDir * speed + e.dir * (60.0 + 105.0 * r3);
                     pt.z = 6.0 + 18.0 * r1;
                     pt.vz = 58.0 + 125.0 * r2;
-                    pt.maxLife = 0.48 + 0.58 * r3;
+                    pt.maxLife = 0.54 + 0.64 * r3;
                     pt.life = pt.maxLife;
-                    if (r3 < 0.28) {
-                        // Lighter charcoal ash flakes (less ground clutter)
-                        pt.color = vec4(vec3(0.26 + 0.16 * r1, 0.24 + 0.15 * r1, 0.23 + 0.14 * r1), float(MAT_ASH));
-                    } else if (r3 < 0.74) {
-                        // Molten fiery embers (vanish cleanly without cluttering floor)
-                        pt.color = vec4(clamp(fireColour(0.16 + 0.62 * r1) * 0.76, 0.0, 1.0), (r1 < 0.45) ? float(MAT_EMBER) : 0.0);
+                    if (r3 < 0.26) {
+                        // Light charcoal ash flakes: mostly swept away mid-air by the breeze, sparse ground deposit
+                        pt.color = vec4(vec3(0.28 + 0.16 * r1, 0.26 + 0.15 * r1, 0.25 + 0.14 * r1), (r1 < 0.32) ? float(MAT_ASH) : 0.0);
+                    } else if (r3 < 0.72) {
+                        // Crisp fiery sparks that catch the breeze and vanish completely (zero ground embers!)
+                        pt.color = vec4(clamp(fireColour(0.16 + 0.62 * r1) * 0.76, 0.0, 1.0), 0.0);
                     } else if (r3 < 0.88) {
-                        // Burnt bronze armor fragments
-                        pt.color = vec4(mix(vec3(0.40, 0.29, 0.20), vec3(0.58, 0.42, 0.26), r1), (r1 < 0.55) ? float(MAT_ARMOR_SHARD) : 0.0);
+                        // Light bronze armor flecks (sparse deposit that blows away quickly)
+                        pt.color = vec4(mix(vec3(0.40, 0.29, 0.20), vec3(0.58, 0.42, 0.26), r1), (r1 < 0.28) ? float(MAT_ARMOR_SHARD) : 0.0);
                     } else {
-                        // Scorched deep crimson crest remnants
+                        // Crimson crest remnants drifting away cleanly
                         pt.color = vec4(vec3(0.68, 0.08, 0.09), 0.0);
                     }
                 } else if (e.kind == EV_ROCK_DESTROY) {
@@ -391,9 +391,9 @@ void main() {
                             vec3 arcCol = (r1 < 0.48)
                                 ? vec3(0.95, 0.99, 1.0)
                                 : ((r1 < 0.84) ? vec3(0.18, 0.90, 1.0) : vec3(1.0, 0.84, 0.22));
-                            pt.color = vec4(arcCol, float(MAT_EMBER));
+                            pt.color = vec4(arcCol, 0.0);
                         } else {
-                            // Compact charred copper & grey robot scrap settling right on the chicken's spot
+                            // Compact charred copper & grey robot scrap settling briefly before the breeze sweeps it away
                             float spd = 22.0 + pow(r2, 0.75) * 48.0;
                             pt.pos = spawnArena + burstDir * (e.radius * 0.24 * r1);
                             pt.vel = burstDir * spd + e.dir * 14.0;
@@ -401,10 +401,11 @@ void main() {
                             pt.vz = 30.0 + 55.0 * r2;
                             pt.maxLife = 0.24 + 0.28 * r1;
                             pt.life = pt.maxLife;
+                            float dep = (r2 < 0.36) ? float(MAT_ARMOR_SHARD) : 0.0;
                             if (r1 < 0.45) {
-                                pt.color = vec4(mix(vec3(1.0, 0.55, 0.08), vec3(1.0, 0.88, 0.32), r2), float(MAT_ARMOR_SHARD));
+                                pt.color = vec4(mix(vec3(1.0, 0.55, 0.08), vec3(1.0, 0.88, 0.32), r2), dep);
                             } else {
-                                pt.color = vec4(mix(vec3(0.28, 0.32, 0.38), vec3(0.56, 0.62, 0.68), r2), float(MAT_ARMOR_SHARD));
+                                pt.color = vec4(mix(vec3(0.28, 0.32, 0.38), vec3(0.56, 0.62, 0.68), r2), dep);
                             }
                         }
                     }
@@ -513,7 +514,11 @@ void main() {
             pt.vz *= pow(0.55, dt);
         }
     } else {
-        pt.vel += fluidVel * 22.0 * dt;
+        // Gentle rolling breeze catches combat sparks & post-kill flakes as they slow down, sweeping them away!
+        vec2 breezeDir = normalize(vec2(0.90, 0.30 + 0.22 * sin(uParams.time * 0.32 + pt.pos.y * 0.007)));
+        float gustWave = 0.5 + 0.5 * sin(pt.pos.x * 0.011 + pt.pos.y * 0.0055 - uParams.time * 1.15);
+        float breezePush = 28.0 + 52.0 * smoothstep(0.30, 0.90, gustWave);
+        pt.vel += (fluidVel * 22.0 + breezeDir * breezePush) * dt;
         pt.vel *= pow(0.20, dt);
         pt.pos += pt.vel * dt;
 
