@@ -317,6 +317,37 @@ void drawLolFlashIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     dl->AddCircleFilled(center, size * 0.11f, hotCol);
 }
 
+void drawCastigoIcon(ImDrawList* dl, ImVec2 center, float size, bool unlocked, bool inRange) {
+    const float a = unlocked ? 1.0f : 0.48f;
+    const ImU32 outerCol = inRange
+        ? ImGui::GetColorU32(ImVec4(1.00f, 0.84f, 0.18f, a))
+        : (unlocked ? ImGui::GetColorU32(ImVec4(0.98f, 0.56f, 0.14f, a))
+                    : ImGui::GetColorU32(ImVec4(0.68f, 0.56f, 0.36f, a)));
+    const ImU32 coreCol = inRange
+        ? ImGui::GetColorU32(ImVec4(1.00f, 0.99f, 0.86f, a))
+        : ImGui::GetColorU32(ImVec4(1.00f, 0.92f, 0.62f, a));
+
+    // Divine Smite Lightning-Sword plunging vertically downward!
+    ImVec2 upperBolt[3] = {
+        {center.x + size * 0.04f, center.y - size * 0.40f},
+        {center.x - size * 0.19f, center.y + size * 0.02f},
+        {center.x + size * 0.05f, center.y + size * 0.02f},
+    };
+    ImVec2 lowerBolt[3] = {
+        {center.x - size * 0.05f, center.y - size * 0.04f},
+        {center.x + size * 0.19f, center.y - size * 0.04f},
+        {center.x - size * 0.03f, center.y + size * 0.40f},
+    };
+    dl->AddTriangleFilled(upperBolt[0], upperBolt[1], upperBolt[2], outerCol);
+    dl->AddTriangleFilled(lowerBolt[0], lowerBolt[1], lowerBolt[2], outerCol);
+    dl->AddLine({center.x + size * 0.02f, center.y - size * 0.32f},
+                {center.x - size * 0.02f, center.y + size * 0.30f}, coreCol, 2.2f);
+    // Horizontal Smite crossguard / impact shockbar near bottom
+    dl->AddLine({center.x - size * 0.24f, center.y + size * 0.24f},
+                {center.x + size * 0.24f, center.y + size * 0.24f}, outerCol, 2.4f);
+    dl->AddCircleFilled({center.x, center.y + size * 0.24f}, size * 0.08f, coreCol);
+}
+
 void drawChaosIcon(ImDrawList* dl, ImVec2 center, float size, bool ready) {
     const float a = ready ? 1.0f : 0.40f;
     const ImU32 ringCol  = ImGui::GetColorU32(ImVec4(0.98f, 0.18f, 0.12f, a));
@@ -493,6 +524,76 @@ void drawSkillSlot(
     dl->AddCircle({center.x, botRight.y - 1.0f}, std::max(10.5f, ksz.x * 0.5f + 5.0f),
                   ready ? withAlpha(kGoldAntique, 0.78f) : IM_COL32(90, 106, 122, 130), 16, 1.0f);
     drawOutlinedText(dl, font, kSize, {kPos.x, kPos.y - 1.0f}, ready ? kGoldBright : IM_COL32(150, 164, 180, 220), shortKey.c_str());
+}
+
+void drawCastigoSlot(
+    ImDrawList* dl,
+    ImVec2 topLeft,
+    float boxSize,
+    const std::string& keyLabel,
+    bool unlocked,
+    bool inRange,
+    float denyFlash,
+    float tNow
+) {
+    const ImVec2 botRight{topLeft.x + boxSize, topLeft.y + boxSize};
+    const ImVec2 center{topLeft.x + boxSize * 0.5f, topLeft.y + boxSize * 0.5f};
+    const float rad = boxSize * 0.50f;
+    const bool readyNow = unlocked && inRange;
+
+    // Ground shadow + pulsing halo when Castigo is ready to execute!
+    dl->AddCircleFilled({center.x + 1.5f, center.y + 3.0f}, rad + 2.5f, IM_COL32(2, 6, 11, 145), 28);
+    if (readyNow) {
+        const float pulse = 0.5f + 0.5f * std::sin(tNow * 14.0f);
+        dl->AddCircleFilled(center, rad + 6.0f + pulse * 5.0f, withAlpha(kSolarGold, 0.24f + 0.22f * pulse), 28);
+    } else if (unlocked) {
+        const float pulse = 0.5f + 0.5f * std::sin(tNow * 7.5f);
+        dl->AddCircleFilled(center, rad + 3.0f + pulse * 2.5f, withAlpha(kAmberFire, 0.18f + 0.14f * pulse), 28);
+    }
+
+    const ImU32 bgCol = readyNow
+        ? IM_COL32(48, 34, 8, 215)
+        : (unlocked ? IM_COL32(38, 18, 10, 198) : IM_COL32(16, 18, 26, 178));
+    dl->AddCircleFilled(center, rad, bgCol, 28);
+
+    ImU32 ringCol = readyNow ? kGoldBright : (unlocked ? kAmberFire : IM_COL32(126, 116, 98, 130));
+    if (denyFlash > 0.05f) {
+        ringCol = lerpColor(ringCol, kRubyBright, std::clamp(denyFlash * 2.0f, 0.0f, 1.0f));
+    }
+    dl->AddCircle(center, rad, ringCol, 28, readyNow ? 2.6f : (unlocked ? 2.0f : 1.3f));
+
+    drawCastigoIcon(dl, center, boxSize * 0.90f, unlocked, inRange);
+
+    ImFont* font = ImGui::GetFont();
+    if (!unlocked) {
+        const char* lockTxt = "<=300";
+        const ImVec2 lsz = font->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, lockTxt);
+        drawOutlinedText(dl, font, 12.5f, {center.x - lsz.x * 0.5f, center.y - lsz.y * 0.5f + 1.0f},
+                         IM_COL32(255, 224, 152, 235), lockTxt);
+    } else if (!inRange) {
+        const char* rngTxt = "RANGO";
+        const ImVec2 rsz = font->CalcTextSizeA(11.0f, FLT_MAX, 0.0f, rngTxt);
+        drawOutlinedText(dl, font, 11.0f, {center.x - rsz.x * 0.5f, center.y - rsz.y * 0.5f + 1.0f},
+                         kAmberFire, rngTxt);
+    }
+
+    // Floating CASTIGO label tucked crisply above the medallion
+    const char* cap = "CASTIGO";
+    const ImVec2 csz = font->CalcTextSizeA(10.5f, FLT_MAX, 0.0f, cap);
+    drawOutlinedText(dl, font, 10.5f, {center.x - csz.x * 0.5f, topLeft.y - 13.0f},
+                     readyNow ? kGoldBright : (unlocked ? kAmberFire : kTextSlate), cap);
+
+    // Key label badge at bottom
+    const std::string shortKey = (keyLabel.size() > 4) ? keyLabel.substr(0, 4) : keyLabel;
+    const float kSize = 13.0f;
+    const ImVec2 ksz = font->CalcTextSizeA(kSize, FLT_MAX, 0.0f, shortKey.c_str());
+    const ImVec2 kPos{center.x - ksz.x * 0.5f, botRight.y - 7.0f};
+    dl->AddCircleFilled({center.x, botRight.y - 1.0f}, std::max(10.5f, ksz.x * 0.5f + 5.0f),
+                        readyNow ? IM_COL32(58, 38, 6, 235) : IM_COL32(6, 12, 20, 210), 16);
+    dl->AddCircle({center.x, botRight.y - 1.0f}, std::max(10.5f, ksz.x * 0.5f + 5.0f),
+                  readyNow ? kGoldBright : (unlocked ? kAmberFire : IM_COL32(90, 106, 122, 130)), 16, 1.2f);
+    drawOutlinedText(dl, font, kSize, {kPos.x, kPos.y - 1.0f},
+                     readyNow ? kTextIvory : (unlocked ? kGoldBright : IM_COL32(165, 170, 180, 220)), shortKey.c_str());
 }
 
 void drawTargetIcon(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
@@ -947,6 +1048,8 @@ void resetHudRunAnimations(HudState& state) {
     state.prevDistanceKm = 0.0f;
     state.moveActivitySmoothed = 0.0f;
     state.gameOverRevealTimer = 0.0f;
+    state.lastTallyTickIdx = -1;
+    state.playedNewRecordFanfare = false;
     state.wasAliveLastFrame = true;
 }
 
@@ -1037,6 +1140,42 @@ void pushHudNotice(HudState& state, const game::HudNotice& notice) {
                 queueCallout(state, CalloutKind::PickupGrabbed,
                              notice.title, std::move(subLine), 1.95f, notice.group);
             }
+            break;
+        }
+        case HudNoticeKind::BossSpawned:
+        case HudNoticeKind::BossPhase2: {
+            queueCallout(state, CalloutKind::BossAlert, notice.title, notice.detail, 2.75f, notice.group);
+            break;
+        }
+        case HudNoticeKind::BossExecuteReady: {
+            queueCallout(state, CalloutKind::BossExecute, notice.title, notice.detail, 2.90f, game::PickupGroup::Treasure);
+            break;
+        }
+        case HudNoticeKind::BossDefeated: {
+            if (notice.value > 0u) {
+                WorldPointPop& wp = state.worldPointPops[static_cast<std::size_t>(state.nextWorldPointPop)];
+                state.nextWorldPointPop = (state.nextWorldPointPop + 1) % static_cast<int>(state.worldPointPops.size());
+                wp.worldPos = notice.worldPos;
+                wp.points = notice.value;
+                wp.group = game::PickupGroup::Treasure;
+                wp.age = 0.0f;
+                wp.duration = 1.45f;
+                wp.jitterX = 0.0f;
+                wp.isBig = true;
+                wp.isX2 = notice.bonus;
+                wp.active = true;
+            }
+            queueCallout(state, CalloutKind::BossVictory, notice.title, notice.detail, 3.10f, game::PickupGroup::Treasure);
+            break;
+        }
+        case HudNoticeKind::BossSafeRevive: {
+            state.brokenHeartSlot = std::clamp(static_cast<int>(notice.value), 0, 4);
+            state.heartBreakTimer = 0.65f;
+            queueCallout(state, CalloutKind::HeartRevive, notice.title, notice.detail, 2.10f, game::PickupGroup::Control);
+            break;
+        }
+        case HudNoticeKind::CastigoFeedback: {
+            queueCallout(state, CalloutKind::CastigoHint, notice.title, notice.detail, 1.45f, game::PickupGroup::Treasure);
             break;
         }
     }
@@ -1259,6 +1398,7 @@ HudActions drawGameHudAndProfiler(
     const vk::VulkanEngine& engine,
     vk::SimTuning& tuning,
     core::UserSettings& settings,
+    audio::SoundEngine& sound,
     HudState& state
 ) {
     HudActions actions{};
@@ -1353,12 +1493,27 @@ HudActions drawGameHudAndProfiler(
         const float instAct = std::clamp((deltaKm / uiDt) / std::max(0.001f, maxKmPerSec), 0.0f, 1.0f);
         state.moveActivitySmoothed += (instAct - state.moveActivitySmoothed) * std::min(1.0f, uiDt * 9.0f);
 
-        // Game Over reveal timer (for smooth hero final score count-up)
+        // Game Over reveal timer (Balatro-style ascending score tally ticks + New Record fanfare!)
         if (state.wasAliveLastFrame && !world.isAlive()) {
             state.gameOverRevealTimer = 0.0f;
+            state.lastTallyTickIdx = -1;
+            state.playedNewRecordFanfare = false;
         }
         if (!world.isAlive()) {
+            const float prevReveal = state.gameOverRevealTimer;
             state.gameOverRevealTimer = std::min(2.0f, state.gameOverRevealTimer + uiDt);
+            if (!state.showMainMenu && state.lastRunBreakdown.finalScore > 0u) {
+                if (state.gameOverRevealTimer <= 0.68f) {
+                    const int tickIdx = static_cast<int>(std::floor(state.gameOverRevealTimer / 0.052f));
+                    if (tickIdx > state.lastTallyTickIdx && tickIdx < 13) {
+                        state.lastTallyTickIdx = tickIdx;
+                        sound.play(game::AudioCueKind::ScoreTallyTick, 0.0f, 0.65f, 1.0f, static_cast<std::int16_t>(tickIdx), 0);
+                    }
+                } else if (prevReveal <= 0.68f && state.lastRunWasNewBest && !state.playedNewRecordFanfare) {
+                    state.playedNewRecordFanfare = true;
+                    sound.play(game::AudioCueKind::NewRecordFanfare, 0.0f, 0.95f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+                }
+            }
         }
         state.wasAliveLastFrame = world.isAlive();
     }
@@ -1487,6 +1642,13 @@ HudActions drawGameHudAndProfiler(
                     bgDl->AddRectFilledMultiColor(bMin, {bMin.x + fillW, bMax.y}, kRubyDeep, kRubyBright, kRubyBright, kRubyDeep);
                     bgDl->AddRectFilled({bMin.x + fillW - 1.5f, bMin.y}, {bMin.x + fillW, bMax.y}, kGoldBright);
                 }
+            }
+
+            // Whisper Boss milestone indicator under Hearts (5 Hearts summons the Boss!)
+            if (!world.isBossActive() && totalHearts < cfg.bossTriggerHearts) {
+                char bossHint[64];
+                std::snprintf(bossHint, sizeof(bossHint), "JEFE EN %d/%d CORAZONES", totalHearts, cfg.bossTriggerHearts);
+                drawOutlinedText(bgDl, uiFont, 11.0f, {hX0, hCy + 16.0f}, IM_COL32(236, 202, 128, 205), bossHint);
             }
         }
 
@@ -1683,6 +1845,111 @@ HudActions drawGameHudAndProfiler(
         }
 
         // ====================================================================
+        // 1B2. Epic Boss Health Bar + 300 HP Castigo Execute Threshold & World Tag!
+        // ====================================================================
+        if (world.isBossActive()) {
+            const auto& b = world.boss();
+            const bool isElecBoss = (b.kind == game::BossKind::VoltMechaRooster);
+            const bool execRdy = b.executeReady && b.hp > 0.5f;
+            const bool inCastigoRange = world.isPlayerInCastigoRange();
+            const float hpFrac = std::clamp(b.hp / std::max(1.0f, b.maxHp), 0.0f, 1.0f);
+            const float dispFrac = std::clamp(b.displayHp / std::max(1.0f, b.maxHp), 0.0f, 1.0f);
+            const float execFrac = std::clamp(cfg.castigoExecuteHp / std::max(1.0f, b.maxHp), 0.05f, 0.50f);
+
+            const float bw = std::clamp(disp.x * 0.40f, 380.0f, 520.0f);
+            const float bh = 18.0f;
+            const float bx = cx - bw * 0.5f;
+            const float by = 114.0f;
+
+            drawSoftBackdrop(bgDl, {cx, by + 8.0f}, bw * 0.62f, 34.0f, 0.58f);
+
+            // Boss Name & Title above the bar
+            char bossHdr[96];
+            std::snprintf(bossHdr, sizeof(bossHdr), "%s · %s", game::bossName(b.kind), game::bossSubtitle(b.kind));
+            const ImVec2 hsz = titleFont->CalcTextSizeA(15.5f, FLT_MAX, 0.0f, bossHdr);
+            const ImU32 nameCol = execRdy
+                ? lerpColor(kSolarGold, kTextIvory, 0.5f + 0.5f * std::sin(tNow * 14.0f))
+                : (isElecBoss ? kTealBright : kGoldBright);
+            drawOutlinedText(bgDl, titleFont, 15.5f, {cx - hsz.x * 0.5f, by - 19.0f}, nameCol, bossHdr);
+
+            // Chamfered dark-glass health bar trough
+            const ImVec2 barMin{bx, by};
+            const ImVec2 barMax{bx + bw, by + bh};
+            const ImU32 rimCol = execRdy
+                ? (inCastigoRange ? kGoldBright : kAmberFire)
+                : (isElecBoss ? kTealArcane : kRubyBright);
+            drawChamferPanel(bgDl, {barMin.x - 2.0f, barMin.y - 2.0f}, {barMax.x + 2.0f, barMax.y + 2.0f},
+                             5.0f, IM_COL32(16, 20, 30, 235), IM_COL32(6, 10, 16, 240), rimCol, execRdy ? 2.0f : 1.4f, true);
+
+            // Smooth trailing catchup damage bar
+            if (dispFrac > hpFrac + 0.002f) {
+                bgDl->AddRectFilled(barMin, {bx + bw * dispFrac, barMax.y}, IM_COL32(255, 238, 196, 195), 2.0f);
+            }
+
+            // Primary HP Fill (distinct mode palette; pulses blazing gold when <= 300 HP!)
+            if (hpFrac > 0.001f) {
+                const ImU32 fillL = execRdy
+                    ? lerpColor(kAmberFire, kSolarGold, 0.5f + 0.5f * std::sin(tNow * 16.0f))
+                    : (isElecBoss ? IM_COL32(18, 148, 230, 255) : IM_COL32(178, 22, 42, 255));
+                const ImU32 fillR = execRdy
+                    ? kGoldBright
+                    : (isElecBoss ? IM_COL32(72, 238, 255, 255) : IM_COL32(255, 118, 34, 255));
+                bgDl->AddRectFilledMultiColor(barMin, {bx + bw * hpFrac, barMax.y}, fillL, fillR, fillR, fillL);
+            }
+
+            // Crisp 300 HP Castigo Execute Threshold Marker on the bar!
+            const float notchX = bx + bw * execFrac;
+            if (!execRdy && hpFrac > execFrac) {
+                // Subtle golden tint over the leftmost 300 HP execute zone
+                bgDl->AddRectFilled(barMin, {notchX, barMax.y}, IM_COL32(255, 214, 68, 52), 1.0f);
+            }
+            bgDl->AddLine({notchX, barMin.y - 3.0f}, {notchX, barMax.y + 3.0f}, kGoldBright, 2.2f);
+            drawDiamond(bgDl, {notchX, barMin.y - 3.0f}, 3.6f, 3.6f, kSolarGold);
+
+            // Numeric HP readout centered inside the health bar
+            char hpBuf[64];
+            if (execRdy) {
+                std::snprintf(hpBuf, sizeof(hpBuf), "%.0f / %.0f  [CASTIGO]", std::ceil(b.hp), b.maxHp);
+            } else {
+                std::snprintf(hpBuf, sizeof(hpBuf), "%.0f / %.0f", std::ceil(b.hp), b.maxHp);
+            }
+            const ImVec2 hpSz = uiFont->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, hpBuf);
+            drawOutlinedText(bgDl, uiFont, 12.5f, {cx - hpSz.x * 0.5f, by + (bh - hpSz.y) * 0.5f}, kTextIvory, hpBuf);
+
+            // Clear status cue directly under the Boss HP bar
+            if (execRdy) {
+                const std::string fKey = core::KeyBindings::keyName(settings.keys.castF);
+                char execMsg[128];
+                if (inCastigoRange) {
+                    std::snprintf(execMsg, sizeof(execMsg), "¡EN RANGO! PULSA [%s] CASTIGO (300 DAÑO VERDADERO)", fKey.c_str());
+                } else {
+                    std::snprintf(execMsg, sizeof(execMsg), "300 HP · ACÉRCATE AL CÍRCULO Y PULSA [%s] CASTIGO", fKey.c_str());
+                }
+                const ImVec2 emSz = titleFont->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, execMsg);
+                const ImU32 emCol = inCastigoRange
+                    ? lerpColor(kGoldBright, kTextIvory, 0.5f + 0.5f * std::sin(tNow * 18.0f))
+                    : kAmberFire;
+                drawOutlinedText(bgDl, titleFont, 13.0f, {cx - emSz.x * 0.5f, by + bh + 4.0f}, emCol, execMsg);
+
+                // Floating World-Space Execute Tag right above the Boss's head (clamped clear of top HUD!)
+                if (!state.showMainMenu) {
+                    const auto bTop = engine.arenaToScreen(b.pos, 92.0f, cfg.width, cfg.height);
+                    const float bob = std::sin(tNow * 11.0f) * 4.5f;
+                    const float safeY = std::max(bTop.y, by + bh + 44.0f);
+                    char wTag[64];
+                    std::snprintf(wTag, sizeof(wTag), inCastigoRange ? "CASTIGO [%s]!" : "300 HP · [%s]", fKey.c_str());
+                    const ImVec2 wSz = titleFont->CalcTextSizeA(14.5f, FLT_MAX, 0.0f, wTag);
+                    drawSoftBackdrop(bgDl, {bTop.x, safeY - 8.0f + bob}, wSz.x * 0.58f + 12.0f, 12.0f, 0.56f);
+                    drawOutlinedText(bgDl, titleFont, 14.5f, {bTop.x - wSz.x * 0.5f, safeY - 16.0f + bob}, emCol, wTag);
+                }
+            } else {
+                const char* subLabel = "300";
+                const ImVec2 s300 = uiFont->CalcTextSizeA(10.5f, FLT_MAX, 0.0f, subLabel);
+                drawOutlinedText(bgDl, uiFont, 10.5f, {notchX - s300.x * 0.5f, by + bh + 3.0f}, kGoldAntique, subLabel);
+            }
+        }
+
+        // ====================================================================
         // 1C. Floating Game Callout (Frameless Feathered Shadow + Filigree Accent)
         // ====================================================================
         if (state.activeCallout.kind != CalloutKind::None && !state.showMainMenu) {
@@ -1726,6 +1993,16 @@ HudActions drawGameHudAndProfiler(
                     subCol   = groupSecondaryColor(co.group);
                     ruleCol  = groupPrimaryColor(co.group);
                     break;
+                case CalloutKind::CastigoHint:
+                    titleCol = kAmberFire; subCol = kGoldBright; ruleCol = kAmberFire; break;
+                case CalloutKind::BossAlert:
+                    titleCol = (co.group == game::PickupGroup::Control) ? kTealBright : kRubyBright;
+                    subCol   = kGoldBright;
+                    ruleCol  = titleCol;
+                    break;
+                case CalloutKind::BossExecute:
+                case CalloutKind::BossVictory:
+                    titleCol = kSolarGold; subCol = kTextIvory; ruleCol = kGoldBright; break;
                 case CalloutKind::None:
                     break;
             }
@@ -1733,8 +2010,8 @@ HudActions drawGameHudAndProfiler(
             const float tPx = 22.0f * titleScale;
             const ImVec2 tSz = titleFont->CalcTextSizeA(tPx, FLT_MAX, 0.0f, co.title.c_str());
             const ImVec2 sSz = uiFont->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, co.sub.c_str());
-            const float halfW = std::clamp(std::max(tSz.x, sSz.x) * 0.5f + 56.0f, 165.0f, 265.0f);
-            const float topY = 104.0f + yOff;
+            const float halfW = std::clamp(std::max(tSz.x, sSz.x) * 0.5f + 56.0f, 165.0f, 305.0f);
+            const float topY = (world.isBossActive() ? 162.0f : 104.0f) + yOff;
 
             // Pure soft diffused glow/shadow behind text (zero boxy ribbon!)
             drawSoftBackdrop(bgDl, {cx, topY + 22.0f}, halfW * 1.05f, 28.0f, 0.44f * alpha);
@@ -1819,28 +2096,40 @@ HudActions drawGameHudAndProfiler(
 
             // Revive Invulnerability Bar floating cleanly above skills
             if (p.invulnTimer > 0.22f) {
-                constexpr float maxBar = 1.65f;
-                const float frac = std::clamp(p.invulnTimer / maxBar, 0.0f, 1.0f);
-                const float ibW = 200.0f;
+                const float maxBar = p.bossReviveBlink ? cfg.bossReviveInvulnDuration : 1.65f;
+                const float frac = std::clamp(p.invulnTimer / std::max(0.1f, maxBar), 0.0f, 1.0f);
+                const float ibW = 216.0f;
                 const float ibH = 6.0f;
                 const float ibY = slotY - 14.0f;
-                char invBuf[32];
-                std::snprintf(invBuf, sizeof(invBuf), "INVULNERABLE %.1fs", p.invulnTimer);
+                char invBuf[64];
+                if (p.bossReviveBlink) {
+                    std::snprintf(invBuf, sizeof(invBuf), "ZONA SEGURA · INVULNERABLE %.1fs", p.invulnTimer);
+                } else {
+                    std::snprintf(invBuf, sizeof(invBuf), "INVULNERABLE %.1fs", p.invulnTimer);
+                }
                 const ImVec2 isz = uiFont->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, invBuf);
-                drawOutlinedText(bgDl, uiFont, 12.5f, {cx - isz.x * 0.5f, ibY - 16.0f}, kTealBright, invBuf);
+                const ImU32 invCol = (p.bossReviveBlink && std::sin(tNow * 32.0f) > 0.0f) ? kGoldBright : kTealBright;
+                drawOutlinedText(bgDl, uiFont, 12.5f, {cx - isz.x * 0.5f, ibY - 16.0f}, invCol, invBuf);
                 bgDl->AddRectFilled({cx - ibW * 0.5f, ibY}, {cx + ibW * 0.5f, ibY + ibH}, IM_COL32(6, 12, 20, 175), 3.0f);
                 bgDl->AddRectFilledMultiColor({cx - ibW * 0.5f, ibY}, {cx - ibW * 0.5f + ibW * frac, ibY + ibH},
-                                              kTealArcane, kTealBright, kTealBright, kTealArcane);
+                                              kTealArcane, invCol, invCol, kTealArcane);
             }
 
-            // 4 Floating Circular Medallions directly over terrain (E & F stay 100% identical in Mode B!)
+            // 4 Floating Circular Medallions directly over terrain (F transforms into CASTIGO during Boss!)
             const bool electroMode = world.isElectroCoop();
             drawSkillSlot(bgDl, {startX, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castQ),
                           p.qCooldownLeft, world.activeQCooldownMax(), 0, state.slotReadyFlash[0], electroMode);
             drawSkillSlot(bgDl, {startX + (boxSize + gap), slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castE),
                           p.eCooldownLeft, cfg.eCooldown, 1, state.slotReadyFlash[1], electroMode);
-            drawSkillSlot(bgDl, {startX + (boxSize + gap) * 2.0f, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castF),
-                          p.fCooldownLeft, cfg.fCooldown, 2, state.slotReadyFlash[2], electroMode);
+            if (world.isCastigoActive()) {
+                drawCastigoSlot(bgDl, {startX + (boxSize + gap) * 2.0f, slotY}, boxSize,
+                                core::KeyBindings::keyName(settings.keys.castF),
+                                world.boss().executeReady, world.isPlayerInCastigoRange(),
+                                world.boss().castigoDenyFlash, tNow);
+            } else {
+                drawSkillSlot(bgDl, {startX + (boxSize + gap) * 2.0f, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castF),
+                              p.fCooldownLeft, cfg.fCooldown, 2, state.slotReadyFlash[2], electroMode);
+            }
             drawSkillSlot(bgDl, {startX + (boxSize + gap) * 3.0f, slotY}, boxSize, core::KeyBindings::keyName(settings.keys.castR),
                           p.rCooldownLeft, world.activeRCooldownMax(), 3, state.slotReadyFlash[3], electroMode);
 
@@ -1950,11 +2239,21 @@ HudActions drawGameHudAndProfiler(
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.26f, 0.38f, 0.75f));
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.92f, 0.74f, 0.94f));
             if (ImGui::Button("MENÚ [ESC]", ImVec2(102.0f, 24.0f))) {
+                sound.play(game::AudioCueKind::UiClick, -0.4f, 0.7f);
                 state.showMainMenu = true;
                 state.menuScreen = MenuScreen::Main;
                 state.showGameOverLeaderboard = false;
                 state.editingAlias = false;
             }
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, state.showSoundLab
+                                  ? ImVec4(0.45f, 0.96f, 0.85f, 1.0f)
+                                  : ImVec4(0.72f, 0.88f, 0.96f, 0.86f));
+            if (ImGui::Button("LAB SONIDO [F2]", ImVec2(126.0f, 24.0f))) {
+                sound.play(game::AudioCueKind::UiClick, -0.3f, 0.7f);
+                state.showSoundLab = !state.showSoundLab;
+            }
+            ImGui::PopStyleColor();
             ImGui::PopStyleColor(4);
         }
         ImGui::End();
@@ -2087,9 +2386,9 @@ HudActions drawGameHudAndProfiler(
                 modeBtn("B · CORTOCIRCUITO", game::GameMode::ElectroCoop, ImVec4(0.10f, 0.54f, 0.78f, 1.0f), ImVec4(0.16f, 0.66f, 0.90f, 1.0f));
 
                 if (settings.gameMode == game::GameMode::ElectroCoop) {
-                    drawCenteredText(uiFont, 12.5f, "Subestación · Pollos Robot · Agua Q + Cortocircuito · Humo negro", ImVec4(0.45f, 0.88f, 1.00f, 0.92f));
+                    drawCenteredText(uiFont, 12.5f, "Subestación · Pollos Robot · Agua Q · Jefe (5 ♥): Volt-Rex Mk.IX", ImVec4(0.45f, 0.88f, 1.00f, 0.92f));
                 } else {
-                    drawCenteredText(uiFont, 12.5f, "Santuario · Lanceros · Bola de Fuego Q · Cascada", ImVec4(0.94f, 0.78f, 0.44f, 0.86f));
+                    drawCenteredText(uiFont, 12.5f, "Santuario · Lanceros · Fuego Q · Jefe (5 ♥): Ignis Rex", ImVec4(0.94f, 0.78f, 0.44f, 0.86f));
                 }
 
                 ImGui::Spacing();
@@ -2158,10 +2457,24 @@ HudActions drawGameHudAndProfiler(
                 ImGui::PopStyleColor(3);
 
                 if (ImGui::Button("CONTROLES Y AJUSTES", ImVec2(-1.0f, 38.0f))) {
+                    sound.play(game::AudioCueKind::UiClick, 0.0f, 0.75f);
                     state.menuScreen = MenuScreen::Settings;
                     state.editingAlias = false;
                     state.rebinding = RebindAction::None;
                 }
+
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.10f, 0.36f, 0.42f, 0.96f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.15f, 0.50f, 0.58f, 1.00f));
+                ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(0.68f, 0.98f, 0.94f, 1.00f));
+                if (ImGui::Button("LABORATORIO DE SONIDO  [F2]", ImVec2(-1.0f, 38.0f))) {
+                    sound.play(game::AudioCueKind::UiClick, 0.0f, 0.78f);
+                    state.showMainMenu = false;
+                    state.hasStartedOnce = true;
+                    state.showSoundLab = true;
+                    state.editingAlias = false;
+                    state.rebinding = RebindAction::None;
+                }
+                ImGui::PopStyleColor(3);
 
                 ImGui::Spacing();
                 ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.68f, 0.16f, 0.18f, 0.96f));
@@ -2198,7 +2511,7 @@ HudActions drawGameHudAndProfiler(
                     const char* rDesc = (settings.gameMode == game::GameMode::ElectroCoop) ? "Tormenta Cortocircuito (30s)" : "Caos Ultimate (30s)";
                     drawRebindRow(qDesc,                    settings.keys.castQ,          RebindAction::CastQ,          state);
                     drawRebindRow("Destello Arcano",        settings.keys.castE,          RebindAction::CastE,          state);
-                    drawRebindRow("Flash Instantáneo (LoL)",settings.keys.castF,          RebindAction::CastF,          state);
+                    drawRebindRow("Flash / Castigo (Boss)", settings.keys.castF,          RebindAction::CastF,          state);
                     drawRebindRow(rDesc,                    settings.keys.castR,          RebindAction::CastR,          state);
                     drawRebindRow("Detener Click Der.",     settings.keys.stopMove,       RebindAction::StopMove,       state);
                     drawRebindRow("Hitboxes",               settings.keys.toggleHitboxes, RebindAction::ToggleHitboxes, state);
@@ -2262,15 +2575,29 @@ HudActions drawGameHudAndProfiler(
                 ImGui::Spacing();
 
                 int volPct = static_cast<int>(std::round(settings.masterVolume * 100.0f));
-                if (ImGui::SliderInt("Volumen", &volPct, 0, 130, "%d%%")) {
+                if (ImGui::SliderInt("Volumen General", &volPct, 0, 130, "%d%%")) {
                     settings.masterVolume = static_cast<float>(volPct) * 0.01f;
+                    actions.settingsChanged = true;
+                }
+                int hitPct = static_cast<int>(std::round(settings.hitmarkerVolume * 100.0f));
+                if (ImGui::SliderInt("Hitmarker Q", &hitPct, 0, 150, "%d%%")) {
+                    settings.hitmarkerVolume = static_cast<float>(hitPct) * 0.01f;
+                    actions.settingsChanged = true;
+                }
+                int ambPct = static_cast<int>(std::round(settings.ambientVolume * 100.0f));
+                if (ImGui::SliderInt("Ambiente", &ambPct, 0, 100, "%d%%")) {
+                    settings.ambientVolume = static_cast<float>(ambPct) * 0.01f;
                     actions.settingsChanged = true;
                 }
                 if (ImGui::Checkbox("Silenciar", &settings.audioMuted)) {
                     actions.settingsChanged = true;
                 }
-                ImGui::SameLine(205.0f);
-                if (ImGui::Checkbox("Pantalla Completa [F11]", &settings.fullscreen)) {
+                ImGui::SameLine(135.0f);
+                if (ImGui::Checkbox("Ambiente ON", &settings.ambientEnabled)) {
+                    actions.settingsChanged = true;
+                }
+                ImGui::SameLine(260.0f);
+                if (ImGui::Checkbox("Full [F11]", &settings.fullscreen)) {
                     actions.fullscreenChanged = true;
                     actions.settingsChanged = true;
                 }
@@ -2631,6 +2958,331 @@ HudActions drawGameHudAndProfiler(
             if (ImGui::Button("Control", ImVec2(80, 24))) { world.setGodMode(true); world.spawnPickupFromGroup(game::PickupGroup::Control, false); }
             ImGui::SameLine();
             if (ImGui::Button("Tempo", ImVec2(80, 24)))   { world.setGodMode(true); world.spawnPickupFromGroup(game::PickupGroup::Tempo, false); }
+
+            ImGui::SeparatorText("Jefe / Boss (Práctica)");
+            if (world.isBossActive()) {
+                ImGui::Text("Boss: %s | HP: %.0f / %.0f | Rango F: %s",
+                            game::bossName(world.boss().kind), world.boss().hp, world.boss().maxHp,
+                            world.isPlayerInCastigoRange() ? "SI" : "NO");
+                if (ImGui::Button("Bajar Boss a 300 HP (Castigo)", ImVec2(-1.0f, 26.0f))) {
+                    world.setBossHpForTesting(world.config().castigoExecuteHp);
+                }
+            } else {
+                ImGui::Text("Corazones: %d / %d (Jefe al llegar a 5)", world.totalHearts(), world.config().bossTriggerHearts);
+                if (ImGui::Button("Invocar Boss ahora (5 Corazones)", ImVec2(-1.0f, 26.0f))) {
+                    actions.requestSpawnBossPractice = true;
+                }
+            }
+        }
+        ImGui::End();
+    }
+
+    // --- 5. Interactive Sound Lab Drawer [F2] (Live Mixer + Ducking Meters + Full Audition Board!) ---
+    if (state.showSoundLab) {
+        const float labW = std::min(460.0f, disp.x * 0.36f);
+        const float labH = std::max(460.0f, disp.y - 68.0f);
+        ImGui::SetNextWindowPos({std::max(14.0f, disp.x - labW - 14.0f), 42.0f}, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize({labW, labH}, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowBgAlpha(0.93f);
+
+        if (ImGui::Begin("Sandshot — Laboratorio de Sonido [F2]", &state.showSoundLab)) {
+            using K = game::AudioCueKind;
+            const bool isElectro = world.isElectroCoop();
+            const std::uint8_t modeFlag = isElectro ? game::AudioCueFlag::ElectroMode : 0u;
+            const std::uint8_t qPrevFlags = static_cast<std::uint8_t>(
+                modeFlag |
+                (state.labOverdrivePreview ? game::AudioCueFlag::OverdriveX2 : 0u) |
+                (state.labRapidPreview ? game::AudioCueFlag::RapidQ : 0u)
+            );
+            const float availW = ImGui::GetContentRegionAvail().x;
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            auto colW = [&](int cols) {
+                return std::max(44.0f, (availW - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
+            };
+
+            // 1. Live Mixer, Peak Meters & Real-Time Micro-Ducking Telemetry
+            ImGui::TextColored(ImVec4(0.45f, 0.96f, 0.85f, 1.0f),
+                               "Voces: %2d/64  |  Duck World: %5.1f dB  |  Combat: %5.1f dB",
+                               sound.activeVoiceCount(), sound.worldDuckDb(), sound.combatDuckDb());
+
+            const float pkL = std::clamp(sound.peakLevelL(), 0.0f, 1.0f);
+            const float pkR = std::clamp(sound.peakLevelR(), 0.0f, 1.0f);
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, pkL > 0.88f ? ImVec4(0.96f, 0.32f, 0.24f, 1.0f) : ImVec4(0.24f, 0.82f, 0.68f, 1.0f));
+            ImGui::ProgressBar(pkL, ImVec2(colW(2), 16.0f), "L");
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, pkR > 0.88f ? ImVec4(0.96f, 0.32f, 0.24f, 1.0f) : ImVec4(0.24f, 0.82f, 0.68f, 1.0f));
+            ImGui::ProgressBar(pkR, ImVec2(colW(2), 16.0f), "R");
+            ImGui::PopStyleColor();
+
+            int masterPct = static_cast<int>(std::round(settings.masterVolume * 100.0f));
+            if (ImGui::SliderInt("Master", &masterPct, 0, 130, "%d%%")) {
+                settings.masterVolume = static_cast<float>(masterPct) * 0.01f;
+                actions.settingsChanged = true;
+            }
+            int hitPct = static_cast<int>(std::round(settings.hitmarkerVolume * 100.0f));
+            if (ImGui::SliderInt("Hitmarker Q", &hitPct, 0, 150, "%d%%")) {
+                settings.hitmarkerVolume = static_cast<float>(hitPct) * 0.01f;
+                actions.settingsChanged = true;
+            }
+            int ambPct = static_cast<int>(std::round(settings.ambientVolume * 100.0f));
+            if (ImGui::SliderInt("Ambiente", &ambPct, 0, 100, "%d%%")) {
+                settings.ambientVolume = static_cast<float>(ambPct) * 0.01f;
+                actions.settingsChanged = true;
+            }
+            if (ImGui::Checkbox("Ambiente ON", &settings.ambientEnabled)) {
+                actions.settingsChanged = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Mute", &settings.audioMuted)) {
+                actions.settingsChanged = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(isElectro ? "Ir a Clásico" : "Ir a Cortocircuito")) {
+                settings.gameMode = isElectro ? game::GameMode::Classic : game::GameMode::ElectroCoop;
+                actions.gameModeChanged = true;
+                actions.settingsChanged = true;
+            }
+
+            // 2. Arena Sandbox (Test live with WASD + Q/E/F/R right in the clearing!)
+            ImGui::SeparatorText("Arena en Vivo (Juega con WASD + Q / E / F / R)");
+            bool god = world.godMode();
+            if (ImGui::Checkbox("God Mode", &god)) world.setGodMode(god);
+            ImGui::SameLine();
+            bool autoSp = world.autoSpawn();
+            if (ImGui::Checkbox("Oleadas Auto", &autoSp)) world.setAutoSpawn(autoSp);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset CDs")) {
+                world.resetCooldowns();
+                sound.play(K::SkillReadyR, 0.0f, 0.7f);
+            }
+
+            const auto& pl = world.player();
+            const float w4 = colW(4);
+            if (ImGui::Button("+1 Dummy", ImVec2(w4, 26))) {
+                world.spawnNpcAt(pl.pos + game::Vec2{145.0f, 0.0f}, 0.01f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+Par Colat.", ImVec2(w4, 26))) {
+                world.spawnNpcAt(pl.pos + game::Vec2{155.0f, -8.0f}, 0.01f);
+                world.spawnNpcAt(pl.pos + game::Vec2{162.0f, 10.0f}, 0.01f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+Pack x8", ImVec2(w4, 26))) {
+                for (int i = 0; i < 8; ++i) {
+                    const float a = static_cast<float>(i) * (6.2831853f / 8.0f);
+                    world.spawnNpcAt(pl.pos + game::Vec2{std::cos(a), std::sin(a)} * 115.0f, 8.0f);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+5 Monedas", ImVec2(w4, 26))) {
+                world.spawnPickup(game::PickupKind::GoldCoins, false);
+            }
+
+            const float w5 = colW(5);
+            if (ImGui::Button("Racha 24", ImVec2(w5, 24))) {
+                world.setSkillshotStreakForLab(24u);
+                world.spawnNpcAt(pl.pos + game::Vec2{130.0f, 0.0f}, 0.01f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Triple Q", ImVec2(w5, 24))) {
+                world.spawnPickup(game::PickupKind::TripleQ, true);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Rebote", ImVec2(w5, 24))) {
+                world.spawnPickup(game::PickupKind::BounceQ, true);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Frenesí", ImVec2(w5, 24))) {
+                world.spawnPickup(game::PickupKind::RapidQ, true);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Escudo", ImVec2(w5, 24))) {
+                world.spawnPickup(game::PickupKind::ArcaneShield, true);
+            }
+
+            // 3. Direct Sound Audition Board — THE Q (Star of the Show!)
+            ImGui::SeparatorText("Estrella: La Q (Round-Robin + Pentatónica)");
+            ImGui::SliderFloat("Paneo L/R", &state.labPan, -0.8f, 0.8f, "%.2f");
+            ImGui::SliderInt("Racha Q (1..30)", &state.labStreak, 1, 30);
+            ImGui::Checkbox("Overdrive x2", &state.labOverdrivePreview);
+            ImGui::SameLine();
+            ImGui::Checkbox("Rapid Q (0.25s)", &state.labRapidPreview);
+
+            const float w3 = colW(3);
+            if (ImGui::Button("Cast Q (5x RR)", ImVec2(w3, 28))) {
+                sound.play(isElectro ? K::CastRainQ : K::CastQ, state.labPan, 0.92f, 1.0f, 0, qPrevFlags);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Q Impacto +1", ImVec2(w3, 28))) {
+                const auto st = static_cast<std::int16_t>(state.labStreak);
+                const std::uint8_t fl = static_cast<std::uint8_t>(modeFlag | (state.labStreak >= 25 ? game::AudioCueFlag::OverdriveX2 : 0u));
+                sound.play(K::QHitmarker, state.labPan, 0.90f, 1.0f, st, fl);
+                sound.play(isElectro ? K::ShortCircuitBlast : K::FireballImpact, state.labPan, 0.98f, 1.0f, st, fl);
+                if (state.labStreak == 25) {
+                    sound.play(K::StreakOverdriveX2, 0.0f, 1.0f, 1.0f, 25, game::AudioCueFlag::StereoWide);
+                } else if (state.labStreak > 0 && state.labStreak < 25 && (state.labStreak % 5) == 0) {
+                    sound.play(K::StreakMilestone, state.labPan, 0.80f, 1.0f, static_cast<std::int16_t>(state.labStreak / 5), game::AudioCueFlag::StereoWide);
+                }
+                state.labStreak = (state.labStreak >= 30) ? 1 : (state.labStreak + 1);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Hitmarker++", ImVec2(w3, 28))) {
+                sound.play(K::QHitmarker, state.labPan, 0.95f, 1.0f, static_cast<std::int16_t>(state.labStreak), qPrevFlags);
+                state.labStreak = (state.labStreak >= 30) ? 1 : (state.labStreak + 1);
+            }
+
+            if (ImGui::Button("Colateral x2", ImVec2(w4, 25))) {
+                sound.play(K::QHitmarker, state.labPan, 0.88f, 1.0f, static_cast<std::int16_t>(state.labStreak), qPrevFlags);
+                sound.play(K::QCollateral, state.labPan, 0.92f, 1.0f, static_cast<std::int16_t>(state.labStreak), game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Triple Fan", ImVec2(w4, 25))) {
+                sound.play(isElectro ? K::CastRainQ : K::CastQ, state.labPan, 0.90f, 1.0f, 0, qPrevFlags);
+                sound.play(K::TripleQFan, state.labPan, 0.72f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Rebote Q", ImVec2(w4, 25))) {
+                sound.play(K::RicochetQ, state.labPan, 0.88f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Solo Impacto", ImVec2(w4, 25))) {
+                sound.play(isElectro ? K::ShortCircuitBlast : K::FireballImpact, state.labPan, 0.98f, 1.0f, 0, modeFlag);
+            }
+
+            if (ImGui::Button("Hito x5..20", ImVec2(w4, 25))) {
+                sound.play(K::StreakMilestone, 0.0f, 0.85f, 1.0f, static_cast<std::int16_t>(std::max(1, state.labStreak / 5)), game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Overdrive x2", ImVec2(w4, 25))) {
+                sound.play(K::StreakOverdriveX2, 0.0f, 1.0f, 1.0f, 25, game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Racha Rota", ImVec2(w4, 25))) {
+                sound.play(K::StreakBroken, state.labPan, 0.85f, 1.0f, static_cast<std::int16_t>(state.labStreak),
+                           static_cast<std::uint8_t>(state.labOverdrivePreview ? game::AudioCueFlag::OverdriveX2 : 0u));
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cortocirc.", ImVec2(w4, 25))) {
+                sound.play(K::ShortCircuitBlast, state.labPan, 0.95f);
+            }
+
+            // 4. E, F, R & Combat Rhythm
+            ImGui::SeparatorText("Habilidades E · F · R y Ritmo de Combate");
+            if (ImGui::Button("E Shift", ImVec2(w4, 26))) {
+                sound.play(K::CastEOrigin, -0.45f, 0.74f);
+                sound.play(K::CastEDest, +0.45f, 0.94f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("F Flash", ImVec2(w4, 26))) {
+                sound.play(K::CastF, state.labPan, 0.98f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Near-Miss!", ImVec2(w4, 26))) {
+                sound.play(K::NearMissDodge, state.labPan, 0.90f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("CD Deny", ImVec2(w4, 26))) {
+                sound.play(K::CooldownDeny, 0.0f, 0.85f);
+            }
+
+            if (ImGui::Button("R Caos", ImVec2(w4, 26))) {
+                sound.play(K::CastR, 0.0f, 1.0f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("R Tormenta", ImVec2(w4, 26))) {
+                sound.play(K::CastStormR, 0.0f, 1.0f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Vapor Agua", ImVec2(w4, 26))) {
+                sound.play(K::WaterSteam, state.labPan, 0.92f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Ulti Wipe", ImVec2(w4, 26))) {
+                sound.play(K::UltWipeChoir, 0.0f, 0.86f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+            }
+
+            if (ImGui::Button("Ready E", ImVec2(w4, 24))) { sound.play(K::SkillReadyE, 0.0f, 0.85f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Ready F", ImVec2(w4, 24))) { sound.play(K::SkillReadyF, 0.0f, 0.88f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Ready R", ImVec2(w4, 24))) { sound.play(K::SkillReadyR, 0.0f, 0.95f, 1.0f, 0, game::AudioCueFlag::StereoWide); }
+            ImGui::SameLine();
+            if (ImGui::Button("Buff Exp.", ImVec2(w4, 24))) { sound.play(K::BuffExpire, 0.0f, 0.80f); }
+
+            // 5. Boss & Castigo [F] Audition Board
+            ImGui::SeparatorText("Jefe · Barrera 300 HP · Castigo [F]");
+            if (ImGui::Button("Boss Spawn", ImVec2(w4, 25))) {
+                sound.play(K::BossSpawn, 0.0f, 1.0f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Telegraph", ImVec2(w4, 25))) {
+                sound.play(K::BossTelegraph, state.labPan, 0.90f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Boss Atk", ImVec2(w4, 25))) {
+                sound.play(K::BossAttack, state.labPan, 0.92f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Barrera", ImVec2(w4, 25))) {
+                sound.play(K::BossBarrierClang, state.labPan, 0.95f);
+            }
+
+            if (ImGui::Button("Castigo [F]!", ImVec2(w3, 26))) {
+                sound.play(K::CastigoSmite, 0.0f, 1.0f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Boss Win!", ImVec2(w3, 26))) {
+                sound.play(K::BossDefeated, 0.0f, 1.0f, 1.0f, 0, game::AudioCueFlag::StereoWide);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Invocar Boss", ImVec2(w3, 26))) {
+                actions.requestSpawnBossPractice = true;
+            }
+
+            // 6. Rewards, Coins, Heart, Shield, Movement & UI
+            ImGui::SeparatorText("Recompensas · Corazón · Escudo · Mundo · UI");
+            if (ImGui::Button("Moneda 1->5", ImVec2(w4, 26))) {
+                if (state.labCoinStep < 4) {
+                    sound.play(K::CoinStep, state.labPan, 0.85f, 1.0f, static_cast<std::int16_t>(state.labCoinStep), 0);
+                    ++state.labCoinStep;
+                } else {
+                    sound.play(K::CoinArcJackpot, 0.0f, 1.0f, 1.0f, 4, game::AudioCueFlag::StereoWide);
+                    state.labCoinStep = 0;
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Orb Spawn", ImVec2(w4, 26))) { sound.play(K::PickupSpawn, state.labPan, 0.72f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Escudo Roto", ImVec2(w4, 26))) { sound.play(K::ShieldBreak, 0.0f, 0.96f, 1.0f, 0, game::AudioCueFlag::StereoWide); }
+            ImGui::SameLine();
+            if (ImGui::Button("Revive!", ImVec2(w4, 26))) { sound.play(K::ReviveExplosion, 0.0f, 0.98f, 1.0f, 0, game::AudioCueFlag::StereoWide); }
+
+            if (ImGui::Button("Tesoro", ImVec2(w5, 24)))  { sound.play(K::PickupTreasure, state.labPan, 0.92f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Ataque", ImVec2(w5, 24)))  { sound.play(K::PickupAttack, state.labPan, 0.92f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Control", ImVec2(w5, 24))) { sound.play(K::PickupControl, state.labPan, 0.92f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Tempo", ImVec2(w5, 24)))   { sound.play(K::PickupTempo, state.labPan, 0.92f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Corazón", ImVec2(w5, 24))) { sound.play(K::HeartPickup, 0.0f, 1.0f, 1.0f, 0, game::AudioCueFlag::StereoWide); }
+
+            if (ImGui::Button("Heart Spawn", ImVec2(w4, 24))) { sound.play(K::HeartSpawn, state.labPan, 0.90f, 1.0f, 0, game::AudioCueFlag::StereoWide); }
+            ImGui::SameLine();
+            if (ImGui::Button("Paso Agua", ImVec2(w4, 24)))   { sound.play(K::WaterStep, state.labPan, 0.85f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Freno X", ImVec2(w4, 24)))     { sound.play(K::StopBrake, 0.0f, 0.85f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Click Mov", ImVec2(w4, 24)))   { sound.play(K::MoveClick, state.labPan, 0.78f); }
+
+            if (ImGui::Button("Score Tick", ImVec2(w4, 24)))  { sound.play(K::ScoreTallyTick, 0.0f, 0.82f, 1.0f, static_cast<std::int16_t>(state.labStreak % 15), 0); }
+            ImGui::SameLine();
+            if (ImGui::Button("Récord #1", ImVec2(w4, 24)))   { sound.play(K::NewRecordFanfare, 0.0f, 0.95f, 1.0f, 0, game::AudioCueFlag::StereoWide); }
+            ImGui::SameLine();
+            if (ImGui::Button("UI Click", ImVec2(w4, 24)))    { sound.play(K::UiClick, 0.0f, 0.85f); }
+            ImGui::SameLine();
+            if (ImGui::Button("Derrota", ImVec2(w4, 24)))     { sound.play(K::PlayerDefeated, 0.0f, 0.92f); }
         }
         ImGui::End();
     }

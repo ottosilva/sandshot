@@ -44,6 +44,11 @@ const uint EV_PICKUP_TREASURE  = 22u;
 const uint EV_PICKUP_ATTACK    = 23u;
 const uint EV_PICKUP_CONTROL   = 24u;
 const uint EV_PICKUP_TEMPO     = 25u;
+const uint EV_BOSS_SPAWN       = 26u;
+const uint EV_BOSS_IMPACT      = 27u;
+const uint EV_CASTIGO_SMITE    = 28u;
+const uint EV_BOSS_DEATH       = 29u;
+const uint EV_BOSS_SAFE_REVIVE = 30u;
 
 // --- Exact 2.5D Perspective Camera Constants (1:1 with VulkanEngine::screenToArena) ---
 const float kCamD0     = 1.24;
@@ -70,7 +75,7 @@ struct GpuEntity {
     vec2 facing; // For rocks (kind==4): x = hpFraction, y = hitFlash
     float radius;
     float animPhase;
-    uint kind;   // 0=player, 1=npc, 2=Q, 3=W, 4=rock, 5=heart, 6=rain_zone, 7=lightning_arc, 8=pickup_orb, 9=pickup_burst
+    uint kind;   // 0=player, 1=npc, 2=Q, 3=W, 4=rock, 5=heart, 6=rain_zone, 7=lightning_arc, 8=pickup_orb, 9=pickup_burst, 10=boss, 11=boss_proj, 12=boss_hazard
     uint flags;  // For rocks: stable rock ID seed
 };
 
@@ -150,7 +155,28 @@ layout(std140, set = 0, binding = 0) uniform SimParamsUbo {
     float lolFlashAlpha;
     float fRange;
     uint gameMode; // 0 = Classic, 1 = ElectroCoop (High-Voltage Substation)
-    float lolFlashPad1;
+    uint bossActive;
+
+    vec2 bossPos;
+    float bossExecuteReady;
+    float castigoRange;
+
+    vec2 castigoBeamPos;
+    float castigoBeamAlpha;
+    float castigoDenyAlpha;
+
+    uint playerBossBlink;
+    float bossHpFrac;
+    float bossPad0;
+    float bossPad1;
+
+    vec2 qMuzzlePos;
+    vec2 qMuzzleDir;
+
+    float qMuzzleAlpha;
+    float qStreakNorm;
+    uint qOverdrive;
+    float qVisualPad;
 } uParams;
 
 layout(std430, set = 0, binding = 1) readonly buffer EmitterBuf  { GpuEmitter  emitters[];  };

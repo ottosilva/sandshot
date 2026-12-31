@@ -16,6 +16,9 @@ export interface UserSettings {
   difficulty: Difficulty;
   keys: KeyBindings;
   volume: number;
+  hitmarkerVolume: number;
+  ambientVolume: number;
+  ambientEnabled: boolean;
   muted: boolean;
   quality: QualityPreset;
 }
@@ -39,6 +42,9 @@ export function defaultSettings(): UserSettings {
     difficulty: Difficulty.Medium,
     keys: defaultKeyBindings(),
     volume: 0.72,
+    hitmarkerVolume: 1.0,
+    ambientVolume: 0.28,
+    ambientEnabled: true,
     muted: false,
     quality: 2,
   };
@@ -66,6 +72,9 @@ export function loadSettings(): UserSettings {
       base.difficulty = p.difficulty as Difficulty;
     }
     if (typeof p.volume === "number") base.volume = Math.max(0, Math.min(1.3, p.volume));
+    if (typeof p.hitmarkerVolume === "number") base.hitmarkerVolume = Math.max(0, Math.min(1.5, p.hitmarkerVolume));
+    if (typeof p.ambientVolume === "number") base.ambientVolume = Math.max(0, Math.min(1.0, p.ambientVolume));
+    if (typeof p.ambientEnabled === "boolean") base.ambientEnabled = p.ambientEnabled;
     if (typeof p.muted === "boolean") base.muted = p.muted;
     if (typeof p.quality === "number" && p.quality >= 0 && p.quality <= 2) {
       base.quality = p.quality as QualityPreset;

@@ -22,6 +22,7 @@ const uint kMaxTileSprites  = 48u;
 const uint kMaxTileProjs    = 48u;
 const uint kMaxTileRains    = 8u;
 const uint kMaxTileArcs     = 24u;
+const uint kMaxTileBossHaz  = 16u;
 
 shared vec2 sTileSuvMin;
 shared vec2 sTileSuvMax;
@@ -58,6 +59,9 @@ shared uint sTileRainCount;
 
 shared uint sTileArcs[kMaxTileArcs];
 shared uint sTileArcCount;
+
+shared uint sTileBossHaz[kMaxTileBossHaz];
+shared uint sTileBossHazCount;
 
 shared uint sHeartIdx;
 
@@ -836,6 +840,19 @@ vec3 evalDynamicLights(vec2 arenaPos, bool skipRockShadow, uint tileLightCount, 
         light += gloryCol * (globalBloom + waveBand * 1.25 * uParams.heartGrabAlpha);
     }
 
+    // Castigo [F] Sky-to-Ground True-Damage Beam illumination
+    if (uParams.castigoBeamAlpha > 0.02) {
+        vec2 dcV = arenaPos - uParams.castigoBeamPos;
+        float dcSq = dot(dcV, dcV);
+        if (dcSq < 360.0 * 360.0) {
+            float fade = smoothstep(360.0, 80.0, sqrt(dcSq));
+            float att = (1.0 / (1.0 + dcSq / (110.0 * 110.0))) * fade * uParams.castigoBeamAlpha;
+            vec3 cCol = (uParams.gameMode == 1u) ? vec3(0.95, 2.15, 2.85) : vec3(2.45, 1.95, 0.58);
+            light += cCol * att * 1.65;
+            dirAccum += normalize(-dcV + vec2(1e-4)) * (att * 1.5);
+        }
+    }
+
     // Active Q, W, and Heart dynamic lights
     for (uint ti = 0u; ti < tileLightCount; ++ti) {
         GpuEntity e = entities[sTileLights[ti]];
@@ -912,6 +929,26 @@ vec3 evalDynamicLights(vec2 arenaPos, bool skipRockShadow, uint tileLightCount, 
                 float att = (1.0 / (1.0 + distSq / (60.0 * 60.0))) * edgeFade;
                 light += bCol * att * flash * 0.85;
             }
+        } else if (e.kind == 10u) {
+            // Towering Boss ambient combat aura (Crimson-Gold in Classic / Cyan-Gold Tesla in Cortocircuito)
+            if (distSq < 250.0 * 250.0) {
+                uint bKind = e.flags & 3u;
+                bool execRdy = (e.flags & 64u) != 0u;
+                float pulse = 0.85 + 0.22 * sin(uParams.time * (execRdy ? 11.0 : 5.0));
+                float edgeFade = smoothstep(250.0, 62.0, sqrt(distSq));
+                float att = (1.0 / (1.0 + distSq / (82.0 * 82.0))) * edgeFade;
+                vec3 bCol = (bKind == 2u) ? vec3(0.28, 1.35, 2.35) : vec3(2.10, 0.45, 0.14);
+                if (execRdy) bCol = mix(bCol, vec3(2.40, 1.92, 0.36), 0.55);
+                light += bCol * att * pulse * 1.15;
+                dirAccum += normalize(-dV + vec2(1e-4)) * (att * 1.1);
+            }
+        } else if (e.kind == 11u) {
+            if (distSq < 155.0 * 155.0) {
+                float edgeFade = smoothstep(155.0, 38.0, sqrt(distSq));
+                float att = (1.0 / (1.0 + distSq / (42.0 * 42.0))) * edgeFade;
+                vec3 pCol = (e.flags >= 2u) ? vec3(0.24, 1.38, 2.45) : vec3(2.05, 0.46, 0.12);
+                light += pCol * att * 0.95;
+            }
         }
     }
 
@@ -927,7 +964,112 @@ vec2 atlasUvAA(ivec2 cell, vec2 localTexel, float invD) {
     vec2 fr = fract(localTexel + 0.5);
     fr = smoothstep(vec2(0.5 - 0.5 * w), vec2(0.5 + 0.5 * w), fr);
     vec2 pix = clamp(fl + fr - 0.5, vec2(0.5), vec2(63.5));
-    return (vec2(cell * 64) + pix) / vec2(1024.0, 768.0);
+    return (vec2(cell * 64) + pix) / vec2(1024.0, 1024.0);
+}
+
+vec2 atlasBossUvAA(int band, int pose, vec2 localTexel, float invD) {
+    float w = uParams.arenaWidth / (float(uParams.simWidth) * invD) * 0.72;
+    vec2 fl = floor(localTexel + 0.5);
+    vec2 fr = fract(localTexel + 0.5);
+    fr = smoothstep(vec2(0.5 - 0.5 * w), vec2(0.5 + 0.5 * w), fr);
+    vec2 pix = clamp(fl + fr - 0.5, vec2(0.5), vec2(127.5));
+    return (vec2(float(pose * 128), float(768 + band * 128)) + pix) / vec2(1024.0, 1024.0);
+}
+
+vec4 evalBossSprite25D(
+    vec2 suv,
+    GpuEntity e,
+    out vec3 nrm,
+    out float emMask,
+    out float matTag
+) {
+    nrm = vec3(0.0, 0.0, 1.0);
+    emMask = 0.0;
+    matTag = 0.5;
+
+    uint bKind     = e.flags & 3u;
+    uint bState    = (e.flags >> 2u) & 7u;
+    bool isPhase2  = (e.flags & 32u) != 0u;
+    bool execReady = (e.flags & 64u) != 0u;
+    float hitFlash = float((e.flags >> 7u) & 255u) / 255.0;
+    float deathP   = float((e.flags >> 15u) & 255u) / 255.0;
+
+    float baseZ = (bState == 0u) ? max(0.0, (1.0 - min(e.animPhase * 0.25, 1.0)) * 22.0) : 0.0;
+    float invD;
+    vec2 footUv = projectArenaToScreenUv(e.pos, baseZ, invD);
+
+    vec2 delta = suv - footUv;
+    float lx = (delta.x * uParams.arenaWidth)  / (kCamScaleX * invD);
+    float lz = (-delta.y * uParams.arenaHeight) / (kCamLiftZ  * invD);
+
+    if (abs(lx) > 72.0 || lz < -14.0 || lz > 106.0) return vec4(0.0);
+
+    const float kBossScale = 0.78;
+    float fs = (e.facing.x >= -0.05) ? 1.0 : -1.0;
+    float ftx = (lx / kBossScale) * fs;
+    float tz  = (lz / kBossScale);
+
+    if (bState == 5u) {
+        // Violent Castigo execution shiver!
+        ftx += sin(uParams.time * 130.0) * 3.2 * (1.0 - deathP * 0.5);
+    } else if (bState == 2u) {
+        // Charged telegraph vibrate!
+        ftx += sin(uParams.time * 72.0) * 1.1;
+    }
+
+    int band = (bKind == 2u) ? 1 : 0;
+    int pose = int(floor(e.animPhase / 6.2831853 * 4.0)) & 3;
+    if (bState == 2u)      pose = 4 + (int(floor(uParams.time * 10.0)) & 1);
+    else if (bState == 3u) pose = 6 + (int(floor(uParams.time * 12.0)) & 1);
+    else if (bState == 5u) pose = 6 + (int(floor(uParams.time * 18.0)) & 1);
+
+    vec2 tLoc = vec2(ftx + 64.0, tz + 14.0);
+    if (tLoc.x < 0.5 || tLoc.x > 127.5 || tLoc.y < 0.5 || tLoc.y > 127.5) return vec4(0.0);
+
+    vec2 uv = atlasBossUvAA(band, pose, tLoc, invD);
+    vec4 sA = textureLod(sSpriteAlbedo, uv, 0.0);
+    if (sA.a <= 0.32) return vec4(0.0);
+
+    vec4 sN = textureLod(sSpriteNormal, uv, 0.0);
+    sA.rgb *= sA.rgb;
+    nrm.xy = (sN.xy * 2.0 - 1.0) * vec2(fs, 1.0);
+    nrm.z = sqrt(max(0.0, 1.0 - dot(nrm.xy, nrm.xy)));
+    emMask = sN.z;
+    matTag = sN.w;
+
+    if (bState == 5u) {
+        // Dramatic Castigo Smite golden-white dissolve!
+        float nD = valueNoise(tLoc * 0.22 + vec2(3.7, -uParams.time * 6.0));
+        float cut = smoothstep(0.18, 0.94, deathP);
+        if (nD < cut) return vec4(0.0);
+        float edge = 1.0 - smoothstep(0.0, 0.25, nD - cut);
+        vec3 smiteCol = mix(vec3(2.85, 2.30, 0.55), vec3(3.35, 3.25, 2.75), edge);
+        sA.rgb = mix(sA.rgb, smiteCol, clamp(0.42 + edge * 0.85, 0.0, 1.0));
+        emMask = max(emMask, clamp(0.55 + edge, 0.0, 1.0));
+        matTag = 1.0;
+        return sA;
+    }
+
+    if (execReady && matTag > 0.08) {
+        // Pulsing golden-crimson Execute Barrier rim sheen when at 300 HP!
+        float pulse = 0.5 + 0.5 * sin(uParams.time * 12.0 + tLoc.y * 0.14);
+        float rim = smoothstep(0.45, 0.92, 1.0 - nrm.z);
+        sA.rgb = mix(sA.rgb, vec3(2.45, 1.88, 0.36), rim * (0.35 + 0.45 * pulse));
+        emMask = max(emMask, rim * (0.45 + 0.45 * pulse));
+    } else if (isPhase2 && matTag > 0.08) {
+        float rim = smoothstep(0.55, 0.94, 1.0 - nrm.z);
+        vec3 p2Col = (bKind == 2u) ? vec3(0.32, 1.85, 3.10) : vec3(2.45, 0.42, 0.08);
+        sA.rgb += p2Col * rim * 0.42;
+        emMask = max(emMask, rim * 0.55);
+    }
+
+    if (hitFlash > 0.02 && matTag > 0.08) {
+        sA.rgb = mix(sA.rgb, vec3(2.65, 2.35, 1.65), hitFlash * 0.62);
+        emMask = max(emMask, hitFlash * 0.85);
+        if (hitFlash > 0.45) matTag = 1.0;
+    }
+
+    return sA;
 }
 
 // ============================================================================
@@ -998,8 +1140,12 @@ vec4 evalAtlasEntity(
     bool isHero = (e.kind == 0u);
     bool isBackFacing = (e.facing.y < -0.35);
     bool isDying = (!isHero && (e.flags & 512u) != 0u);
+    bool isHitStopped = (isDying && (e.flags & 262144u) != 0u);
     float deathT = isDying ? (float((e.flags >> 10u) & 255u) / 255.0) : 0.0;
-    if (isDying) {
+    if (isHitStopped) {
+        // 30ms enemy-only micro-hitstop vibration (crisp tactile Capcom/Hades impact lock!)
+        ftx += sin(uParams.time * 420.0 + e.animPhase) * 1.45;
+    } else if (isDying) {
         if (uParams.gameMode == 1u) {
             // Compact crisp high-voltage electric vibration on the chicken's body (keeps X-ray circuits ultra-readable!)
             float recoil = sin(min(deathT / 0.30, 1.0) * 1.5708) * 0.65;
@@ -1230,9 +1376,17 @@ vec4 evalAtlasEntity(
     }
 
     // 5. Dying Enemy Animation:
+    //    Stage 0 (Micro-hitstop 30ms): crisp incandescent white impact flash!
     //    Mode A: Fiery Burn-Through Dissolve
     //    Mode B: Crisp X-Ray Internal Circuits Flash (0.00..0.68) -> Rapid Charred Zap Dissolve (0.68..1.00)!
-    if (isDying && alb.a > 0.32) {
+    if (isHitStopped && alb.a > 0.32) {
+        vec3 flashCol = (uParams.gameMode == 1u)
+            ? vec3(1.65, 2.95, 3.60)
+            : vec3(3.35, 2.85, 1.95);
+        alb.rgb = mix(alb.rgb, flashCol, 0.88);
+        emMask = 1.0;
+        matTag = 1.0;
+    } else if (isDying && alb.a > 0.32) {
         float seedF = float((e.flags >> 2u) & 63u);
         vec2 torsoRel = vec2(tx, tz - 19.0);
         float dTorso = length(torsoRel);
@@ -1532,6 +1686,7 @@ void main() {
         sTileProjCount    = 0u;
         sTileRainCount    = 0u;
         sTileArcCount     = 0u;
+        sTileBossHazCount = 0u;
         sHeartIdx         = 0xFFFFFFFFu;
     }
     barrier();
@@ -1705,6 +1860,67 @@ void main() {
                 uint slot = atomicAdd(sTileSpriteCount, 1u);
                 if (slot < kMaxTileSprites) sTileSprites[slot] = i;
             }
+        } else if (e.kind == 10u) {
+            // Towering 2.5D Boss Sprite (contact shadow + aura light + depth-sorted 128x128 sprite)
+            if (e.pos.x + 65.0 >= tileGMin.x && e.pos.x - 42.0 <= tileGMax.x &&
+                e.pos.y + 46.0 >= tileGMin.y && e.pos.y - 26.0 <= tileGMax.y) {
+                uint slot = atomicAdd(sTileShadowCount, 1u);
+                if (slot < kMaxTileShadows) sTileShadows[slot] = i;
+            }
+            if (e.pos.x + 255.0 >= tileRayMin.x && e.pos.x - 255.0 <= tileRayMax.x &&
+                e.pos.y + 255.0 >= tileRayMin.y && e.pos.y - 255.0 <= tileRayMax.y) {
+                uint slot = atomicAdd(sTileLightCount, 1u);
+                if (slot < kMaxTileLights) sTileLights[slot] = i;
+            }
+            float bInvD;
+            vec2 bUv = projectArenaToScreenUv(e.pos, 0.0, bInvD);
+            float hx   = (76.0 * kCamScaleX * bInvD) / uParams.arenaWidth;
+            float hTop = (108.0 * kCamLiftZ  * bInvD) / uParams.arenaHeight;
+            float hBot = (16.0 * kCamLiftZ  * bInvD) / uParams.arenaHeight;
+            if (bUv.x + hx >= tileSuvMin.x && bUv.x - hx <= tileSuvMax.x &&
+                bUv.y + hBot >= tileSuvMin.y && bUv.y - hTop <= tileSuvMax.y) {
+                uint slot = atomicAdd(sTileSpriteCount, 1u);
+                if (slot < kMaxTileSprites) sTileSprites[slot] = i;
+            }
+        } else if (e.kind == 11u) {
+            // Boss Projectile (Nidalee-Q style long thin spears & electric needles!)
+            if (e.pos.x + 160.0 >= tileRayMin.x && e.pos.x - 160.0 <= tileRayMax.x &&
+                e.pos.y + 160.0 >= tileRayMin.y && e.pos.y - 160.0 <= tileRayMax.y) {
+                uint slot = atomicAdd(sTileLightCount, 1u);
+                if (slot < kMaxTileLights) sTileLights[slot] = i;
+            }
+            float pInvD;
+            vec2 projUv = projectArenaToScreenUv(e.pos, 15.0, pInvD);
+            float maxExt = max(e.radius * 6.5, 48.0);
+            float hx = (maxExt * kCamScaleX * pInvD) / uParams.arenaWidth;
+            float hy = (maxExt * kCamLiftZ  * pInvD) / uParams.arenaHeight;
+            if (projUv.x + hx >= tileSuvMin.x && projUv.x - hx <= tileSuvMax.x &&
+                projUv.y + hy >= tileSuvMin.y && projUv.y - hy <= tileSuvMax.y) {
+                uint slot = atomicAdd(sTileProjCount, 1u);
+                if (slot < kMaxTileProjs) sTileProjs[slot] = i;
+            }
+        } else if (e.kind == 12u) {
+            // Boss Hazard Telegraph / Active Danger Zone (MeteorZone, LineCharge, TeslaBeam)
+            uint hzKind = e.flags & 7u;
+            if (hzKind == 0u) {
+                float rr = e.radius + 14.0;
+                if (e.pos.x + rr >= tileGMin.x && e.pos.x - rr <= tileGMax.x &&
+                    e.pos.y + rr >= tileGMin.y && e.pos.y - rr <= tileGMax.y) {
+                    uint slot = atomicAdd(sTileBossHazCount, 1u);
+                    if (slot < kMaxTileBossHaz) sTileBossHaz[slot] = i;
+                }
+            } else {
+                float hzLen = float((e.flags >> 4u) & 4095u);
+                vec2 p1 = e.pos + e.facing * hzLen;
+                float pad = e.radius + 26.0;
+                vec2 hMin = min(e.pos, p1) - vec2(pad);
+                vec2 hMax = max(e.pos, p1) + vec2(pad);
+                if (hMax.x >= tileGMin.x && hMin.x <= tileGMax.x &&
+                    hMax.y >= tileGMin.y && hMin.y <= tileGMax.y) {
+                    uint slot = atomicAdd(sTileBossHazCount, 1u);
+                    if (slot < kMaxTileBossHaz) sTileBossHaz[slot] = i;
+                }
+            }
         }
     }
     barrier();
@@ -1722,6 +1938,7 @@ void main() {
     uint tileProjCount    = min(sTileProjCount,    kMaxTileProjs);
     uint tileRainCount    = min(sTileRainCount,    kMaxTileRains);
     uint tileArcCount     = min(sTileArcCount,     kMaxTileArcs);
+    uint tileBossHazCount = min(sTileBossHazCount, kMaxTileBossHaz);
     uint heartIdx         = sHeartIdx;
 
     vec2 suv = (vec2(coord) + 0.5) / vec2(dim) + shakeUv;
@@ -2030,11 +2247,11 @@ void main() {
         float wadeRipple = 0.0;
         for (uint si = 0u; si < tileShadowCount; ++si) {
             GpuEntity e = entities[sTileShadows[si]];
-            float shScale = (e.kind == 8u) ? clamp(e.radius / 13.5, 0.50, 1.05) : 1.0;
+            float shScale = (e.kind == 10u) ? 2.25 : ((e.kind == 8u) ? clamp(e.radius / 13.5, 0.50, 1.05) : 1.0);
             vec2 dd = groundArena - (e.pos + vec2(6.0, 5.0) * shScale);
             vec2 shD = vec2(dot(dd, vec2(0.78, 0.62)) / (15.5 * shScale), dot(dd, vec2(-0.62, 0.78)) / (8.5 * shScale));
             float sh = smoothstep(1.12, 0.32, length(shD));
-            entShadow = min(entShadow, 1.0 - sh * ((e.kind == 8u) ? 0.44 : 0.62));
+            entShadow = min(entShadow, 1.0 - sh * ((e.kind == 8u) ? 0.44 : ((e.kind == 10u) ? 0.72 : 0.62)));
 
             if (e.kind == 1u && (e.flags & 256u) != 0u) {
                 float dw = length(groundArena - e.pos);
@@ -2114,6 +2331,105 @@ void main() {
                 float ripples = clamp(rip1 * 0.65 + rip2 * 0.55, 0.0, 1.0) * areaMask;
                 hdr += vec3(0.42, 0.80, 1.12) * ripples * (0.62 + 0.45 * skyFlash);
                 bloomMask = max(bloomMask, ripples * 0.22);
+            }
+        }
+
+        // --- Boss Tactical Telegraphs, Danger Zones & Castigo [F] Range Circle ---
+        for (uint hi = 0u; hi < tileBossHazCount; ++hi) {
+            GpuEntity hz = entities[sTileBossHaz[hi]];
+            uint hzKind = hz.flags & 7u;
+            bool isElec = ((hz.flags & 8u) != 0u);
+            float hzLen = float((hz.flags >> 4u) & 4095u);
+            float prog  = hz.animPhase; // < 1.0 = telegraph fill, >= 1.0 = LIVE DANGER!
+            bool isLive = (prog >= 1.0);
+            float liveT = clamp(prog - 1.0, 0.0, 1.0);
+
+            if (hzKind == 0u) {
+                // MeteorZone / Volt Overload Pad
+                float d = length(groundArena - hz.pos);
+                if (d < hz.radius + 6.0) {
+                    vec3 warnCol = isElec ? vec3(0.22, 1.45, 2.55) : vec3(2.20, 0.36, 0.14);
+                    vec3 hotCol  = isElec ? vec3(1.85, 2.65, 3.20) : vec3(2.95, 1.85, 0.42);
+                    if (!isLive) {
+                        float outerRing = smoothstep(3.0, 0.0, abs(d - hz.radius));
+                        float fillR = hz.radius * clamp(prog, 0.0, 1.0);
+                        float innerEdge = smoothstep(3.2, 0.0, abs(d - fillR));
+                        float tint = smoothstep(hz.radius, 0.0, d) * (0.14 + 0.24 * prog);
+                        float innerFill = smoothstep(fillR + 2.0, fillR - 3.0, d) * 0.22 * prog;
+                        float urgent = (prog > 0.78) ? (0.75 + 0.25 * sin(uParams.time * 48.0)) : 1.0;
+                        hdr = mix(hdr, vec3(0.02, 0.01, 0.02), tint * 0.55);
+                        hdr += mix(warnCol, hotCol, innerEdge * 0.65) * (outerRing * 1.15 + innerEdge * 1.10 + innerFill) * urgent;
+                        bloomMask = max(bloomMask, clamp((outerRing + innerEdge) * 0.75, 0.0, 1.0));
+                    } else {
+                        float fade = 1.0 - liveT;
+                        float blast = smoothstep(hz.radius * 1.08, 0.0, d) * fade;
+                        float ring  = smoothstep(6.0, 0.0, abs(d - hz.radius * (0.65 + 0.45 * liveT))) * fade;
+                        hdr += mix(warnCol, hotCol, blast) * (blast * 1.65 + ring * 1.45);
+                        bloomMask = max(bloomMask, clamp((blast + ring) * 0.92, 0.0, 1.0));
+                    }
+                }
+            } else if (hzKind == 1u) {
+                // Classic Boss Crimson Halberd Charge Corridor
+                vec2 rel = groundArena - hz.pos;
+                float along  = dot(rel, hz.facing);
+                float across = abs(dot(rel, vec2(-hz.facing.y, hz.facing.x)));
+                if (along >= -6.0 && along <= hzLen + 8.0 && across <= hz.radius + 5.0) {
+                    float inBox = smoothstep(hz.radius + 2.0, hz.radius - 2.0, across)
+                                * smoothstep(-4.0, 4.0, along) * smoothstep(hzLen + 4.0, hzLen - 4.0, along);
+                    float border = smoothstep(3.0, 0.0, abs(across - hz.radius)) * step(0.0, along) * step(along, hzLen);
+                    float chev = smoothstep(0.65, 0.95, sin((along - across * 0.85) * 0.22 - uParams.time * 16.0));
+                    if (!isLive) {
+                        float pFill = smoothstep(hzLen * prog + 12.0, hzLen * prog - 12.0, along);
+                        hdr = mix(hdr, vec3(0.05, 0.01, 0.01), inBox * 0.35);
+                        hdr += vec3(2.35, 0.28, 0.12) * (border * 1.35 + inBox * (0.16 + 0.22 * pFill + 0.32 * chev));
+                        bloomMask = max(bloomMask, clamp(border * 0.80 + chev * inBox * 0.35, 0.0, 1.0));
+                    } else {
+                        float fade = 1.0 - liveT;
+                        hdr += vec3(2.75, 0.85, 0.18) * (inBox * 0.95 + border * 1.20) * fade;
+                        bloomMask = max(bloomMask, clamp(inBox * fade * 0.85, 0.0, 1.0));
+                    }
+                }
+            } else if (hzKind == 2u) {
+                // Cortocircuito Boss Sweeping High-Voltage Tesla Laser Beam!
+                vec2 rel = groundArena - hz.pos;
+                float along  = dot(rel, hz.facing);
+                float across = abs(dot(rel, vec2(-hz.facing.y, hz.facing.x)));
+                if (along >= 12.0 && along <= hzLen && across <= hz.radius * 2.6) {
+                    if (!isLive) {
+                        float wWarn = mix(hz.radius * 1.35, hz.radius * 0.72, clamp(prog, 0.0, 1.0));
+                        float rail  = smoothstep(2.6, 0.0, abs(across - wWarn));
+                        float mid   = smoothstep(wWarn, 0.0, across) * (0.14 + 0.24 * prog);
+                        float pulse = 0.70 + 0.30 * sin(uParams.time * 36.0);
+                        vec3 cW = mix(vec3(0.20, 1.45, 2.55), vec3(2.65, 2.10, 0.35), smoothstep(0.65, 1.0, prog));
+                        hdr += cW * (rail * 1.15 + mid) * pulse;
+                        bloomMask = max(bloomMask, clamp(rail * 0.72, 0.0, 1.0));
+                    } else {
+                        float tick = floor(uParams.time * 38.0);
+                        float zig  = (valueNoise(vec2(along * 0.12 + tick * 2.3, float(hz.flags) * 1.7)) - 0.5) * 4.5;
+                        float dBeam = abs(dot(rel, vec2(-hz.facing.y, hz.facing.x)) - zig);
+                        float core  = smoothstep(hz.radius * 0.58, 0.0, dBeam);
+                        float body  = smoothstep(hz.radius * 1.25, hz.radius * 0.25, dBeam);
+                        float halo  = exp(-(across * across) / (hz.radius * hz.radius * 2.1));
+                        float strobe = 0.82 + 0.18 * sin(uParams.time * 95.0);
+                        vec3 beamC = mix(vec3(0.18, 1.55, 3.10), vec3(2.95, 3.35, 3.70), core);
+                        hdr += beamC * (core * 2.25 + body * 1.10 + halo * 0.45) * strobe;
+                        bloomMask = max(bloomMask, clamp(core + body * 0.75, 0.0, 1.0));
+                    }
+                }
+            } else if (hzKind == 3u) {
+                // Nidalee-Q style pre-shot thin Aim Sightline (non-damaging clean telegraph!)
+                vec2 rel = groundArena - hz.pos;
+                float along  = dot(rel, hz.facing);
+                float across = abs(dot(rel, vec2(-hz.facing.y, hz.facing.x)));
+                if (along >= 16.0 && along <= hzLen && across <= 10.0) {
+                    float fadeLen = smoothstep(hzLen, hzLen * 0.28, along);
+                    float dash = 0.55 + 0.45 * smoothstep(-0.2, 0.4, sin(along * 0.22 - uParams.time * 24.0));
+                    float lineCore = smoothstep(2.4, 0.0, across) * (0.45 + 0.55 * prog);
+                    float lineHalo = smoothstep(7.5, 0.0, across) * 0.22 * prog;
+                    vec3 sCol = isElec ? vec3(0.32, 1.85, 2.95) : vec3(2.45, 1.35, 0.28);
+                    hdr += sCol * (lineCore + lineHalo) * fadeLen * dash;
+                    bloomMask = max(bloomMask, clamp(lineCore * fadeLen * 0.65, 0.0, 1.0));
+                }
             }
         }
 
@@ -2358,6 +2674,41 @@ void main() {
         hdr = clampGroundLuminance(outAlb * woodsLight);
     }
 
+    // Castigo [F] Acceptable Range Circle around Boss (drawn seamlessly across interior + outer border!)
+    if (!hitVoxel && uParams.bossActive != 0u && (uParams.bossExecuteReady > 0.5 || uParams.castigoDenyAlpha > 0.02)) {
+        vec2 dB = groundArena - uParams.bossPos;
+        float rB = length(dB);
+        float dRing = abs(rB - uParams.castigoRange);
+        bool inRange = (length(uParams.playerPos - uParams.bossPos) <= uParams.castigoRange);
+        float ang = atan(dB.y, dB.x);
+
+        if (uParams.bossExecuteReady > 0.5) {
+            if (dRing < 10.0) {
+                float dash = inRange ? 1.0 : smoothstep(-0.15, 0.25, sin(ang * 24.0 - uParams.time * 3.8));
+                float pulse = 0.82 + 0.25 * sin(uParams.time * (inRange ? 14.0 : 7.0));
+                float ringCore = smoothstep(3.2, 0.0, dRing) * dash;
+                float ringGlow = exp(-(dRing * dRing) / 22.0) * dash * 0.55;
+                vec3 cRange = inRange
+                    ? mix(vec3(2.45, 2.05, 0.42), vec3(3.15, 3.00, 2.15), ringCore)
+                    : mix(vec3(2.15, 1.15, 0.18), vec3(2.85, 0.45, 0.22), uParams.castigoDenyAlpha);
+                hdr += cRange * (ringCore * 1.35 + ringGlow) * pulse;
+                bloomMask = max(bloomMask, clamp(ringCore * 0.85, 0.0, 1.0));
+            }
+            float dFoot = abs(rB - 46.0);
+            if (dFoot < 5.0) {
+                float fRing = smoothstep(3.0, 0.0, dFoot);
+                vec3 cLock = inRange ? vec3(2.85, 2.35, 0.52) : vec3(2.20, 0.72, 0.18);
+                hdr += cLock * fRing * (0.85 + 0.30 * sin(uParams.time * 12.0));
+                bloomMask = max(bloomMask, fRing * 0.85);
+            }
+        } else if (dRing < 6.0 && uParams.castigoDenyAlpha > 0.02) {
+            float dash = smoothstep(0.0, 0.3, sin(ang * 24.0));
+            float rLine = smoothstep(2.4, 0.0, dRing) * dash * uParams.castigoDenyAlpha;
+            hdr += vec3(2.15, 0.55, 0.25) * rLine;
+            bloomMask = max(bloomMask, rLine * 0.55);
+        }
+    }
+
     // ========================================================================
     // 3. Atmospheric Twilight God Rays + Sheer Navier-Stokes Smoke (strictly BEHIND sprites!)
     // ========================================================================
@@ -2467,7 +2818,9 @@ void main() {
             vec3 nrm;
             float emM;
             float mTag;
-            vec4 spr = evalAtlasEntity(suv, e, nrm, emM, mTag);
+            vec4 spr = (e.kind == 10u)
+                ? evalBossSprite25D(suv, e, nrm, emM, mTag)
+                : evalAtlasEntity(suv, e, nrm, emM, mTag);
             if (spr.a > 0.32) {
                 // Evaluate dynamic & static lighting AT THE SPRITE'S FEET (Proposal C fix!)
                 vec2 footUvL = clamp(e.pos / vec2(uParams.arenaWidth, uParams.arenaHeight), vec2(0.001), vec2(0.999));
@@ -2475,22 +2828,38 @@ void main() {
                 vec2 domDir;
                 vec3 footDyn = evalDynamicLights(e.pos, true, tileLightCount, domDir);
 
+                bool isHeroSpr = (e.kind == 0u);
+                bool isBossBlink = isHeroSpr && (uParams.playerBossBlink != 0u) && (uParams.playerInvuln > 0.01);
                 float sprOutEm = 0.0;
                 vec3 lit = shadeAtlasEntity(
                     spr, nrm, emM, mTag,
-                    (e.kind == 0u),
+                    isHeroSpr,
                     (e.kind == 5u),
-                    (e.kind == 0u && (e.flags & 2u) != 0u),
+                    (isHeroSpr && !isBossBlink && (e.flags & 2u) != 0u),
                     footDyn, domDir, footStatic, flickA, flickB,
                     vec2(coord),
                     sprOutEm
                 );
 
+                // 1.5s Boss Safe-Zone Revive: unmistakable rapid blinking invulnerability!
+                float sprAlpha = spr.a;
+                if (isBossBlink) {
+                    float blinkOn = step(0.0, sin(uParams.time * 42.0));
+                    if (blinkOn < 0.5) {
+                        lit = mix(lit, vec3(0.42, 1.65, 2.55), 0.62);
+                        sprAlpha *= 0.42;
+                        sprOutEm = max(sprOutEm, 0.65);
+                    } else {
+                        lit = mix(lit, vec3(1.85, 2.15, 2.45), 0.32);
+                        sprOutEm = max(sprOutEm, 0.85);
+                    }
+                }
+
                 bestY = e.pos.y;
                 bestTie = entIdx;
-                bestCol = vec4(lit, spr.a);
+                bestCol = vec4(lit, sprAlpha);
                 bestEm = sprOutEm;
-                bestIsHero = (e.kind == 0u);
+                bestIsHero = isHeroSpr;
             }
         }
 
@@ -2702,7 +3071,9 @@ void main() {
         float rPSq = dot(dP, dP);
         if (uParams.playerInvuln > 0.18 && rPSq < 28.0 * 28.0) {
             float rP = sqrt(rPSq);
-            float blink = (uParams.playerInvuln < 0.85) ? (0.45 + 0.55 * step(0.0, sin(uParams.time * 32.0))) : 1.0;
+            float blink = (uParams.playerBossBlink != 0u)
+                ? (0.20 + 0.80 * step(0.0, sin(uParams.time * 42.0)))
+                : ((uParams.playerInvuln < 0.85) ? (0.45 + 0.55 * step(0.0, sin(uParams.time * 32.0))) : 1.0);
             float rim = smoothstep(2.6, 0.0, abs(rP - 23.0));
             float dome = smoothstep(23.5, 5.0, rP) * 0.14;
             vec3 shCol = mix(vec3(0.28, 1.45, 2.20), vec3(2.1, 1.75, 0.36), 0.5 + 0.5 * sin(uParams.time * 9.0 + atan(dP.y, dP.x) * 3.0));
@@ -2748,8 +3119,57 @@ void main() {
         }
     }
 
+    // 4d. Colossal Sky-to-Ground CASTIGO [F] True-Damage Smite Pillar!
+    if (uParams.castigoBeamAlpha > 0.01) {
+        float a = uParams.castigoBeamAlpha;
+        float cInvD;
+        vec2 cBaseUv = projectArenaToScreenUv(uParams.castigoBeamPos, 2.0, cInvD);
+        float dx = (suv.x - cBaseUv.x) * uParams.arenaWidth  / (kCamScaleX * cInvD);
+        float dz = (cBaseUv.y - suv.y) * uParams.arenaHeight / (kCamLiftZ  * cInvD);
+        if (dz > -18.0 && dz < 560.0 && abs(dx) < 88.0) {
+            float tick = floor(uParams.time * 38.0);
+            float jag = (valueNoise(vec2(dz * 0.065 + tick * 1.9, 5.3)) - 0.5) * 14.0 * a;
+            float adx = abs(dx - jag * 0.55);
+            float colW = mix(14.0, 44.0, pow(a, 0.65));
+            float core = smoothstep(colW * 0.36, 0.0, adx);
+            float body = exp(-(adx * adx) / (colW * colW * 0.55));
+            float bolt = smoothstep(3.8, 0.0, abs(dx - jag * 1.35)) * step(0.0, dz);
+            float vFade = smoothstep(-18.0, 6.0, dz);
+            vec3 cOuter = (uParams.gameMode == 1u) ? vec3(0.32, 1.95, 3.35) : vec3(2.65, 1.85, 0.32);
+            vec3 cInner = vec3(3.40, 3.32, 2.75);
+            vec3 smiteC = mix(cOuter, cInner, clamp(core + bolt * 0.65, 0.0, 1.0));
+            float m = (core * 2.15 + body * 1.05 + bolt * 1.85) * a * vFade;
+            hdr += smiteC * m;
+            bloomMask = max(bloomMask, clamp(m * 0.75, 0.0, 1.0));
+        }
+    }
+
+    // 4e. Directional 45ms Q Muzzle Flash Starburst at Casting Hand!
+    if (uParams.qMuzzleAlpha > 0.01) {
+        float mInvD;
+        vec2 mUv = projectArenaToScreenUv(uParams.qMuzzlePos, 16.5, mInvD);
+        vec2 dM = vec2((suv.x - mUv.x) * uParams.arenaWidth  / (kCamScaleX * mInvD),
+                       (suv.y - mUv.y) * uParams.arenaHeight / (kCamLiftZ  * mInvD));
+        float rSqM = dot(dM, dM);
+        if (rSqM < 34.0 * 34.0) {
+            vec2 mf = normalize(vec2(uParams.qMuzzleDir.x, uParams.qMuzzleDir.y * 0.72) + vec2(1e-5, 0.0));
+            vec2 mr = vec2(-mf.y, mf.x);
+            vec2 ml = vec2(dot(dM, mf), dot(dM, mr));
+            float a = uParams.qMuzzleAlpha;
+            float fwdCone = smoothstep(-5.0, 2.0, ml.x) * exp(-max(0.0, ml.x) * 0.085) * exp(-abs(ml.y) * (0.28 + max(0.0, ml.x) * 0.014));
+            float crossSpike = exp(-abs(ml.x) * 0.42) * exp(-abs(ml.y) * 0.14);
+            float coreFlash = exp(-rSqM / 34.0);
+            float flare = (fwdCone * 1.15 + crossSpike * 0.72 + coreFlash * 1.25) * a;
+            vec3 mCol = (uParams.gameMode == 1u)
+                ? mix(vec3(0.32, 1.85, 3.20), vec3(2.80, 3.30, 3.70), clamp(coreFlash + float(uParams.qOverdrive) * 0.35, 0.0, 1.0))
+                : mix(vec3(2.55, 1.15, 0.18), vec3(3.40, 3.05, 1.95), clamp(coreFlash + float(uParams.qOverdrive) * 0.35, 0.0, 1.0));
+            hdr += mCol * flare * (1.0 + 0.30 * uParams.qStreakNorm);
+            bloomMask = max(bloomMask, clamp(flare * 0.85, 0.0, 1.0));
+        }
+    }
+
     // ========================================================================
-    // 5. Elevated 2.5D Projectiles (Q Fireballs / Electric Ricochet + W Volley Bolts)
+    // 5. Elevated 2.5D Projectiles (Q Fireballs, W Bolts & Boss Skillshots!)
     // ========================================================================
     for (uint pi = 0u; pi < tileProjCount; ++pi) {
         GpuEntity e = entities[sTileProjs[pi]];
@@ -2760,28 +3180,100 @@ void main() {
         vec2 f = normalize(vec2(e.facing.x, e.facing.y * 0.72) + vec2(1e-5, 0.0));
         vec2 r = vec2(-f.y, f.x);
         vec2 lp = vec2(dot(dPx, f), dot(dPx, r));
-        if (e.kind == 2u) {
-            float stretch = (lp.x < 0.0) ? 0.42 : 1.05;
+        if (e.kind == 11u) {
+            // Boss Projectiles: Nidalee-Q style LONG, THIN, RAZOR-SHARP skillshots!
+            if (e.flags == 0u) {
+                // Classic Boss: Long Thin Blazing Solar Javelin (Nidalee Q silhouette!)
+                // Tip at lp.x = +14, sleek tapered shaft stretching back to lp.x = -34!
+                if (lp.x > -38.0 && lp.x < 18.0 && abs(lp.y) < 11.0) {
+                    float halfW = (lp.x > 0.0)
+                        ? max(0.0, (14.5 - lp.x) * 0.34)
+                        : mix(3.4, 0.6, clamp(-lp.x / 34.0, 0.0, 1.0));
+                    float dEdge = abs(lp.y) - halfW;
+                    float lenMask = smoothstep(-35.0, -24.0, lp.x) * smoothstep(15.5, 13.0, lp.x);
+                    float darkRim = smoothstep(2.2, 0.4, dEdge) * lenMask;
+                    float body    = smoothstep(0.9, -0.8, dEdge) * lenMask;
+                    float hotTip  = smoothstep(0.4, -1.2, abs(lp.y) - halfW * 0.55) * smoothstep(-8.0, 10.0, lp.x) * lenMask;
+                    float aura    = exp(-(lp.y * lp.y) / 14.0) * smoothstep(-34.0, 6.0, lp.x) * smoothstep(17.0, 10.0, lp.x) * 0.55;
+                    hdr = mix(hdr, vec3(0.04, 0.008, 0.008), darkRim * 0.72);
+                    hdr += vec3(2.45, 0.42, 0.08) * (body * 1.35 + aura);
+                    hdr = mix(hdr, vec3(3.25, 2.85, 1.45), hotTip);
+                    bloomMask = max(bloomMask, clamp(body * 0.85 + hotTip + aura * 0.5, 0.0, 1.0));
+                }
+            } else if (e.flags == 1u) {
+                // Classic Boss Molten Magma Orb
+                float d = length(dPx);
+                if (d < e.radius * 2.2) {
+                    float rim  = smoothstep(e.radius * 1.25, e.radius * 0.80, d);
+                    float body = smoothstep(e.radius * 0.95, e.radius * 0.20, d);
+                    float core = smoothstep(e.radius * 0.50, 0.0, d);
+                    hdr = mix(hdr, vec3(0.05, 0.01, 0.01), rim * 0.72);
+                    hdr += vec3(2.45, 0.62, 0.10) * body * 1.25;
+                    hdr = mix(hdr, vec3(3.15, 2.55, 1.25), core);
+                    bloomMask = max(bloomMask, clamp(body + core, 0.0, 1.0));
+                }
+            } else if (e.flags == 2u) {
+                // Cortocircuito Boss High-Voltage Plasma Orb
+                float d = length(dPx);
+                if (d < e.radius * 2.4) {
+                    float outer = exp(-(d * d) / (e.radius * e.radius * 1.25));
+                    float ring  = smoothstep(2.4, 0.0, abs(d - e.radius * 0.92));
+                    float core  = smoothstep(e.radius * 0.62, 0.0, d);
+                    hdr += vec3(0.28, 1.45, 2.95) * outer * 1.25 + vec3(2.55, 2.05, 0.35) * ring * 1.15;
+                    hdr = mix(hdr, vec3(2.85, 3.25, 3.60), core);
+                    bloomMask = max(bloomMask, clamp(outer + ring + core, 0.0, 1.0));
+                }
+            } else {
+                // Cortocircuito Boss: Long Razor-Thin High-Voltage Tesla Needle (Nidalee Q / Varus Q electric!)
+                if (lp.x > -40.0 && lp.x < 18.0 && abs(lp.y) < 11.0) {
+                    float tick = floor(uParams.time * 36.0);
+                    float zig  = (valueNoise(vec2(lp.x * 0.18 + tick * 2.7, 3.1)) - 0.5) * 2.6 * smoothstep(6.0, -24.0, lp.x);
+                    float ly   = abs(lp.y - zig);
+                    float halfW = (lp.x > 0.0)
+                        ? max(0.0, (15.0 - lp.x) * 0.30)
+                        : mix(3.0, 0.5, clamp(-lp.x / 36.0, 0.0, 1.0));
+                    float dEdge = ly - halfW;
+                    float lenMask = smoothstep(-38.0, -24.0, lp.x) * smoothstep(16.0, 13.0, lp.x);
+                    float darkRim = smoothstep(2.0, 0.3, dEdge) * lenMask;
+                    float body    = smoothstep(0.9, -0.7, dEdge) * lenMask;
+                    float core    = smoothstep(0.4, -1.0, ly - halfW * 0.52) * lenMask;
+                    float aura    = exp(-(ly * ly) / 14.0) * smoothstep(-36.0, 8.0, lp.x) * smoothstep(17.0, 10.0, lp.x) * 0.65;
+                    hdr = mix(hdr, vec3(0.01, 0.03, 0.06), darkRim * 0.68);
+                    hdr += vec3(0.24, 1.65, 3.35) * (body * 1.45 + aura) + vec3(2.45, 2.15, 0.45) * smoothstep(8.0, 14.0, lp.x) * body;
+                    hdr = mix(hdr, vec3(3.15, 3.45, 3.75), core);
+                    bloomMask = max(bloomMask, clamp(body * 0.85 + core + aura * 0.5, 0.0, 1.0));
+                }
+            }
+        } else if (e.kind == 2u) {
+            float streakBoost = clamp(uParams.qStreakNorm, 0.0, 1.0);
+            float ovBoost = (uParams.qOverdrive != 0u) ? 1.0 : 0.0;
+            float stretch = (lp.x < 0.0) ? mix(0.42, 0.34, streakBoost * 0.7) : 1.05;
             float d = length(vec2(lp.x * stretch, lp.y));
-            if (d < e.radius * 2.4) {
-                float outer = exp(-(d * d) / (e.radius * e.radius * 1.05));
-                float mid   = smoothstep(e.radius * 1.20, e.radius * 0.25, d);
-                float core  = smoothstep(e.radius * 0.65, 0.0, d);
+            float maxRad = e.radius * (2.4 + 0.45 * ovBoost);
+            if (d < maxRad) {
+                float outer = exp(-(d * d) / (e.radius * e.radius * (1.05 + 0.35 * ovBoost)));
+                float mid   = smoothstep(e.radius * 1.22, e.radius * 0.25, d);
+                float core  = smoothstep(e.radius * (0.65 + 0.14 * streakBoost), 0.0, d);
+                float energyGain = 1.0 + 0.22 * streakBoost + 0.26 * ovBoost;
                 if ((e.flags & 4u) != 0u) {
-                    // Mode B R Water Surge Bolt: foamy aqua-cyan liquid orb!
-                    hdr += vec3(0.18, 1.15, 2.20) * outer * 1.30;
-                    hdr = mix(hdr, vec3(0.45, 1.95, 2.90), mid * 0.88);
-                    hdr = mix(hdr, vec3(2.35, 2.95, 3.25), core);
+                    // Mode B Q Water Bolt: intensifies into electric cyan-white plasma with streak / Overdrive x2!
+                    vec3 outerC = mix(vec3(0.18, 1.15, 2.20), vec3(0.45, 2.15, 3.20), ovBoost * 0.75);
+                    hdr += outerC * outer * 1.30 * energyGain;
+                    hdr = mix(hdr, vec3(0.50, 2.10, 3.10) * (1.0 + 0.18 * ovBoost), mid * 0.88);
+                    hdr = mix(hdr, vec3(2.60, 3.25, 3.60), core);
                 } else if ((e.flags & 1u) != 0u) {
-                    hdr += vec3(0.22, 1.28, 2.35) * outer * 1.35;
+                    hdr += vec3(0.22, 1.28, 2.35) * outer * 1.35 * energyGain;
                     hdr = mix(hdr, vec3(0.45, 2.05, 3.00), mid * 0.88);
                     hdr = mix(hdr, vec3(2.4, 3.0, 3.4), core);
                 } else {
-                    hdr += vec3(1.5, 0.32, 0.03) * outer * 1.30;
-                    hdr = mix(hdr, vec3(2.4, 1.08, 0.18), mid * 0.88);
-                    hdr = mix(hdr, vec3(3.1, 2.65, 1.55), core);
+                    // Classic Fireball Q: heats up toward blazing solar gold-white at high streaks & Overdrive x2!
+                    vec3 outerC = mix(vec3(1.5, 0.32, 0.03), vec3(2.35, 1.22, 0.14), streakBoost * 0.45 + ovBoost * 0.50);
+                    vec3 midC   = mix(vec3(2.4, 1.08, 0.18), vec3(3.15, 2.15, 0.45), streakBoost * 0.35 + ovBoost * 0.45);
+                    hdr += outerC * outer * 1.30 * energyGain;
+                    hdr = mix(hdr, midC, mid * 0.88);
+                    hdr = mix(hdr, vec3(3.35, 2.95, 1.85), core);
                 }
-                bloomMask = max(bloomMask, clamp(outer + mid, 0.0, 1.0));
+                bloomMask = max(bloomMask, clamp((outer + mid) * (1.0 + 0.18 * ovBoost), 0.0, 1.0));
             }
         } else {
             float d = length(vec2(lp.x * 0.55, lp.y * 1.25));
@@ -2945,7 +3437,7 @@ void main() {
     }
 
     // Keep the Hero silhouette crisp & vivid even inside their own Chaos R supernova!
-    if (plCover > 0.35) {
+    if (plCover > 0.65) {
         hdr = mix(hdr, heroFigure, 0.72 * plCover);
     }
 

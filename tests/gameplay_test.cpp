@@ -529,6 +529,350 @@ void testSharedFloorObjectivesInMode(GameMode mode) {
     check(w.currentGamePhase() == GamePhase::Late, "60 kills reaches Late phase in both modes");
 }
 
+void testBossSpawnsAtFiveHeartsInBothModes() {
+    auto runForMode = [](GameMode mode, BossKind expectedKind) {
+        ArenaWorld w(Difficulty::Medium, 3030u, mode);
+        w.setAutoSpawn(false);
+        w.setAutoPickups(false);
+        w.setGodMode(true);
+        w.reset(3030u);
+
+        check(!w.isBossActive(), "No boss active at match start");
+        check(w.totalHearts() == 1, "Starts with 1 heart");
+
+        InputState idle{};
+        // Earn and collect 4 Heart pickups -> totalHearts reaches 5 -> Boss MUST spawn automatically!
+        for (int h = 1; h <= 4; ++h) {
+            // 7 GoldJackpots = +105 heartBonus -> spawns 1 Heart pickup!
+            for (int j = 0; j < 7; ++j) {
+                w.spawnPickup(PickupKind::GoldJackpot, true);
+            }
+            check(w.heartPickup().active, "Heart pickup spawns at milestone");
+            const Vec2 hPos = w.heartPickup().pos;
+            InputState walk{};
+            walk.cursorWorld = hPos;
+            walk.rightClickPressed = true;
+            for (int s = 0; s < 500 && w.heartPickup().active; ++s) {
+                w.step(1.0f / 60.0f, walk);
+                walk.rightClickPressed = false;
+            }
+            check(w.totalHearts() == 1 + h, "Heart pickup increments totalHearts");
+            if (h < 4) {
+                check(!w.isBossActive(), "Boss does NOT spawn before 5 hearts");
+            }
+        }
+
+        check(w.totalHearts() == 5, "Player reached 5 total hearts");
+        check(w.isBossActive(), "Boss spawns automatically upon reaching 5 hearts");
+        check(w.boss().kind == expectedKind, "Active mode spawns its specific distinct BossKind");
+        check(w.boss().maxHp >= 1400.0f && w.boss().hp == w.boss().maxHp, "Boss starts with full health bar");
+        check(w.npcs().empty(), "Regular minions are cleared when Boss spawns");
+        check(w.isCastigoActive(), "Castigo [F] replaces Flash while Boss is active");
+
+        for (int s = 0; s < 10; ++s) w.step(1.0f / 60.0f, idle);
+    };
+
+    runForMode(GameMode::Classic, BossKind::SanctuaryWarlord);
+    runForMode(GameMode::ElectroCoop, BossKind::VoltMechaRooster);
+}
+
+void testTwoBossesHaveDistinctMechanics() {
+    InputState idle{};
+
+    // Classic Boss (IGNIS REX): Individual Nidalee-Q style thin spears (1 at a time), sequential ground circles, Jhin-W fire line!
+    {
+        ArenaWorld wc(Difficulty::Medium, 4040u, GameMode::Classic);
+        wc.setAutoSpawn(false);
+        wc.setAutoPickups(false);
+        wc.setGodMode(true);
+        wc.reset(4040u);
+        wc.spawnBossNow();
+
+        bool sawThinSpear = false;
+        bool sawAimSight = false;
+        bool sawSnipeLine = false;
+        bool sawCircle = false;
+        bool sawElectroBeam = false;
+        std::size_t maxSimultaneousProjs = 0;
+        for (int s = 0; s < 60 * 16; ++s) {
+            wc.step(1.0f / 60.0f, idle);
+            maxSimultaneousProjs = std::max(maxSimultaneousProjs, wc.bossProjectiles().size());
+            for (const auto& bp : wc.bossProjectiles()) {
+                if (bp.style == 0u && bp.radius <= 6.5f) sawThinSpear = true;
+            }
+            for (const auto& hz : wc.bossHazards()) {
+                if (hz.kind == BossHazardKind::AimSight && !hz.isElectro) sawAimSight = true;
+                if (hz.kind == BossHazardKind::LineCharge) sawSnipeLine = true;
+                if (hz.kind == BossHazardKind::MeteorZone && !hz.isElectro) sawCircle = true;
+                if (hz.kind == BossHazardKind::TeslaBeam) sawElectroBeam = true;
+            }
+        }
+        check(sawThinSpear && sawAimSight, "Classic Boss fires thin Nidalee-Q style Solar Javelins with AimSight telegraph");
+        check(maxSimultaneousProjs <= 2u, "Classic Boss fires individual medium-cadence skillshots (no bullet-hell spam)");
+        check(sawSnipeLine, "Classic Boss fires thin Jhin-W style Solar Snipe line");
+        check(sawCircle, "Classic Boss summons sequential telegraphed ground circles");
+        check(!sawElectroBeam, "Classic Boss does NOT use ElectroCoop TeslaBeam rail");
+    }
+
+    // Cortocircuito Boss (VOLT-REX MK.IX): Strafe Electric Needles (1 at a time), sequential electric circles, Xerath-Q straight rail!
+    {
+        ArenaWorld we(Difficulty::Medium, 4040u, GameMode::ElectroCoop);
+        we.setAutoSpawn(false);
+        we.setAutoPickups(false);
+        we.setGodMode(true);
+        we.reset(4040u);
+        we.spawnBossNow();
+
+        bool sawThinNeedle = false;
+        bool sawElecSight = false;
+        bool sawStraightRail = false;
+        bool sawElecCircle = false;
+        bool sawClassicLine = false;
+        std::size_t maxSimultaneousProjs = 0;
+        for (int s = 0; s < 60 * 16; ++s) {
+            we.step(1.0f / 60.0f, idle);
+            maxSimultaneousProjs = std::max(maxSimultaneousProjs, we.bossProjectiles().size());
+            for (const auto& bp : we.bossProjectiles()) {
+                if (bp.style == 3u && bp.radius <= 6.5f) sawThinNeedle = true;
+            }
+            for (const auto& hz : we.bossHazards()) {
+                if (hz.kind == BossHazardKind::AimSight && hz.isElectro) sawElecSight = true;
+                if (hz.kind == BossHazardKind::TeslaBeam && std::abs(hz.angularVel) < 0.01f) sawStraightRail = true;
+                if (hz.kind == BossHazardKind::MeteorZone && hz.isElectro) sawElecCircle = true;
+                if (hz.kind == BossHazardKind::LineCharge) sawClassicLine = true;
+            }
+        }
+        check(sawThinNeedle && sawElecSight, "ElectroCoop Boss fires razor-thin Electric Needles with AimSight telegraph");
+        check(maxSimultaneousProjs <= 2u, "ElectroCoop Boss fires individual medium-cadence skillshots (no orb spam)");
+        check(sawStraightRail, "ElectroCoop Boss fires straight predictable Xerath-Q style Tesla Rail");
+        check(sawElecCircle, "ElectroCoop Boss summons sequential telegraphed electric circles");
+        check(!sawClassicLine, "ElectroCoop Boss does NOT use Classic Solar LineCharge");
+    }
+}
+
+void testBossSafeZoneReviveAndBlinkingInvuln() {
+    ArenaWorld w(Difficulty::Medium, 5050u, GameMode::Classic);
+    w.setAutoSpawn(false);
+    w.setAutoPickups(false);
+    w.setGodMode(false);
+    w.reset(5050u);
+    w.spawnBossNow(); // grants 5 hearts (4 extraLives) and spawns boss
+
+    InputState idle{};
+    // Wait out the 1.25s boss intro
+    for (int s = 0; s < 90; ++s) w.step(1.0f / 60.0f, idle);
+
+    const float hpBeforeHit = w.boss().hp;
+    check(w.totalHearts() == 5, "Player enters Boss fight with 5 hearts");
+
+    // Walk player right into Boss contact to trigger Boss Safe-Zone Revive!
+    InputState walkToBoss{};
+    for (int s = 0; s < 240 && w.totalHearts() == 5; ++s) {
+        walkToBoss.moveAxis = glm::normalize(w.boss().pos - w.player().pos);
+        w.step(1.0f / 60.0f, walkToBoss);
+    }
+
+    check(w.isAlive(), "Player survives Boss hit by consuming a Heart");
+    check(w.totalHearts() == 4, "Consumed 1 Heart against Boss (4 hearts left)");
+    check(std::abs(w.boss().hp - hpBeforeHit) < 0.01f, "Boss Heart revive does NOT deal revive-explosion damage to Boss");
+    check(glm::length(w.player().pos - w.boss().pos) >= 260.0f,
+          "Boss Heart revive teleports player to a safe zone far away from Boss");
+    check(std::abs(w.player().invulnTimer - 1.5f) < 0.08f,
+          "Boss Heart revive grants 1.5 seconds of invulnerability");
+    check(w.player().bossReviveBlink, "Boss Heart revive activates blinking invulnerability flag");
+
+    // After 1.6s, blinking invulnerability ends cleanly
+    for (int s = 0; s < 100; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.player().invulnTimer <= 0.001f && !w.player().bossReviveBlink,
+          "Blinking invulnerability ends cleanly after 1.5 seconds");
+}
+
+void testCastigoReplacesFAndExecutesLast300Hp() {
+    ArenaWorld w(Difficulty::Medium, 6060u, GameMode::ElectroCoop);
+    w.setAutoSpawn(false);
+    w.setAutoPickups(false);
+    w.setGodMode(true);
+    w.reset(6060u);
+    w.spawnBossNow();
+
+    InputState idle{};
+    for (int s = 0; s < 90; ++s) w.step(1.0f / 60.0f, idle);
+
+    // 1. While Boss HP > 300, F is Castigo (does NOT Flash-blink player and does NOT execute early!)
+    const Vec2 startPos = w.player().pos;
+    check(!w.tryCastF(startPos + Vec2{200.0f, 0.0f}), "Castigo [F] cannot execute while Boss HP > 300");
+    check(glm::length(w.player().pos - startPos) < 0.01f, "During Boss fight, F does NOT Flash-teleport the player");
+
+    // 2. Normal Q damage lowers Boss HP cleanly and clamps at 300 HP (Final Execute Barrier)!
+    w.setBossHpForTesting(330.0f);
+    w.consumeEvents();
+    check(w.tryCastQ(w.boss().pos), "Q aimed at Boss fires");
+    for (int s = 0; s < 45; ++s) w.step(1.0f / 60.0f, idle);
+    check(std::abs(w.boss().hp - 300.0f) < 0.01f && w.boss().executeReady,
+          "Normal Q lowers Boss to 300 HP and activates Castigo execute threshold");
+
+    // Additional Q shots cannot drop Boss below 300 HP (only Castigo True Damage executes!)
+    for (int s = 0; s < 40; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.tryCastQ(w.boss().pos), "Follow-up Q at 300 HP fires");
+    for (int s = 0; s < 45; ++s) w.step(1.0f / 60.0f, idle);
+    check(std::abs(w.boss().hp - 300.0f) < 0.01f, "Normal Q cannot kill Boss past 300 HP Execute Barrier");
+
+    // 3. Move FAR away (> castigoRange) -> Castigo [F] must fail until player approaches!
+    InputState retreat{};
+    for (int s = 0; s < 200 && glm::length(w.boss().pos - w.player().pos) <= w.config().castigoRange + 40.0f; ++s) {
+        retreat.moveAxis = glm::normalize(w.player().pos - w.boss().pos);
+        w.step(1.0f / 60.0f, retreat);
+    }
+    check(!w.isPlayerInCastigoRange(), "Player retreated outside Castigo range");
+    check(!w.tryCastF(w.boss().pos), "Castigo [F] fails when player is outside acceptable range");
+    check(std::abs(w.boss().hp - 300.0f) < 0.01f, "Boss remains at 300 HP when Castigo is out of range");
+
+    // 4. Approach within acceptable Castigo range and press F -> 300 True Damage executes Boss!
+    InputState approach{};
+    for (int s = 0; s < 240 && !w.isPlayerInCastigoRange(); ++s) {
+        approach.moveAxis = glm::normalize(w.boss().pos - w.player().pos);
+        w.step(1.0f / 60.0f, approach);
+    }
+    check(w.isPlayerInCastigoRange(), "Player moved inside acceptable Castigo range");
+
+    w.consumeEvents();
+    w.consumeAudioCues();
+    const std::uint32_t scoreBefore = w.score();
+    check(w.tryCastF(w.boss().pos), "Castigo [F] executes Boss within range at 300 HP!");
+    check(w.boss().hp <= 0.001f && w.boss().state == BossAttackState::Dying,
+          "Castigo deals 300 True Damage and puts Boss into Dying state");
+    check(w.score() >= scoreBefore + 300u, "Defeating Boss with Castigo awards victory score bonus");
+
+    bool sawSmiteEv = false;
+    for (const auto& e : w.consumeEvents()) {
+        if (e.kind == VisualEventKind::CastigoSmite) sawSmiteEv = true;
+    }
+    bool sawSmiteSfx = false;
+    for (const auto& c : w.consumeAudioCues()) {
+        if (c.kind == AudioCueKind::CastigoSmite) sawSmiteSfx = true;
+    }
+    check(sawSmiteEv && sawSmiteSfx, "Castigo emits CastigoSmite visual & audio cues");
+
+    // Wait out 0.95s death animation -> Boss clears and F reverts cleanly to Flash!
+    for (int s = 0; s < 75; ++s) w.step(1.0f / 60.0f, idle);
+    check(!w.isBossActive() && w.bossesDefeated() == 1u, "Boss finishes death and increments bossesDefeated");
+    const Vec2 beforeFlash = w.player().pos;
+    check(w.tryCastF(beforeFlash + Vec2{250.0f, 0.0f}), "F reverts to Instant Flash after Boss is defeated");
+    check(glm::length(w.player().pos - beforeFlash) > 100.0f, "F blinks player normally again after Boss fight");
+}
+
+void testDopamineAudioAndQFeel() {
+    ArenaWorld w(Difficulty::Medium, 9001u, GameMode::Classic);
+    w.setAutoSpawn(false);
+    w.setAutoPickups(false);
+    w.setGodMode(true);
+    w.reset(9001u);
+
+    InputState idle{};
+
+    // 1. Q Cast + Unified Single-Event Impact/Kill + Collateral Hitmarker + Enemy Micro-Hitstop!
+    const Vec2 p = w.player().pos;
+    w.spawnNpcAt(p + Vec2{110.0f, 0.0f}, 0.01f);
+    w.spawnNpcAt(p + Vec2{116.0f, 12.0f}, 0.01f); // inside splash radius -> collateral x2!
+    w.consumeAudioCues();
+    check(w.tryCastQ(p + Vec2{140.0f, 0.0f}), "Q cast succeeds");
+    check(w.player().qMuzzleTimer > 0.04f, "Q cast triggers muzzle flash timer");
+
+    bool sawHitmarker = false, sawCollateral = false, sawClimaxPop = false, sawHitStop = false, sawExtraDeathSfx = false;
+    for (int s = 0; s < 40; ++s) {
+        w.step(1.0f / 60.0f, idle);
+        for (const auto& dn : w.dyingNpcs()) {
+            if (dn.hitStopTimer > 0.0f) sawHitStop = true;
+        }
+        for (const auto& c : w.consumeAudioCues()) {
+            if (c.kind == AudioCueKind::QHitmarker && c.stepIndex == 1) sawHitmarker = true;
+            if (c.kind == AudioCueKind::QCollateral) sawCollateral = true;
+            if (c.kind == AudioCueKind::DeathClimaxPop) sawClimaxPop = true;
+            if (c.kind == AudioCueKind::NpcDeath) sawExtraDeathSfx = true;
+        }
+    }
+    check(sawHitmarker, "Q hit emits dedicated pentatonic AudioCueKind::QHitmarker");
+    check(sawCollateral, "Q multi-hit emits AudioCueKind::QCollateral");
+    check(sawHitStop, "Q kill triggers enemy-only micro-hitstop freeze");
+    check(!sawClimaxPop && !sawExtraDeathSfx, "Q impact+kill is ONE single smooth event (no delayed climax pop or extra death layer)");
+
+    // 2. Q 85ms Input Buffer fires seamlessly on frame 0 when Q comes off cooldown!
+    w.reset(9001u);
+    w.tryCastQ(p + Vec2{120.0f, 0.0f});
+    while (w.player().qCooldownLeft > 0.055f) w.step(1.0f / 120.0f, idle);
+    InputState bufIn{};
+    bufIn.cursorWorld = p + Vec2{150.0f, 0.0f};
+    bufIn.castQ = true;
+    w.step(1.0f / 120.0f, bufIn);
+    check(w.player().qBufferTimer > 0.0f, "Pressing Q within 85ms of ready queues input buffer");
+    bufIn.castQ = false;
+    for (int s = 0; s < 12; ++s) w.step(1.0f / 120.0f, bufIn);
+    check(w.projectiles().size() >= 2u, "Buffered Q fires automatically as soon as cooldown hits 0");
+
+    // 3. Near-Miss Dodge on E & F + Split E Origin/Dest + SkillReadyE!
+    w.reset(9001u);
+    w.spawnNpcAt(w.player().pos + Vec2{28.0f, 0.0f}, 0.01f);
+    w.consumeAudioCues();
+    check(w.tryCastE(w.player().pos + Vec2{-140.0f, 0.0f}), "E cast near enemy succeeds");
+    bool sawEOrig = false, sawEDest = false, sawNearMiss = false;
+    for (const auto& c : w.consumeAudioCues()) {
+        if (c.kind == AudioCueKind::CastEOrigin) sawEOrig = true;
+        if (c.kind == AudioCueKind::CastEDest) sawEDest = true;
+        if (c.kind == AudioCueKind::NearMissDodge) sawNearMiss = true;
+    }
+    check(sawEOrig && sawEDest, "E blink emits split CastEOrigin and CastEDest cues");
+    check(sawNearMiss, "Escaping an enemy <48u away emits NearMissDodge cue");
+
+    bool sawReadyE = false;
+    for (int s = 0; s < 260; ++s) {
+        w.step(1.0f / 60.0f, idle);
+        for (const auto& c : w.consumeAudioCues()) {
+            if (c.kind == AudioCueKind::SkillReadyE) sawReadyE = true;
+        }
+    }
+    check(sawReadyE, "E cooldown completion emits AudioCueKind::SkillReadyE");
+
+    // 4. Classic R caps NpcDeath SFX <= 2 and emits UltWipeChoir on >=5 kills!
+    w.reset(9001u);
+    for (int i = 0; i < 8; ++i) {
+        const float a = static_cast<float>(i) * 0.78f;
+        w.spawnNpcAt(w.player().pos + Vec2{std::cos(a), std::sin(a)} * 95.0f, 5.0f);
+    }
+    w.consumeAudioCues();
+    check(w.tryCastR(), "Classic R kills 8 NPCs");
+    int deathSfxCount = 0;
+    bool sawUltChoir = false;
+    for (const auto& c : w.consumeAudioCues()) {
+        if (c.kind == AudioCueKind::NpcDeath) ++deathSfxCount;
+        if (c.kind == AudioCueKind::UltWipeChoir) sawUltChoir = true;
+    }
+    check(deathSfxCount <= 2, "Classic R caps NpcDeath voice spam to <=2");
+    check(sawUltChoir, "Classic R killing >=5 enemies emits UltWipeChoir");
+
+    // 5. PickupSpawn is separated from HeartSpawn; ShieldBreak is separated from ReviveExplosion!
+    w.reset(9001u);
+    w.consumeAudioCues();
+    w.spawnPickup(PickupKind::GoldCoins, false);
+    bool sawPickupSpawn = false, sawHeartSpawn = false;
+    for (const auto& c : w.consumeAudioCues()) {
+        if (c.kind == AudioCueKind::PickupSpawn) sawPickupSpawn = true;
+        if (c.kind == AudioCueKind::HeartSpawn) sawHeartSpawn = true;
+    }
+    check(sawPickupSpawn && !sawHeartSpawn, "Regular pickups emit PickupSpawn, keeping HeartSpawn exclusive");
+
+    w.setGodMode(false);
+    w.spawnPickup(PickupKind::ArcaneShield, true);
+    w.consumeAudioCues();
+    w.spawnNpcAt(w.player().pos, 100.0f);
+    w.step(1.0f / 60.0f, idle);
+    bool sawShieldBreak = false, sawRevive = false;
+    for (const auto& c : w.consumeAudioCues()) {
+        if (c.kind == AudioCueKind::ShieldBreak) sawShieldBreak = true;
+        if (c.kind == AudioCueKind::ReviveExplosion) sawRevive = true;
+    }
+    check(sawShieldBreak && !sawRevive, "ArcaneShield emits dedicated ShieldBreak instead of ReviveExplosion");
+}
+
 } // namespace
 
 int main() {
@@ -543,6 +887,11 @@ int main() {
     testElectroCoopRainShortCircuitAndIdenticalEF();
     testSharedFloorObjectivesInMode(GameMode::Classic);
     testSharedFloorObjectivesInMode(GameMode::ElectroCoop);
+    testBossSpawnsAtFiveHeartsInBothModes();
+    testTwoBossesHaveDistinctMechanics();
+    testBossSafeZoneReviveAndBlinkingInvuln();
+    testCastigoReplacesFAndExecutesLast300Hp();
+    testDopamineAudioAndQFeel();
 
     if (gFailures == 0) {
         std::cout << "ALL GAMEPLAY TESTS PASSED!\n";

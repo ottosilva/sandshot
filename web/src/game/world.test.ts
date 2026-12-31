@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { ArenaWorld } from "./world";
-import { AudioCueKind, Difficulty, GameMode, HudNoticeKind, InputState, PickupKind, VisualEventKind } from "./types";
+import {
+  AudioCueKind,
+  BossAttackState,
+  BossHazardKind,
+  BossKind,
+  Difficulty,
+  GameMode,
+  HudNoticeKind,
+  InputState,
+  PickupKind,
+  VisualEventKind,
+} from "./types";
 
 function makeIdleInput(): InputState {
   return {
@@ -172,4 +183,254 @@ describe("ArenaWorld (web 1:1 parity)", () => {
       expect(w.npcs.length).toBe(0);
     });
   }
+
+  it("spawns distinct bosses at 5 hearts in both Classic and Cortocircuito modes", () => {
+    for (const mode of [GameMode.Classic, GameMode.ElectroCoop]) {
+      const w = new ArenaWorld(Difficulty.Medium, 555, mode);
+      w.setAutoSpawn(false);
+      w.setAutoPickups(false);
+      w.setGodMode(true);
+      w.reset(555);
+      const idle = makeIdleInput();
+
+      // Collect 4 extra hearts (total = 5 hearts) via 100-kill milestones!
+      for (let h = 0; h < 4; ++h) {
+        expect(w.isBossActive).toBe(false);
+        for (let i = 0; i < 100; ++i) {
+          w.spawnNpcAt({ x: w.player.pos.x + 55, y: w.player.pos.y }, 0.01);
+        }
+        w.player.rCooldownLeft = 0;
+        w.tryCastR();
+        expect(w.heartPickup.active).toBe(true);
+        w.player.pos = { ...w.heartPickup.pos };
+        w.step(1 / 60, idle);
+      }
+
+      expect(w.totalHearts).toBe(5);
+      expect(w.isBossActive).toBe(true);
+      expect(w.boss.kind).toBe(mode === GameMode.ElectroCoop ? BossKind.VoltMechaRooster : BossKind.SanctuaryWarlord);
+      expect(w.boss.hp).toBe(w.boss.maxHp);
+      expect(w.isCastigoActive).toBe(true);
+      expect(w.npcs.length).toBe(0);
+    }
+  });
+
+  it("gives both bosses distinct individual medium-cadence LoL skillshots (no bullet-hell spam)", () => {
+    const runBossSim = (mode: GameMode) => {
+      const w = new ArenaWorld(Difficulty.Medium, 777, mode);
+      w.setAutoSpawn(false);
+      w.setAutoPickups(false);
+      w.setGodMode(true);
+      w.reset(777);
+      w.spawnBossNow();
+      const idle = makeIdleInput();
+      let maxProjsAtOnce = 0;
+      let maxCirclesAtOnce = 0;
+      const seenHazKinds = new Set<BossHazardKind>();
+      const seenProjStyles = new Set<number>();
+
+      for (let i = 0; i < 120 * 16; ++i) {
+        w.step(1 / 120, idle);
+        maxProjsAtOnce = Math.max(maxProjsAtOnce, w.bossProjectiles.length);
+        let circles = 0;
+        for (const hz of w.bossHazards) {
+          seenHazKinds.add(hz.kind);
+          if (hz.kind === BossHazardKind.MeteorZone) ++circles;
+        }
+        maxCirclesAtOnce = Math.max(maxCirclesAtOnce, circles);
+        for (const bp of w.bossProjectiles) seenProjStyles.add(bp.style);
+      }
+      return { maxProjsAtOnce, maxCirclesAtOnce, seenHazKinds, seenProjStyles };
+    };
+
+    const classic = runBossSim(GameMode.Classic);
+    const electro = runBossSim(GameMode.ElectroCoop);
+
+    expect(classic.seenProjStyles.has(0)).toBe(true);
+    expect(classic.seenHazKinds.has(BossHazardKind.AimSight)).toBe(true);
+    expect(classic.seenHazKinds.has(BossHazardKind.MeteorZone)).toBe(true);
+    expect(classic.seenHazKinds.has(BossHazardKind.LineCharge)).toBe(true);
+    expect(classic.maxProjsAtOnce).toBeLessThanOrEqual(2);
+    expect(classic.maxCirclesAtOnce).toBeLessThanOrEqual(2);
+
+    expect(electro.seenProjStyles.has(3)).toBe(true);
+    expect(electro.seenHazKinds.has(BossHazardKind.AimSight)).toBe(true);
+    expect(electro.seenHazKinds.has(BossHazardKind.MeteorZone)).toBe(true);
+    expect(electro.seenHazKinds.has(BossHazardKind.TeslaBeam)).toBe(true);
+    expect(electro.maxProjsAtOnce).toBeLessThanOrEqual(2);
+    expect(electro.maxCirclesAtOnce).toBeLessThanOrEqual(2);
+  });
+
+  it("revives player in a safe zone far from boss with 1.5s blinking invulnerability and ZERO boss damage", () => {
+    const w = new ArenaWorld(Difficulty.Medium, 888, GameMode.Classic);
+    w.setAutoSpawn(false);
+    w.setAutoPickups(false);
+    w.reset(888);
+    w.spawnBossNow();
+    w.setBossHpForTesting(1200);
+    const hpBefore = w.boss.hp;
+    const heartsBefore = w.totalHearts;
+
+    // Collide directly with boss body
+    w.player.pos = { ...w.boss.pos };
+    w.player.invulnTimer = 0;
+    w.step(1 / 120, makeIdleInput());
+
+    expect(w.isAlive).toBe(true);
+    expect(w.totalHearts).toBe(heartsBefore - 1);
+    expect(w.boss.hp).toBe(hpBefore); // Hearts NEVER damage the boss!
+    expect(w.player.bossReviveBlink).toBe(true);
+    expect(w.player.invulnTimer).toBeCloseTo(1.5, 1);
+    const distAfter = Math.hypot(w.player.pos.x - w.boss.pos.x, w.player.pos.y - w.boss.pos.y);
+    expect(distAfter).toBeGreaterThan(220);
+
+    // Blink ends after 1.5s
+    for (let i = 0; i < 190; ++i) w.step(1 / 120, makeIdleInput());
+    expect(w.player.bossReviveBlink).toBe(false);
+  });
+
+  it("replaces [F] with Castigo during boss fight, clamps normal damage at 300 HP, and executes in range", () => {
+    const w = new ArenaWorld(Difficulty.Medium, 999, GameMode.ElectroCoop);
+    w.setAutoSpawn(false);
+    w.setAutoPickups(false);
+    w.setGodMode(true);
+    w.reset(999);
+    w.spawnBossNow();
+    w.setBossHpForTesting(360);
+
+    // Cannot Castigo above 300 HP
+    w.player.pos = { x: w.boss.pos.x - 100, y: w.boss.pos.y };
+    expect(w.tryCastF(w.boss.pos)).toBe(false);
+    expect(w.boss.hp).toBe(360);
+
+    // Normal R clamps cleanly at 300 HP (unlocks executeReady!)
+    expect(w.tryCastR()).toBe(true);
+    expect(w.boss.hp).toBe(300);
+    expect(w.boss.executeReady).toBe(true);
+
+    // Further normal Q hits bounce off the 300 HP barrier
+    w.consumeAudioCues();
+    w.tryCastQ(w.boss.pos);
+    for (let i = 0; i < 40; ++i) w.step(1 / 120, makeIdleInput());
+    expect(w.boss.hp).toBe(300);
+    expect(w.consumeAudioCues().some((c) => c.kind === AudioCueKind.BossBarrierClang)).toBe(true);
+
+    // Out of Castigo range (235u) rejects F
+    w.player.pos = { x: w.boss.pos.x - 360, y: w.boss.pos.y };
+    expect(w.isPlayerInCastigoRange()).toBe(false);
+    expect(w.tryCastF(w.boss.pos)).toBe(false);
+    expect(w.boss.hp).toBe(300);
+
+    // Approach within acceptable range (180u <= 235u) -> Castigo [F] executes last 300 HP!
+    w.player.pos = { x: w.boss.pos.x - 180, y: w.boss.pos.y };
+    expect(w.isPlayerInCastigoRange()).toBe(true);
+    expect(w.tryCastF(w.boss.pos)).toBe(true);
+    expect(w.boss.hp).toBe(0);
+    expect(w.boss.state).toBe(BossAttackState.Dying);
+
+    // Finish dying animation -> boss cleared, [F] reverts to Flash!
+    for (let i = 0; i < 140; ++i) w.step(1 / 120, makeIdleInput());
+    expect(w.isBossActive).toBe(false);
+    expect(w.isCastigoActive).toBe(false);
+    expect(w.bossesDefeated).toBe(1);
+    const beforeFlash = { ...w.player.pos };
+    expect(w.tryCastF({ x: beforeFlash.x + 150, y: beforeFlash.y })).toBe(true);
+    expect(Math.hypot(w.player.pos.x - beforeFlash.x, w.player.pos.y - beforeFlash.y)).toBeGreaterThan(80);
+  });
+
+  it("delivers unified single-event Q impact+kill, pentatonic hitmarker, 85ms Q buffer, near-miss E, R cap, and separated shield/spawn cues", () => {
+    const w = new ArenaWorld(Difficulty.Medium, 9001, GameMode.Classic);
+    w.setAutoSpawn(false);
+    w.setAutoPickups(false);
+    w.setGodMode(true);
+    w.reset(9001);
+    const idle = makeIdleInput();
+
+    // 1. Q Cast + Unified Impact/Kill + Collateral + Micro-Hitstop (ZERO extra NpcDeath!)
+    const p = { ...w.player.pos };
+    w.spawnNpcAt({ x: p.x + 110, y: p.y }, 0.01);
+    w.spawnNpcAt({ x: p.x + 116, y: p.y + 12 }, 0.01);
+    w.consumeAudioCues();
+    expect(w.tryCastQ({ x: p.x + 140, y: p.y })).toBe(true);
+    expect(w.player.qMuzzleTimer).toBeGreaterThan(0.04);
+
+    let sawHitmarker = false;
+    let sawCollateral = false;
+    let sawHitStop = false;
+    let sawExtraDeathSfx = false;
+    for (let s = 0; s < 40; ++s) {
+      w.step(1 / 60, idle);
+      for (const dn of w.dyingNpcs) {
+        if (dn.hitStopTimer > 0) sawHitStop = true;
+      }
+      for (const c of w.consumeAudioCues()) {
+        if (c.kind === AudioCueKind.QHitmarker && c.stepIndex === 1) sawHitmarker = true;
+        if (c.kind === AudioCueKind.QCollateral) sawCollateral = true;
+        if (c.kind === AudioCueKind.NpcDeath) sawExtraDeathSfx = true;
+      }
+    }
+    expect(sawHitmarker).toBe(true);
+    expect(sawCollateral).toBe(true);
+    expect(sawHitStop).toBe(true);
+    expect(sawExtraDeathSfx).toBe(false);
+
+    // 2. Q 85ms Input Buffer fires seamlessly on frame 0 when Q comes off cooldown!
+    w.reset(9001);
+    w.tryCastQ({ x: p.x + 120, y: p.y });
+    while (w.player.qCooldownLeft > 0.055) w.step(1 / 120, idle);
+    const bufIn = makeIdleInput();
+    bufIn.cursorWorld = { x: p.x + 150, y: p.y };
+    bufIn.castQ = true;
+    w.step(1 / 120, bufIn);
+    expect(w.player.qBufferTimer).toBeGreaterThan(0);
+    bufIn.castQ = false;
+    for (let s = 0; s < 12; ++s) w.step(1 / 120, bufIn);
+    expect(w.projectiles.length).toBeGreaterThanOrEqual(2);
+
+    // 3. Split E Origin/Dest + NearMissDodge + SkillReadyE
+    w.reset(9001);
+    w.spawnNpcAt({ x: w.player.pos.x + 28, y: w.player.pos.y }, 0.01);
+    w.consumeAudioCues();
+    expect(w.tryCastE({ x: w.player.pos.x - 140, y: w.player.pos.y })).toBe(true);
+    const eCues = w.consumeAudioCues();
+    expect(eCues.some((c) => c.kind === AudioCueKind.CastEOrigin)).toBe(true);
+    expect(eCues.some((c) => c.kind === AudioCueKind.CastEDest)).toBe(true);
+    expect(eCues.some((c) => c.kind === AudioCueKind.NearMissDodge)).toBe(true);
+
+    let sawReadyE = false;
+    for (let s = 0; s < 260; ++s) {
+      w.step(1 / 60, idle);
+      if (w.consumeAudioCues().some((c) => c.kind === AudioCueKind.SkillReadyE)) sawReadyE = true;
+    }
+    expect(sawReadyE).toBe(true);
+
+    // 4. Classic R caps NpcDeath <= 2 and emits UltWipeChoir on >= 5 kills
+    w.reset(9001);
+    for (let i = 0; i < 8; ++i) {
+      const a = i * 0.78;
+      w.spawnNpcAt({ x: w.player.pos.x + Math.cos(a) * 95, y: w.player.pos.y + Math.sin(a) * 95 }, 5.0);
+    }
+    w.consumeAudioCues();
+    expect(w.tryCastR()).toBe(true);
+    const rCues = w.consumeAudioCues();
+    expect(rCues.filter((c) => c.kind === AudioCueKind.NpcDeath).length).toBeLessThanOrEqual(2);
+    expect(rCues.some((c) => c.kind === AudioCueKind.UltWipeChoir)).toBe(true);
+
+    // 5. PickupSpawn vs HeartSpawn & ShieldBreak vs ReviveExplosion
+    w.reset(9001);
+    w.consumeAudioCues();
+    w.spawnPickup(PickupKind.GoldCoins, false);
+    const pkCues = w.consumeAudioCues();
+    expect(pkCues.some((c) => c.kind === AudioCueKind.PickupSpawn)).toBe(true);
+    expect(pkCues.some((c) => c.kind === AudioCueKind.HeartSpawn)).toBe(false);
+
+    w.setGodMode(false);
+    w.spawnPickup(PickupKind.ArcaneShield, true);
+    w.consumeAudioCues();
+    w.spawnNpcAt({ ...w.player.pos }, 100);
+    w.step(1 / 60, idle);
+    const shCues = w.consumeAudioCues();
+    expect(shCues.some((c) => c.kind === AudioCueKind.ShieldBreak)).toBe(true);
+    expect(shCues.some((c) => c.kind === AudioCueKind.ReviveExplosion)).toBe(false);
+  });
 });

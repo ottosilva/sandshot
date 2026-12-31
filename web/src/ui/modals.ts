@@ -18,6 +18,7 @@ export interface ModalCallbacks {
   onToggleFullscreen: () => void;
   onLeaderboardFilterChange: (filter: number) => void;
   onLeaderboardModeFilterChange: (modeFilter: number) => void;
+  onUiClick?: () => void;
 }
 
 export interface ModalRenderState {
@@ -304,9 +305,14 @@ export class ModalManager {
         ${this.renderInlineAliasHtml(st, false)}
         <div class="divider"></div>
         <div class="muted-center">ESCENARIO</div>
-        <div class="btn-row-2" style="margin-bottom:10px">
+        <div class="btn-row-2" style="margin-bottom:6px">
           <button type="button" class="btn diff-btn ${gm === GameMode.Classic ? "active-classic" : ""}" data-mode="0">CLÁSICO</button>
           <button type="button" class="btn diff-btn ${gm === GameMode.ElectroCoop ? "active-electro" : ""}" data-mode="1">CORTOCIRCUITO</button>
+        </div>
+        <div class="muted-center" style="margin-bottom:10px;font-size:11.5px;opacity:0.88">
+          ${gm === GameMode.Classic
+            ? "Santuario · Fuego Q · Jefe (5 ♥): Ignis Rex (Jabalina Solar, Pilares y Estocada)"
+            : "Subestación · Agua Q · Jefe (5 ♥): Volt-Rex Mk.IX (Agujas Tesla, Descargas y Riel)"}
         </div>
         <div class="muted-center">DIFICULTAD</div>
         <div class="btn-row-3">
@@ -323,7 +329,7 @@ export class ModalManager {
             <button type="button" class="btn btn-subtle" id="btn-fullscreen">PANTALLA COMPLETA</button>
           </div>
         </div>
-        <div class="footer-hint">WASD o Click der.: Mover · Q/E/F/R · Orbes de suelo en ambos modos · 100 bajas = Corazón</div>
+        <div class="footer-hint">WASD o Click der.: Mover · Q/E/F/R · 100 bajas = Corazón · 5 Corazones = Jefe ([F] Castigo)</div>
       </div>
     `;
     this.bindInlineAlias(st);
@@ -352,7 +358,7 @@ export class ModalManager {
     const rows: [string, RebindAction, string][] = [
       ["Habilidad Q (Bola de fuego)", "castQ", keyCodeLabel(s.keys.castQ)],
       ["Habilidad E (Desplazamiento)", "castE", keyCodeLabel(s.keys.castE)],
-      ["Habilidad F (Flash destello)", "castF", keyCodeLabel(s.keys.castF)],
+      ["Habilidad F (Flash / Castigo vs Jefe)", "castF", keyCodeLabel(s.keys.castF)],
       ["Habilidad R (Caos Ultimate)", "castR", keyCodeLabel(s.keys.castR)],
       ["Detener movimiento", "stopMove", keyCodeLabel(s.keys.stopMove)],
       ["Silenciar audio", "toggleMute", keyCodeLabel(s.keys.toggleMute)],
@@ -387,11 +393,26 @@ export class ModalManager {
             </div>
           </div>
           <div class="settings-row">
-            <span>Volumen (${Math.round(s.volume * 100)}%)</span>
+            <span>Volumen General (${Math.round(s.volume * 100)}%)</span>
             <div class="vol-controls">
-              <input id="range-vol" type="range" min="0" max="120" value="${Math.round(s.volume * 100)}" />
+              <input id="range-vol" type="range" min="0" max="130" value="${Math.round(s.volume * 100)}" />
               <button type="button" class="btn btn-sm ${s.muted ? "btn-red" : "btn-subtle"}" id="btn-mute">
                 ${s.muted ? "SILENCIADO" : "ACTIVO"}
+              </button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <span>Hitmarker Q (${Math.round(s.hitmarkerVolume * 100)}%)</span>
+            <div class="vol-controls">
+              <input id="range-hit" type="range" min="0" max="150" value="${Math.round(s.hitmarkerVolume * 100)}" />
+            </div>
+          </div>
+          <div class="settings-row">
+            <span>Ambiente (${Math.round(s.ambientVolume * 100)}%)</span>
+            <div class="vol-controls">
+              <input id="range-amb" type="range" min="0" max="100" value="${Math.round(s.ambientVolume * 100)}" />
+              <button type="button" class="btn btn-sm ${s.ambientEnabled ? "btn-primary" : "btn-subtle"}" id="btn-amb">
+                ${s.ambientEnabled ? "AMBIENTE ON" : "AMBIENTE OFF"}
               </button>
             </div>
           </div>
@@ -417,8 +438,24 @@ export class ModalManager {
       st.settings.volume = Number(vol.value) / 100;
       this.cb.onSettingsChange();
     });
+    const hit = this.root.querySelector<HTMLInputElement>("#range-hit");
+    hit?.addEventListener("input", () => {
+      st.settings.hitmarkerVolume = Number(hit.value) / 100;
+      this.cb.onSettingsChange();
+    });
+    const amb = this.root.querySelector<HTMLInputElement>("#range-amb");
+    amb?.addEventListener("input", () => {
+      st.settings.ambientVolume = Number(amb.value) / 100;
+      this.cb.onSettingsChange();
+    });
+    this.root.querySelector("#btn-amb")?.addEventListener("click", () => {
+      st.settings.ambientEnabled = !st.settings.ambientEnabled;
+      this.cb.onUiClick?.();
+      this.cb.onSettingsChange();
+    });
     this.root.querySelector("#btn-mute")?.addEventListener("click", () => {
       st.settings.muted = !st.settings.muted;
+      this.cb.onUiClick?.();
       this.cb.onSettingsChange();
     });
     this.root.querySelector("#btn-reset-keys")?.addEventListener("click", () => {

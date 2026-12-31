@@ -4,26 +4,30 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 // ============================================================================
-// High-Detail HD-2D Pixel-Voxel Sprite Atlas Baker (1024x768 = 16x12 cells of 64x64)
+// High-Detail HD-2D Pixel-Voxel Sprite Atlas Baker (1024x1024 = 16x16 cells of 64x64)
 // Baked ONCE at startup into:
 //   uSpriteAlbedo (RGBA8): sRGB-encoded albedo + alpha coverage
 //   uSpriteNormal (RGBA8): RG = normal.xy [-1..1]->[0..1], B = emissiveMask, A = matTag
 //     matTag: 0.00 = outline, 0.25 = cloth/leather, 0.50 = steel/bronze,
 //             0.75 = gold/solar-crest (shifts to electric cyan when Awakened!), 1.00 = pure emissive
 //
-// Atlas Cell Layout (16 cols x 12 rows, each cell 64x64 with origin at (32, 8)):
-//   Row 0: Hero Run 8f Front-3/4 (cols 0..7)  | Hero Run 8f Side (cols 8..15)
-//   Row 1: Hero Run 8f Back-3/4  (cols 0..7)  | Hero Idle 4f SE (8..11) | Hero Idle 4f NE (12..15)
-//   Row 2: Hero Cast Q 3f SE (0..2) | Q 3f NE (3..5) | Cast W 3f (6..8) | Cast R 4f (9..12) | Flash E 3f (13..15)
-//   Row 3: Lancer Var 0 (Crested Hoplite)   Run 8f SE (0..7) | Run 8f NE (8..15)
-//   Row 4: Lancer Var 1 (Hooded Penitent)   Run 8f SE (0..7) | Run 8f NE (8..15)
-//   Row 5: Lancer Var 2 (Horned Executioner) Run 8f SE (0..7) | Run 8f NE (8..15)
-//   Row 6: Faceted Ruby Heart 8f Spin (0..7) | Iron Brazier Bowl (8) | Mode B HV Tesla Pylon (9)
-//   Row 7: Hero Run 8f Front-S (cols 0..7)   | Hero Run 8f Back-N (cols 8..15)
-//   Row 8: Mode B Robot Chicken Var 0 (Gallina Voltio)    Run 8f SE (0..7) | Run 8f NE (8..15)
-//   Row 9: Mode B Robot Chicken Var 1 (Gallo Bobina)      Run 8f SE (0..7) | Run 8f NE (8..15)
-//   Row 10: Mode B Robot Chicken Var 2 (Pollo Capacitor)  Run 8f SE (0..7) | Run 8f NE (8..15)
-//   Row 11: Mode B Robot Chicken X-RAY SHORT-CIRCUIT      8f SE (0..7)     | 8f NE (8..15)
+// Atlas Cell Layout:
+//   Rows 0..11 (64x64 cells, y = 0..767):
+//     Row 0: Hero Run 8f Front-3/4 (cols 0..7)  | Hero Run 8f Side (cols 8..15)
+//     Row 1: Hero Run 8f Back-3/4  (cols 0..7)  | Hero Idle 4f SE (8..11) | Hero Idle 4f NE (12..15)
+//     Row 2: Hero Cast Q 3f SE (0..2) | Q 3f NE (3..5) | Cast W 3f (6..8) | Cast R 4f (9..12) | Flash E 3f (13..15)
+//     Row 3: Lancer Var 0 (Crested Hoplite)   Run 8f SE (0..7) | Run 8f NE (8..15)
+//     Row 4: Lancer Var 1 (Hooded Penitent)   Run 8f SE (0..7) | Run 8f NE (8..15)
+//     Row 5: Lancer Var 2 (Horned Executioner) Run 8f SE (0..7) | Run 8f NE (8..15)
+//     Row 6: Faceted Ruby Heart 8f Spin (0..7) | Iron Brazier Bowl (8) | Mode B HV Tesla Pylon (9)
+//     Row 7: Hero Run 8f Front-S (cols 0..7)   | Hero Run 8f Back-N (cols 8..15)
+//     Row 8: Mode B Robot Chicken Var 0 (Gallina Voltio)    Run 8f SE (0..7) | Run 8f NE (8..15)
+//     Row 9: Mode B Robot Chicken Var 1 (Gallo Bobina)      Run 8f SE (0..7) | Run 8f NE (8..15)
+//     Row 10: Mode B Robot Chicken Var 2 (Pollo Capacitor)  Run 8f SE (0..7) | Run 8f NE (8..15)
+//     Row 11: Mode B Robot Chicken X-RAY SHORT-CIRCUIT      8f SE (0..7)     | 8f NE (8..15)
+//   Rows 12..15 (128x128 BOSS cells, y = 768..1023, 8 cols of 128x128):
+//     Band 0 (y = 768..895):  Boss A — IGNIS REX (Classic Sanctuary Warlord)  [0..3 stride, 4..5 telegraph, 6..7 lunge]
+//     Band 1 (y = 896..1023): Boss B — VOLT-REX MK.IX (Cortocircuito Mech-Rooster) [0..3 strut, 4..5 charge, 6..7 overdrive]
 // ============================================================================
 
 struct PixOut {
@@ -1180,35 +1184,313 @@ PixOut dispatchCell(ivec2 cell, vec2 p) {
     return emptyPix();
 }
 
+// ============================================================================
+// BOSS A (Classic Mode): IGNIS REX · Señor del Crisol (128x128 cell, p in [-64..63] x [-14..113])
+// pose: 0..3 heavy stride, 4..5 telegraph halberd raise, 6..7 blazing halberd lunge
+// ============================================================================
+PixOut evalBossClassic(vec2 p, int pose) {
+    PixOut o = emptyPix();
+    bool isTele = (pose == 4 || pose == 5);
+    bool isAtk  = (pose == 6 || pose == 7);
+    float f = float(pose & 3) * 1.5707963;
+    float stride = isTele ? 0.0 : (isAtk ? 1.15 : sin(f));
+    float bob    = isTele ? (2.5 + float(pose - 4) * 2.0) : (isAtk ? -2.5 : abs(cos(f)) * 2.8);
+    float lean   = isTele ? -3.5 : (isAtk ? 7.5 : 1.5);
+
+    vec3 obsDark  = vec3(0.065, 0.058, 0.078);
+    vec3 obsPlate = vec3(0.165, 0.145, 0.185);
+    vec3 crimCloak= vec3(0.540, 0.032, 0.052);
+    vec3 crimDark = vec3(0.240, 0.014, 0.028);
+    vec3 goldTrim = vec3(0.840, 0.560, 0.110);
+    vec3 magmaHot = vec3(1.000, 0.520, 0.060);
+    vec3 coreWhite= vec3(1.000, 0.940, 0.620);
+
+    // 1. Heavy tattered Crimson War-Cloak billowing behind the Colossus
+    {
+        float capeSway = sin(f + p.y * 0.08) * 3.2 - lean * 0.6;
+        vec2 cp = p - vec2(-12.0 + capeSway * clamp((66.0 - p.y) / 60.0, 0.0, 1.0), 34.0 + bob * 0.5);
+        float dCape = sdEllipseApprox(cp, vec2(22.0 + (62.0 - p.y) * 0.14, 34.0));
+        if (p.y > 4.0 && p.y < 68.0 && dCape <= 0.0) {
+            bool hem = (p.y < 10.5);
+            bool fold = (sin(p.x * 0.35 + f) > 0.35);
+            paintShape(o, dCape, cp, vec2(24.0, 34.0), hem ? goldTrim : (fold ? crimCloak : crimDark), hem ? 0.18 : 0.0, hem ? 0.75 : 0.25);
+        }
+    }
+
+    // 2. Massive Armored Greaves & Sabatons
+    float legSw = stride * 9.5;
+    vec2 hipL = vec2(-10.0 + lean * 0.3, 28.0 + bob);
+    vec2 hipR = vec2( 10.0 + lean * 0.3, 28.0 + bob);
+    vec2 footL = vec2(-13.0 - legSw, max(2.0, -stride * 4.5));
+    vec2 footR = vec2( 13.0 + legSw, max(2.0,  stride * 4.5));
+
+    paintSeg(o, p, hipL, mix(hipL, footL, 0.52), 7.8, obsDark,  0.0, 0.50);
+    paintSeg(o, p, mix(hipL, footL, 0.52), footL, 7.2, obsPlate, 0.0, 0.50);
+    paintShape(o, sdBox2D(p - (footL + vec2(3.0, 2.0)), vec2(8.5, 4.5)), p - footL, vec2(8.5, 4.5), goldTrim, 0.08, 0.75);
+
+    paintSeg(o, p, hipR, mix(hipR, footR, 0.52), 7.8, obsDark,  0.0, 0.50);
+    paintSeg(o, p, mix(hipR, footR, 0.52), footR, 7.2, obsPlate, 0.0, 0.50);
+    paintShape(o, sdBox2D(p - (footR + vec2(3.0, 2.0)), vec2(8.5, 4.5)), p - footR, vec2(8.5, 4.5), goldTrim, 0.08, 0.75);
+
+    // Armored Tasset Skirt Plates + Gold Waist Buckle
+    vec2 waistC = vec2(lean * 0.45, 34.0 + bob);
+    paintShape(o, sdBox2D(p - (waistC + vec2(0.0, -5.0)), vec2(17.5, 8.0)), p - waistC, vec2(17.5, 8.0), crimDark, 0.0, 0.25);
+    paintShape(o, sdBox2D(p - waistC, vec2(19.0, 3.8)), p - waistC, vec2(19.0, 3.8), goldTrim, 0.15, 0.75);
+
+    // 3. Towering Armored Torso + Glowing Crucible Furnace Core!
+    vec2 torsoC = vec2(lean * 0.75, 53.0 + bob);
+    float dTorso = sdEllipseApprox(p - torsoC, vec2(21.5, 19.5));
+    paintShape(o, dTorso, p - torsoC, vec2(21.5, 19.5), obsPlate, 0.0, 0.50);
+    // Gold breastplate ribs
+    paintSeg(o, p, torsoC + vec2(-15.0,  6.0), torsoC + vec2(15.0,  6.0), 2.2, goldTrim, 0.12, 0.75);
+    paintSeg(o, p, torsoC + vec2(-12.0, -4.0), torsoC + vec2(12.0, -4.0), 2.0, goldTrim, 0.12, 0.75);
+    // Blazing Crucible Solar Furnace Core in chest!
+    vec2 coreC = torsoC + vec2(2.5, 1.5);
+    float dCore = length(p - coreC);
+    float coreEm = isTele ? 1.00 : 0.88;
+    paintShape(o, dCore - 8.2, p - coreC, vec2(8.2, 8.2), goldTrim, 0.35, 0.75);
+    paintShape(o, dCore - 6.0, p - coreC, vec2(6.0, 6.0), magmaHot, coreEm, 1.00);
+    paintShape(o, dCore - 3.0, p - coreC, vec2(3.0, 3.0), coreWhite, 1.00, 1.00);
+
+    // 4. Colossal Spiked Pauldrons (left & right shoulders)
+    vec2 shL = torsoC + vec2(-21.0, 11.0);
+    vec2 shR = torsoC + vec2( 21.0, 11.0);
+    paintShape(o, sdEllipseApprox(p - shL, vec2(12.5, 9.5)), p - shL, vec2(12.5, 9.5), obsPlate, 0.0, 0.50);
+    paintShape(o, sdEllipseApprox(p - shL, vec2(12.8, 4.0)), p - shL, vec2(12.8, 4.0), goldTrim, 0.15, 0.75);
+    paintSeg(o, p, shL + vec2(-6.0, 5.0), shL + vec2(-14.0, 17.0), 2.8, goldTrim, 0.25, 0.75);
+
+    paintShape(o, sdEllipseApprox(p - shR, vec2(12.5, 9.5)), p - shR, vec2(12.5, 9.5), obsPlate, 0.0, 0.50);
+    paintShape(o, sdEllipseApprox(p - shR, vec2(12.8, 4.0)), p - shR, vec2(12.8, 4.0), goldTrim, 0.15, 0.75);
+    paintSeg(o, p, shR + vec2( 6.0, 5.0), shR + vec2( 14.0, 17.0), 2.8, goldTrim, 0.25, 0.75);
+
+    // 5. Horned Warlord Greathelm + Blazing Molten Visor + Sweeping Crimson Crest
+    vec2 headC = torsoC + vec2(2.0, 24.5);
+    // Flowing fiery war-plume behind helm
+    paintSeg(o, p, headC + vec2(-2.0, 11.0), headC + vec2(-18.0, 21.0 + sin(f) * 2.5), 5.2, crimCloak, 0.12, 0.25);
+    paintSeg(o, p, headC + vec2(-12.0, 17.0), headC + vec2(-24.0, 12.0), 3.6, magmaHot, 0.65, 1.00);
+    // Sweeping Obsidian-Gold Bull Horns
+    paintSeg(o, p, headC + vec2(-9.0, 6.0), headC + vec2(-22.0, 19.0), 3.4, obsDark, 0.0, 0.50);
+    paintSeg(o, p, headC + vec2(-18.0, 15.0), headC + vec2(-24.0, 26.0), 2.4, goldTrim, 0.35, 0.75);
+    paintSeg(o, p, headC + vec2( 9.0, 6.0), headC + vec2( 22.0, 19.0), 3.4, obsDark, 0.0, 0.50);
+    paintSeg(o, p, headC + vec2( 18.0, 15.0), headC + vec2( 24.0, 26.0), 2.4, goldTrim, 0.35, 0.75);
+    // Helm Dome & Faceplate
+    paintShape(o, sdEllipseApprox(p - headC, vec2(12.2, 13.0)), p - headC, vec2(12.2, 13.0), obsPlate, 0.0, 0.50);
+    paintShape(o, sdBox2D(p - (headC + vec2(2.0, -3.5)), vec2(9.5, 6.5)), p - headC, vec2(9.5, 6.5), obsDark, 0.0, 0.50);
+    // Crown band
+    paintSeg(o, p, headC + vec2(-10.5, 5.5), headC + vec2(10.5, 5.5), 2.2, goldTrim, 0.25, 0.75);
+    // Blazing Molten Slit Visor Eyes
+    paintSeg(o, p, headC + vec2(-2.0, 1.0), headC + vec2(9.5, 1.5), 2.0, magmaHot, 1.00, 1.00);
+    paintSeg(o, p, headC + vec2( 0.0, 1.2), headC + vec2(7.5, 1.4), 1.0, coreWhite, 1.00, 1.00);
+
+    // 6. Armored Gauntlets & Colossal Blazing Crucible Halberd!
+    vec2 handR = isTele ? (torsoC + vec2(16.0, 24.0))
+               : (isAtk ? (torsoC + vec2(32.0, -2.0)) : (torsoC + vec2(24.0, -2.0 + sin(f) * 3.0)));
+    paintSeg(o, p, shR, handR, 5.5, obsPlate, 0.0, 0.50);
+    paintShape(o, length(p - handR) - 5.2, p - handR, vec2(5.2, 5.2), goldTrim, 0.12, 0.75);
+
+    vec2 hDir = isTele ? normalize(vec2(0.25, 0.96))
+              : (isAtk ? normalize(vec2(0.98, -0.15)) : normalize(vec2(0.68, 0.72)));
+    vec2 hPerp = vec2(-hDir.y, hDir.x);
+    vec2 shaftA = handR - hDir * 30.0;
+    vec2 shaftB = handR + hDir * 44.0;
+    paintSeg(o, p, shaftA, shaftB, 2.5, obsDark, 0.0, 0.50);
+    paintSeg(o, p, handR + hDir * 24.0, handR + hDir * 30.0, 3.6, goldTrim, 0.25, 0.75);
+    // Colossal glowing solar spearhead + curved axe blade!
+    vec2 tipPos = handR + hDir * 54.0;
+    paintSeg(o, p, handR + hDir * 30.0, tipPos, 4.4, magmaHot, 0.95, 1.00);
+    paintSeg(o, p, handR + hDir * 34.0, tipPos, 2.0, coreWhite, 1.00, 1.00);
+    vec2 axeC = handR + hDir * 36.0 + hPerp * 9.5;
+    paintShape(o, sdEllipseApprox(p - axeC, vec2(9.0, 6.0)), p - axeC, vec2(9.0, 6.0), magmaHot, 0.90, 1.00);
+    paintShape(o, sdEllipseApprox(p - (axeC - hPerp * 3.0), vec2(6.5, 3.5)), p - axeC, vec2(6.5, 3.5), goldTrim, 0.35, 0.75);
+
+    return o;
+}
+
+// ============================================================================
+// BOSS B (Cortocircuito Mode): VOLT-REX MK.IX · Mecha-Gallo Tesla (128x128 cell)
+// pose: 0..3 heavy mech strut, 4..5 coil overcharge, 6..7 roaring laser overdrive
+// ============================================================================
+PixOut evalBossElectro(vec2 p, int pose) {
+    PixOut o = emptyPix();
+    bool isTele = (pose == 4 || pose == 5);
+    bool isAtk  = (pose == 6 || pose == 7);
+    float f = float(pose & 3) * 1.5707963;
+    float stride = isTele ? 0.0 : (isAtk ? 0.5 : sin(f));
+    float bob    = isTele ? -3.0 : (isAtk ? 2.5 : abs(cos(f)) * 3.2);
+
+    vec3 steelDk  = vec3(0.11, 0.14, 0.19);
+    vec3 steelMd  = vec3(0.32, 0.37, 0.44);
+    vec3 steelHi  = vec3(0.62, 0.68, 0.75);
+    vec3 hazYel   = vec3(0.88, 0.64, 0.06);
+    vec3 copperC  = vec3(0.74, 0.34, 0.10);
+    vec3 cyanArc  = vec3(0.18, 0.92, 1.00);
+    vec3 whiteArc = vec3(0.95, 0.99, 1.00);
+    vec3 visorRed = vec3(1.00, 0.12, 0.16);
+
+    // 1. Armored Tail Plume Stabilizer Fins (rear left)
+    vec2 bodyC = vec2(-2.0, 44.0 + bob);
+    for (int t = 0; t < 3; ++t) {
+        float ang = 2.45 + float(t) * 0.28 + (isTele ? 0.15 : 0.0);
+        vec2 t0 = bodyC + vec2(-18.0, 4.0 + float(t) * 4.5);
+        vec2 t1 = t0 + vec2(cos(ang) * 26.0, sin(ang) * 26.0);
+        paintSeg(o, p, t0, t1, 4.2 - float(t) * 0.5, (t == 1) ? hazYel : steelMd, 0.0, 0.50);
+        paintSeg(o, p, mix(t0, t1, 0.65), t1, 2.2, cyanArc, isTele || isAtk ? 0.95 : 0.55, 1.00);
+    }
+
+    // 2. Heavy Hydraulic Mech-Talon Legs
+    float legSw = stride * 10.5;
+    vec2 hipL = vec2(-11.0, 27.0 + bob);
+    vec2 hipR = vec2(  9.0, 27.0 + bob);
+    vec2 kneeL = vec2(-16.0 - legSw * 0.4, 15.0 + bob * 0.4);
+    vec2 kneeR = vec2(  4.0 + legSw * 0.4, 15.0 + bob * 0.4);
+    vec2 footL = vec2(-12.0 - legSw, max(2.0, -stride * 4.5));
+    vec2 footR = vec2( 12.0 + legSw, max(2.0,  stride * 4.5));
+
+    paintSeg(o, p, hipL, kneeL, 6.2, steelDk, 0.0, 0.50);
+    paintSeg(o, p, kneeL, footL, 5.0, hazYel, 0.0, 0.75);
+    paintSeg(o, p, footL + vec2(-7.0, 0.5), footL + vec2(11.0, 0.5), 3.2, steelHi, 0.0, 0.50);
+
+    paintSeg(o, p, hipR, kneeR, 6.2, steelDk, 0.0, 0.50);
+    paintSeg(o, p, kneeR, footR, 5.0, hazYel, 0.0, 0.75);
+    paintSeg(o, p, footR + vec2(-7.0, 0.5), footR + vec2(11.0, 0.5), 3.2, steelHi, 0.0, 0.50);
+
+    // 3. Twin Towering Shoulder Tesla Coils (left & right behind/beside body!)
+    for (int side = -1; side <= 1; side += 2) {
+        vec2 cBase = bodyC + vec2(float(side) * 24.0, 12.0);
+        vec2 cTop  = cBase + vec2(float(side) * 7.0, 28.0);
+        paintSeg(o, p, cBase, cTop, 5.2, copperC, 0.0, 0.50);
+        // Ceramic insulator rings along each Tesla coil
+        for (int r = 0; r < 4; ++r) {
+            vec2 rp = mix(cBase + vec2(0.0, 4.0), cTop - vec2(0.0, 4.0), float(r) / 3.0);
+            paintShape(o, sdBox2D(p - rp, vec2(8.2, 2.0)), p - rp, vec2(8.2, 2.0), steelHi, 0.05, 0.50);
+        }
+        // High-Voltage Corona Sphere atop each Tesla Coil!
+        float orbR = (isTele || isAtk) ? 8.2 : 6.4;
+        paintShape(o, length(p - cTop) - orbR, p - cTop, vec2(orbR, orbR), cyanArc, (isTele || isAtk) ? 1.00 : 0.80, 1.00);
+        paintShape(o, length(p - cTop) - orbR * 0.50, p - cTop, vec2(orbR * 0.5, orbR * 0.5), whiteArc, 1.00, 1.00);
+    }
+
+    // 4. Bulky Armored Cyber-Rooster Chassis + Hazard Stripes + High-Voltage Reactor Core!
+    float dBody = sdEllipseApprox(p - bodyC, vec2(27.0, 22.0));
+    paintShape(o, dBody, p - bodyC, vec2(27.0, 22.0), steelMd, 0.0, 0.50);
+    // Hazard-yellow armored belly plate with diagonal warning stripes
+    vec2 bellyC = bodyC + vec2(6.0, -5.0);
+    if (sdEllipseApprox(p - bellyC, vec2(17.5, 13.0)) <= 0.0) {
+        float stripe = step(0.45, fract((p.x + p.y) * 0.14));
+        paintShape(o, -1.0, p - bellyC, vec2(17.5, 13.0), (stripe > 0.5) ? hazYel : steelDk, 0.0, 0.75);
+    }
+    // Glowing High-Voltage Reactor Core Window in chest!
+    vec2 reactC = bodyC + vec2(10.0, 4.0);
+    float dRe = length(p - reactC);
+    paintShape(o, dRe - 9.0, p - reactC, vec2(9.0, 9.0), steelDk, 0.0, 0.50);
+    paintShape(o, dRe - 6.8, p - reactC, vec2(6.8, 6.8), cyanArc, (isTele || isAtk) ? 1.00 : 0.85, 1.00);
+    paintShape(o, dRe - 3.4, p - reactC, vec2(3.4, 3.4), whiteArc, 1.00, 1.00);
+
+    // Armored Wing-Shield Plate on flank
+    vec2 wingC = bodyC + vec2(-8.0, 1.0 + (isTele ? 5.0 : sin(f) * 2.5));
+    paintShape(o, sdEllipseApprox(p - wingC, vec2(15.5, 11.0)), p - wingC, vec2(15.5, 11.0), steelHi, 0.0, 0.50);
+    paintSeg(o, p, wingC + vec2(-10.0, -2.0), wingC + vec2(10.0, 2.0), 2.2, cyanArc, 0.80, 1.00);
+
+    // 5. Armored Neck + Fierce Cyber-Rooster Head + Serrated Neon-Red Comb + Armored Beak!
+    vec2 headC = bodyC + vec2(15.0, 27.0 + (isAtk ? 2.5 : 0.0));
+    paintSeg(o, p, bodyC + vec2(10.0, 14.0), headC + vec2(-3.0, -6.0), 9.5, steelDk, 0.0, 0.50);
+    paintSeg(o, p, bodyC + vec2(11.0, 14.0), headC + vec2(-1.0, -5.0), 5.0, hazYel, 0.0, 0.75);
+
+    // Jagged glowing crimson cyber-comb crown!
+    paintSeg(o, p, headC + vec2(-6.0, 9.0), headC + vec2(-11.0, 22.0), 3.5, visorRed, 0.90, 1.00);
+    paintSeg(o, p, headC + vec2( 0.0, 11.0), headC + vec2(  1.0, 25.0), 4.0, visorRed, 0.95, 1.00);
+    paintSeg(o, p, headC + vec2( 6.0, 9.0), headC + vec2( 11.0, 20.0), 3.2, visorRed, 0.90, 1.00);
+
+    // Mechanical Wattle under chin
+    paintShape(o, sdEllipseApprox(p - (headC + vec2(10.0, -10.5)), vec2(4.2, 5.5)), p - headC, vec2(4.2, 5.5), visorRed, 0.65, 1.00);
+
+    // Head armor dome
+    paintShape(o, sdEllipseApprox(p - headC, vec2(13.5, 12.2)), p - headC, vec2(13.5, 12.2), steelHi, 0.0, 0.50);
+
+    // Sharp armored beak (opens wide roaring cyan plasma during Telegraph/Attack!)
+    if (isTele || isAtk) {
+        paintSeg(o, p, headC + vec2(11.0,  2.5), headC + vec2(27.0,  8.0), 3.2, hazYel, 0.15, 0.75);
+        paintSeg(o, p, headC + vec2(11.0, -3.5), headC + vec2(26.0, -9.5), 2.8, hazYel, 0.15, 0.75);
+        // Blazing plasma core charging inside open beak!
+        vec2 mouthC = headC + vec2(19.0, -0.5);
+        paintShape(o, length(p - mouthC) - 5.2, p - mouthC, vec2(5.2, 5.2), cyanArc, 1.00, 1.00);
+        paintShape(o, length(p - mouthC) - 2.6, p - mouthC, vec2(2.6, 2.6), whiteArc, 1.00, 1.00);
+    } else {
+        paintSeg(o, p, headC + vec2(11.0,  1.5), headC + vec2(27.0, -1.5), 3.6, hazYel, 0.10, 0.75);
+        paintSeg(o, p, headC + vec2(11.0, -3.0), headC + vec2(23.0, -3.5), 2.4, copperC, 0.0, 0.50);
+    }
+
+    // Menacing glowing Crimson-Cyan Cybernetic Visor Eye!
+    vec2 eyeC = headC + vec2(5.5, 2.5);
+    paintShape(o, sdBox2D(p - eyeC, vec2(6.5, 3.2)), p - eyeC, vec2(6.5, 3.2), steelDk, 0.0, 0.50);
+    paintSeg(o, p, eyeC + vec2(-4.5, 0.0), eyeC + vec2(5.0, 0.5), 2.1, visorRed, 1.00, 1.00);
+    paintShape(o, length(p - (eyeC + vec2(2.5, 0.3))) - 1.5, p - eyeC, vec2(1.5, 1.5), whiteArc, 1.00, 1.00);
+
+    return o;
+}
+
+PixOut dispatchBossCell(int band, int pose, vec2 p) {
+    if (band == 0) return evalBossClassic(p, pose);
+    return evalBossElectro(p, pose);
+}
+
 void main() {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
-    if (coord.x >= 1024 || coord.y >= 768) return;
+    if (coord.x >= 1024 || coord.y >= 1024) return;
 
-    ivec2 cell = coord / 64;
-    ivec2 local = coord - cell * 64;
-    // Local pixel coordinates: x in [-32, 31], z in [-8, 55] (foot anchor at y = 8)
-    vec2 p = vec2(float(local.x) - 32.0, float(local.y) - 8.0);
+    PixOut cur;
+    vec3 outCol = vec3(0.008, 0.014, 0.026);
 
-    PixOut cur = dispatchCell(cell, p);
+    if (coord.y >= 768) {
+        // 128x128 High-Resolution Boss Sprite Bands (y = 768..1023)
+        int band = (coord.y - 768) / 128;
+        int pose = coord.x / 128;
+        ivec2 local = ivec2(coord.x - pose * 128, (coord.y - 768) - band * 128);
+        vec2 p = vec2(float(local.x) - 64.0, float(local.y) - 14.0);
+        cur = dispatchBossCell(band, pose, p);
+        if (cur.a < 0.5) {
+            bool nearSolid =
+                (dispatchBossCell(band, pose, p + vec2( 1.0,  0.0)).a > 0.5) ||
+                (dispatchBossCell(band, pose, p + vec2(-1.0,  0.0)).a > 0.5) ||
+                (dispatchBossCell(band, pose, p + vec2( 0.0,  1.0)).a > 0.5) ||
+                (dispatchBossCell(band, pose, p + vec2( 0.0, -1.0)).a > 0.5) ||
+                (dispatchBossCell(band, pose, p + vec2( 1.5,  1.5)).a > 0.5) ||
+                (dispatchBossCell(band, pose, p + vec2(-1.5, -1.5)).a > 0.5);
+            if (nearSolid) {
+                cur.col = (band == 0) ? vec3(0.018, 0.004, 0.008) : vec3(0.008, 0.014, 0.026);
+                cur.a   = 0.98;
+                cur.nxy = vec2(0.0, 0.0);
+                cur.em  = 0.0;
+                cur.tag = 0.0;
+            }
+        }
+    } else {
+        ivec2 cell = coord / 64;
+        ivec2 local = coord - cell * 64;
+        // Local pixel coordinates: x in [-32, 31], z in [-8, 55] (foot anchor at y = 8)
+        vec2 p = vec2(float(local.x) - 32.0, float(local.y) - 8.0);
 
-    // Crisp automatic 1-pixel dark pixel-art outline around every silhouette!
-    if (cur.a < 0.5) {
-        bool nearSolid =
-            (dispatchCell(cell, p + vec2( 1.0,  0.0)).a > 0.5) ||
-            (dispatchCell(cell, p + vec2(-1.0,  0.0)).a > 0.5) ||
-            (dispatchCell(cell, p + vec2( 0.0,  1.0)).a > 0.5) ||
-            (dispatchCell(cell, p + vec2( 0.0, -1.0)).a > 0.5);
+        cur = dispatchCell(cell, p);
 
-        if (nearSolid) {
-            vec3 outCol = (cell.y >= 3 && cell.y <= 5) ? vec3(0.018, 0.004, 0.008)
-                        : ((cell.y == 11) ? vec3(0.012, 0.045, 0.095)
-                        : ((cell.y >= 8 && cell.y <= 10) ? vec3(0.008, 0.014, 0.026)
-                        : ((cell.y == 6 && cell.x < 8) ? vec3(0.006, 0.003, 0.010) : vec3(0.008, 0.014, 0.026))));
-            cur.col = outCol;
-            cur.a   = 0.96;
-            cur.nxy = vec2(0.0, 0.0);
-            cur.em  = 0.0;
-            cur.tag = 0.0;
+        // Crisp automatic 1-pixel dark pixel-art outline around every silhouette!
+        if (cur.a < 0.5) {
+            bool nearSolid =
+                (dispatchCell(cell, p + vec2( 1.0,  0.0)).a > 0.5) ||
+                (dispatchCell(cell, p + vec2(-1.0,  0.0)).a > 0.5) ||
+                (dispatchCell(cell, p + vec2( 0.0,  1.0)).a > 0.5) ||
+                (dispatchCell(cell, p + vec2( 0.0, -1.0)).a > 0.5);
+
+            if (nearSolid) {
+                outCol = (cell.y >= 3 && cell.y <= 5) ? vec3(0.018, 0.004, 0.008)
+                       : ((cell.y == 11) ? vec3(0.012, 0.045, 0.095)
+                       : ((cell.y >= 8 && cell.y <= 10) ? vec3(0.008, 0.014, 0.026)
+                       : ((cell.y == 6 && cell.x < 8) ? vec3(0.006, 0.003, 0.010) : vec3(0.008, 0.014, 0.026))));
+                cur.col = outCol;
+                cur.a   = 0.96;
+                cur.nxy = vec2(0.0, 0.0);
+                cur.em  = 0.0;
+                cur.tag = 0.0;
+            }
         }
     }
 

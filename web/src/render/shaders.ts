@@ -52,6 +52,11 @@ const int EV_PICKUP_TREASURE  = 22;
 const int EV_PICKUP_ATTACK    = 23;
 const int EV_PICKUP_CONTROL   = 24;
 const int EV_PICKUP_TEMPO     = 25;
+const int EV_BOSS_SPAWN       = 26;
+const int EV_BOSS_IMPACT      = 27;
+const int EV_CASTIGO_SMITE    = 28;
+const int EV_BOSS_DEATH       = 29;
+const int EV_BOSS_SAFE_REVIVE = 30;
 
 const float kArenaW   = 960.0;
 const float kArenaH   = 540.0;
@@ -1737,12 +1742,247 @@ void main() {
 }
 `;
 
-// Pass 2 of Sprite Bake: ultra-fast 4-texel neighbor lookup for crisp 1-px dark pixel-art outline!
+// Dedicated 1024x256 Boss Atlas Baker: Band 0 (y=0..127) = IGNIS REX · Señor del Crisol
+export const SPRITE_BAKE_BOSS_CLASSIC_FS = `#version 300 es
+precision highp float;
+precision highp int;
+${SPRITE_BAKE_HELPERS}
+
+PixOut evalBossClassic(vec2 p, int pose) {
+  PixOut o = emptyPix();
+  bool isTele = (pose == 4 || pose == 5);
+  bool isAtk  = (pose == 6 || pose == 7);
+  float f = float(pose & 3) * 1.5707963;
+  float stride = isTele ? 0.0 : (isAtk ? 1.15 : sin(f));
+  float bob    = isTele ? (2.5 + float(pose - 4) * 2.0) : (isAtk ? -2.5 : abs(cos(f)) * 2.8);
+  float lean   = isTele ? -3.5 : (isAtk ? 7.5 : 1.5);
+
+  vec3 obsDark  = vec3(0.065, 0.058, 0.078);
+  vec3 obsPlate = vec3(0.165, 0.145, 0.185);
+  vec3 crimCloak= vec3(0.540, 0.032, 0.052);
+  vec3 crimDark = vec3(0.240, 0.014, 0.028);
+  vec3 goldTrim = vec3(0.840, 0.560, 0.110);
+  vec3 magmaHot = vec3(1.000, 0.520, 0.060);
+  vec3 coreWhite= vec3(1.000, 0.940, 0.620);
+
+  {
+    float capeSway = sin(f + p.y * 0.08) * 3.2 - lean * 0.6;
+    vec2 cp = p - vec2(-12.0 + capeSway * clamp((66.0 - p.y) / 60.0, 0.0, 1.0), 34.0 + bob * 0.5);
+    float dCape = sdEllipseApprox(cp, vec2(22.0 + (62.0 - p.y) * 0.14, 34.0));
+    if (p.y > 4.0 && p.y < 68.0 && dCape <= 0.0) {
+      bool hem = (p.y < 10.5);
+      bool fold = (sin(p.x * 0.35 + f) > 0.35);
+      paintShape(o, dCape, cp, vec2(24.0, 34.0), hem ? goldTrim : (fold ? crimCloak : crimDark), hem ? 0.18 : 0.0, hem ? 0.75 : 0.25);
+    }
+  }
+
+  float legSw = stride * 9.5;
+  vec2 hipL = vec2(-10.0 + lean * 0.3, 28.0 + bob);
+  vec2 hipR = vec2( 10.0 + lean * 0.3, 28.0 + bob);
+  vec2 footL = vec2(-13.0 - legSw, max(2.0, -stride * 4.5));
+  vec2 footR = vec2( 13.0 + legSw, max(2.0,  stride * 4.5));
+
+  paintSeg(o, p, hipL, mix(hipL, footL, 0.52), 7.8, obsDark,  0.0, 0.50);
+  paintSeg(o, p, mix(hipL, footL, 0.52), footL, 7.2, obsPlate, 0.0, 0.50);
+  paintShape(o, sdBox2D(p - (footL + vec2(3.0, 2.0)), vec2(8.5, 4.5)), p - footL, vec2(8.5, 4.5), goldTrim, 0.08, 0.75);
+
+  paintSeg(o, p, hipR, mix(hipR, footR, 0.52), 7.8, obsDark,  0.0, 0.50);
+  paintSeg(o, p, mix(hipR, footR, 0.52), footR, 7.2, obsPlate, 0.0, 0.50);
+  paintShape(o, sdBox2D(p - (footR + vec2(3.0, 2.0)), vec2(8.5, 4.5)), p - footR, vec2(8.5, 4.5), goldTrim, 0.08, 0.75);
+
+  vec2 waistC = vec2(lean * 0.45, 34.0 + bob);
+  paintShape(o, sdBox2D(p - (waistC + vec2(0.0, -5.0)), vec2(17.5, 8.0)), p - waistC, vec2(17.5, 8.0), crimDark, 0.0, 0.25);
+  paintShape(o, sdBox2D(p - waistC, vec2(19.0, 3.8)), p - waistC, vec2(19.0, 3.8), goldTrim, 0.15, 0.75);
+
+  vec2 torsoC = vec2(lean * 0.75, 53.0 + bob);
+  float dTorso = sdEllipseApprox(p - torsoC, vec2(21.5, 19.5));
+  paintShape(o, dTorso, p - torsoC, vec2(21.5, 19.5), obsPlate, 0.0, 0.50);
+  paintSeg(o, p, torsoC + vec2(-15.0,  6.0), torsoC + vec2(15.0,  6.0), 2.2, goldTrim, 0.12, 0.75);
+  paintSeg(o, p, torsoC + vec2(-12.0, -4.0), torsoC + vec2(12.0, -4.0), 2.0, goldTrim, 0.12, 0.75);
+  vec2 coreC = torsoC + vec2(2.5, 1.5);
+  float dCore = length(p - coreC);
+  float coreEm = isTele ? 1.00 : 0.88;
+  paintShape(o, dCore - 8.2, p - coreC, vec2(8.2, 8.2), goldTrim, 0.35, 0.75);
+  paintShape(o, dCore - 6.0, p - coreC, vec2(6.0, 6.0), magmaHot, coreEm, 1.00);
+  paintShape(o, dCore - 3.0, p - coreC, vec2(3.0, 3.0), coreWhite, 1.00, 1.00);
+
+  vec2 shL = torsoC + vec2(-21.0, 11.0);
+  vec2 shR = torsoC + vec2( 21.0, 11.0);
+  paintShape(o, sdEllipseApprox(p - shL, vec2(12.5, 9.5)), p - shL, vec2(12.5, 9.5), obsPlate, 0.0, 0.50);
+  paintShape(o, sdEllipseApprox(p - shL, vec2(12.8, 4.0)), p - shL, vec2(12.8, 4.0), goldTrim, 0.15, 0.75);
+  paintSeg(o, p, shL + vec2(-6.0, 5.0), shL + vec2(-14.0, 17.0), 2.8, goldTrim, 0.25, 0.75);
+
+  paintShape(o, sdEllipseApprox(p - shR, vec2(12.5, 9.5)), p - shR, vec2(12.5, 9.5), obsPlate, 0.0, 0.50);
+  paintShape(o, sdEllipseApprox(p - shR, vec2(12.8, 4.0)), p - shR, vec2(12.8, 4.0), goldTrim, 0.15, 0.75);
+  paintSeg(o, p, shR + vec2( 6.0, 5.0), shR + vec2( 14.0, 17.0), 2.8, goldTrim, 0.25, 0.75);
+
+  vec2 headC = torsoC + vec2(2.0, 24.5);
+  paintSeg(o, p, headC + vec2(-2.0, 11.0), headC + vec2(-18.0, 21.0 + sin(f) * 2.5), 5.2, crimCloak, 0.12, 0.25);
+  paintSeg(o, p, headC + vec2(-12.0, 17.0), headC + vec2(-24.0, 12.0), 3.6, magmaHot, 0.65, 1.00);
+  paintSeg(o, p, headC + vec2(-9.0, 6.0), headC + vec2(-22.0, 19.0), 3.4, obsDark, 0.0, 0.50);
+  paintSeg(o, p, headC + vec2(-18.0, 15.0), headC + vec2(-24.0, 26.0), 2.4, goldTrim, 0.35, 0.75);
+  paintSeg(o, p, headC + vec2( 9.0, 6.0), headC + vec2( 22.0, 19.0), 3.4, obsDark, 0.0, 0.50);
+  paintSeg(o, p, headC + vec2( 18.0, 15.0), headC + vec2( 24.0, 26.0), 2.4, goldTrim, 0.35, 0.75);
+  paintShape(o, sdEllipseApprox(p - headC, vec2(12.2, 13.0)), p - headC, vec2(12.2, 13.0), obsPlate, 0.0, 0.50);
+  paintShape(o, sdBox2D(p - (headC + vec2(2.0, -3.5)), vec2(9.5, 6.5)), p - headC, vec2(9.5, 6.5), obsDark, 0.0, 0.50);
+  paintSeg(o, p, headC + vec2(-10.5, 5.5), headC + vec2(10.5, 5.5), 2.2, goldTrim, 0.25, 0.75);
+  paintSeg(o, p, headC + vec2(-2.0, 1.0), headC + vec2(9.5, 1.5), 2.0, magmaHot, 1.00, 1.00);
+  paintSeg(o, p, headC + vec2( 0.0, 1.2), headC + vec2(7.5, 1.4), 1.0, coreWhite, 1.00, 1.00);
+
+  vec2 handR = isTele ? (torsoC + vec2(16.0, 24.0))
+             : (isAtk ? (torsoC + vec2(32.0, -2.0)) : (torsoC + vec2(24.0, -2.0 + sin(f) * 3.0)));
+  paintSeg(o, p, shR, handR, 5.5, obsPlate, 0.0, 0.50);
+  paintShape(o, length(p - handR) - 5.2, p - handR, vec2(5.2, 5.2), goldTrim, 0.12, 0.75);
+
+  vec2 hDir = isTele ? normalize(vec2(0.25, 0.96))
+            : (isAtk ? normalize(vec2(0.98, -0.15)) : normalize(vec2(0.68, 0.72)));
+  vec2 hPerp = vec2(-hDir.y, hDir.x);
+  paintSeg(o, p, handR - hDir * 30.0, handR + hDir * 44.0, 2.5, obsDark, 0.0, 0.50);
+  paintSeg(o, p, handR + hDir * 24.0, handR + hDir * 30.0, 3.6, goldTrim, 0.25, 0.75);
+  vec2 tipPos = handR + hDir * 54.0;
+  paintSeg(o, p, handR + hDir * 30.0, tipPos, 4.4, magmaHot, 0.95, 1.00);
+  paintSeg(o, p, handR + hDir * 34.0, tipPos, 2.0, coreWhite, 1.00, 1.00);
+  vec2 axeC = handR + hDir * 36.0 + hPerp * 9.5;
+  paintShape(o, sdEllipseApprox(p - axeC, vec2(9.0, 6.0)), p - axeC, vec2(9.0, 6.0), magmaHot, 0.90, 1.00);
+  paintShape(o, sdEllipseApprox(p - (axeC - hPerp * 3.0), vec2(6.5, 3.5)), p - axeC, vec2(6.5, 3.5), goldTrim, 0.35, 0.75);
+  return o;
+}
+
+void main() {
+  ivec2 coord = ivec2(gl_FragCoord.xy);
+  int pose = coord.x / 128;
+  ivec2 local = ivec2(coord.x - pose * 128, coord.y);
+  vec2 p = vec2(float(local.x) - 64.0, float(local.y) - 14.0);
+  PixOut cur = evalBossClassic(p, pose);
+  outAlbedo = vec4(sqrt(clamp(cur.col, vec3(0.0), vec3(1.0))), cur.a);
+  outNormal = vec4(cur.nxy * 0.5 + 0.5, clamp(cur.em, 0.0, 1.0), clamp(cur.tag, 0.0, 1.0));
+}
+`;
+
+// Dedicated 1024x256 Boss Atlas Baker: Band 1 (y=128..255) = VOLT-REX MK.IX · Mecha-Gallo Tesla
+export const SPRITE_BAKE_BOSS_ELECTRO_FS = `#version 300 es
+precision highp float;
+precision highp int;
+${SPRITE_BAKE_HELPERS}
+
+PixOut evalBossElectro(vec2 p, int pose) {
+  PixOut o = emptyPix();
+  bool isTele = (pose == 4 || pose == 5);
+  bool isAtk  = (pose == 6 || pose == 7);
+  float f = float(pose & 3) * 1.5707963;
+  float stride = isTele ? 0.0 : (isAtk ? 0.5 : sin(f));
+  float bob    = isTele ? -3.0 : (isAtk ? 2.5 : abs(cos(f)) * 3.2);
+
+  vec3 steelDk  = vec3(0.11, 0.14, 0.19);
+  vec3 steelMd  = vec3(0.32, 0.37, 0.44);
+  vec3 steelHi  = vec3(0.62, 0.68, 0.75);
+  vec3 hazYel   = vec3(0.88, 0.64, 0.06);
+  vec3 copperC  = vec3(0.74, 0.34, 0.10);
+  vec3 cyanArc  = vec3(0.18, 0.92, 1.00);
+  vec3 whiteArc = vec3(0.95, 0.99, 1.00);
+  vec3 visorRed = vec3(1.00, 0.12, 0.16);
+
+  vec2 bodyC = vec2(-2.0, 44.0 + bob);
+  for (int t = 0; t < 3; ++t) {
+    float ang = 2.45 + float(t) * 0.28 + (isTele ? 0.15 : 0.0);
+    vec2 t0 = bodyC + vec2(-18.0, 4.0 + float(t) * 4.5);
+    vec2 t1 = t0 + vec2(cos(ang) * 26.0, sin(ang) * 26.0);
+    paintSeg(o, p, t0, t1, 4.2 - float(t) * 0.5, (t == 1) ? hazYel : steelMd, 0.0, 0.50);
+    paintSeg(o, p, mix(t0, t1, 0.65), t1, 2.2, cyanArc, (isTele || isAtk) ? 0.95 : 0.55, 1.00);
+  }
+
+  float legSw = stride * 10.5;
+  vec2 hipL = vec2(-11.0, 27.0 + bob);
+  vec2 hipR = vec2(  9.0, 27.0 + bob);
+  vec2 kneeL = vec2(-16.0 - legSw * 0.4, 15.0 + bob * 0.4);
+  vec2 kneeR = vec2(  4.0 + legSw * 0.4, 15.0 + bob * 0.4);
+  vec2 footL = vec2(-12.0 - legSw, max(2.0, -stride * 4.5));
+  vec2 footR = vec2( 12.0 + legSw, max(2.0,  stride * 4.5));
+
+  paintSeg(o, p, hipL, kneeL, 6.2, steelDk, 0.0, 0.50);
+  paintSeg(o, p, kneeL, footL, 5.0, hazYel, 0.0, 0.75);
+  paintSeg(o, p, footL + vec2(-7.0, 0.5), footL + vec2(11.0, 0.5), 3.2, steelHi, 0.0, 0.50);
+
+  paintSeg(o, p, hipR, kneeR, 6.2, steelDk, 0.0, 0.50);
+  paintSeg(o, p, kneeR, footR, 5.0, hazYel, 0.0, 0.75);
+  paintSeg(o, p, footR + vec2(-7.0, 0.5), footR + vec2(11.0, 0.5), 3.2, steelHi, 0.0, 0.50);
+
+  for (int side = -1; side <= 1; side += 2) {
+    vec2 cBase = bodyC + vec2(float(side) * 24.0, 12.0);
+    vec2 cTop  = cBase + vec2(float(side) * 7.0, 28.0);
+    paintSeg(o, p, cBase, cTop, 5.2, copperC, 0.0, 0.50);
+    for (int r = 0; r < 4; ++r) {
+      vec2 rp = mix(cBase + vec2(0.0, 4.0), cTop - vec2(0.0, 4.0), float(r) / 3.0);
+      paintShape(o, sdBox2D(p - rp, vec2(8.2, 2.0)), p - rp, vec2(8.2, 2.0), steelHi, 0.05, 0.50);
+    }
+    float orbR = (isTele || isAtk) ? 8.2 : 6.4;
+    paintShape(o, length(p - cTop) - orbR, p - cTop, vec2(orbR, orbR), cyanArc, (isTele || isAtk) ? 1.00 : 0.80, 1.00);
+    paintShape(o, length(p - cTop) - orbR * 0.50, p - cTop, vec2(orbR * 0.5, orbR * 0.5), whiteArc, 1.00, 1.00);
+  }
+
+  float dBody = sdEllipseApprox(p - bodyC, vec2(27.0, 22.0));
+  paintShape(o, dBody, p - bodyC, vec2(27.0, 22.0), steelMd, 0.0, 0.50);
+  vec2 bellyC = bodyC + vec2(6.0, -5.0);
+  if (sdEllipseApprox(p - bellyC, vec2(17.5, 13.0)) <= 0.0) {
+    float stripe = step(0.45, fract((p.x + p.y) * 0.14));
+    paintShape(o, -1.0, p - bellyC, vec2(17.5, 13.0), (stripe > 0.5) ? hazYel : steelDk, 0.0, 0.75);
+  }
+  vec2 reactC = bodyC + vec2(10.0, 4.0);
+  float dRe = length(p - reactC);
+  paintShape(o, dRe - 9.0, p - reactC, vec2(9.0, 9.0), steelDk, 0.0, 0.50);
+  paintShape(o, dRe - 6.8, p - reactC, vec2(6.8, 6.8), cyanArc, (isTele || isAtk) ? 1.00 : 0.85, 1.00);
+  paintShape(o, dRe - 3.4, p - reactC, vec2(3.4, 3.4), whiteArc, 1.00, 1.00);
+
+  vec2 wingC = bodyC + vec2(-8.0, 1.0 + (isTele ? 5.0 : sin(f) * 2.5));
+  paintShape(o, sdEllipseApprox(p - wingC, vec2(15.5, 11.0)), p - wingC, vec2(15.5, 11.0), steelHi, 0.0, 0.50);
+  paintSeg(o, p, wingC + vec2(-10.0, -2.0), wingC + vec2(10.0, 2.0), 2.2, cyanArc, 0.80, 1.00);
+
+  vec2 headC = bodyC + vec2(15.0, 27.0 + (isAtk ? 2.5 : 0.0));
+  paintSeg(o, p, bodyC + vec2(10.0, 14.0), headC + vec2(-3.0, -6.0), 9.5, steelDk, 0.0, 0.50);
+  paintSeg(o, p, bodyC + vec2(11.0, 14.0), headC + vec2(-1.0, -5.0), 5.0, hazYel, 0.0, 0.75);
+
+  paintSeg(o, p, headC + vec2(-6.0, 9.0), headC + vec2(-11.0, 22.0), 3.5, visorRed, 0.90, 1.00);
+  paintSeg(o, p, headC + vec2( 0.0, 11.0), headC + vec2(  1.0, 25.0), 4.0, visorRed, 0.95, 1.00);
+  paintSeg(o, p, headC + vec2( 6.0, 9.0), headC + vec2( 11.0, 20.0), 3.2, visorRed, 0.90, 1.00);
+  paintShape(o, sdEllipseApprox(p - (headC + vec2(10.0, -10.5)), vec2(4.2, 5.5)), p - headC, vec2(4.2, 5.5), visorRed, 0.65, 1.00);
+  paintShape(o, sdEllipseApprox(p - headC, vec2(13.5, 12.2)), p - headC, vec2(13.5, 12.2), steelHi, 0.0, 0.50);
+
+  if (isTele || isAtk) {
+    paintSeg(o, p, headC + vec2(11.0,  2.5), headC + vec2(27.0,  8.0), 3.2, hazYel, 0.15, 0.75);
+    paintSeg(o, p, headC + vec2(11.0, -3.5), headC + vec2(26.0, -9.5), 2.8, hazYel, 0.15, 0.75);
+    vec2 mouthC = headC + vec2(19.0, -0.5);
+    paintShape(o, length(p - mouthC) - 5.2, p - mouthC, vec2(5.2, 5.2), cyanArc, 1.00, 1.00);
+    paintShape(o, length(p - mouthC) - 2.6, p - mouthC, vec2(2.6, 2.6), whiteArc, 1.00, 1.00);
+  } else {
+    paintSeg(o, p, headC + vec2(11.0,  1.5), headC + vec2(27.0, -1.5), 3.6, hazYel, 0.10, 0.75);
+    paintSeg(o, p, headC + vec2(11.0, -3.0), headC + vec2(23.0, -3.5), 2.4, copperC, 0.0, 0.50);
+  }
+
+  vec2 eyeC = headC + vec2(5.5, 2.5);
+  paintShape(o, sdBox2D(p - eyeC, vec2(6.5, 3.2)), p - eyeC, vec2(6.5, 3.2), steelDk, 0.0, 0.50);
+  paintSeg(o, p, eyeC + vec2(-4.5, 0.0), eyeC + vec2(5.0, 0.5), 2.1, visorRed, 1.00, 1.00);
+  paintShape(o, length(p - (eyeC + vec2(2.5, 0.3))) - 1.5, p - eyeC, vec2(1.5, 1.5), whiteArc, 1.00, 1.00);
+  return o;
+}
+
+void main() {
+  ivec2 coord = ivec2(gl_FragCoord.xy);
+  int pose = coord.x / 128;
+  ivec2 local = ivec2(coord.x - pose * 128, coord.y - 128);
+  vec2 p = vec2(float(local.x) - 64.0, float(local.y) - 14.0);
+  PixOut cur = evalBossElectro(p, pose);
+  outAlbedo = vec4(sqrt(clamp(cur.col, vec3(0.0), vec3(1.0))), cur.a);
+  outNormal = vec4(cur.nxy * 0.5 + 0.5, clamp(cur.em, 0.0, 1.0), clamp(cur.tag, 0.0, 1.0));
+}
+`;
+
+// Pass 2 of Sprite Bake: ultra-fast neighbor lookup for crisp dark pixel-art outline!
 export const SPRITE_OUTLINE_FS = `#version 300 es
 precision highp float;
 precision highp int;
 uniform sampler2D uRawAlbedo;
 uniform int uIsChickenAtlas;
+uniform int uCellSize;
 out vec4 outAlbedo;
 
 void main() {
@@ -1752,20 +1992,28 @@ void main() {
     outAlbedo = cur;
     return;
   }
-  ivec2 cell = coord / 64;
-  ivec2 lo = cell * 64;
-  ivec2 hi = lo + ivec2(63);
+  int cs = max(uCellSize, 64);
+  ivec2 cell = coord / cs;
+  ivec2 lo = cell * cs;
+  ivec2 hi = lo + ivec2(cs - 1);
   bool nearSolid =
     (texelFetch(uRawAlbedo, clamp(coord + ivec2( 1,  0), lo, hi), 0).a > 0.5) ||
     (texelFetch(uRawAlbedo, clamp(coord + ivec2(-1,  0), lo, hi), 0).a > 0.5) ||
     (texelFetch(uRawAlbedo, clamp(coord + ivec2( 0,  1), lo, hi), 0).a > 0.5) ||
     (texelFetch(uRawAlbedo, clamp(coord + ivec2( 0, -1), lo, hi), 0).a > 0.5);
+  if (!nearSolid && cs >= 128) {
+    nearSolid =
+      (texelFetch(uRawAlbedo, clamp(coord + ivec2( 1,  1), lo, hi), 0).a > 0.5) ||
+      (texelFetch(uRawAlbedo, clamp(coord + ivec2(-1, -1), lo, hi), 0).a > 0.5);
+  }
   if (nearSolid) {
-    vec3 outCol = (uIsChickenAtlas != 0)
-      ? ((cell.y == 3) ? vec3(0.012, 0.045, 0.080) : vec3(0.008, 0.012, 0.020))
-      : ((cell.y >= 3 && cell.y <= 5) ? vec3(0.018, 0.004, 0.008)
-         : ((cell.y == 6 && cell.x < 8) ? vec3(0.006, 0.003, 0.010) : vec3(0.008, 0.014, 0.026)));
-    outAlbedo = vec4(sqrt(outCol), 0.96);
+    vec3 outCol = (uIsChickenAtlas == 2)
+      ? ((cell.y == 0) ? vec3(0.018, 0.004, 0.008) : vec3(0.008, 0.014, 0.026))
+      : ((uIsChickenAtlas == 1)
+        ? ((cell.y == 3) ? vec3(0.012, 0.045, 0.080) : vec3(0.008, 0.012, 0.020))
+        : ((cell.y >= 3 && cell.y <= 5) ? vec3(0.018, 0.004, 0.008)
+           : ((cell.y == 6 && cell.x < 8) ? vec3(0.006, 0.003, 0.010) : vec3(0.008, 0.014, 0.026))));
+    outAlbedo = vec4(sqrt(outCol), (cs >= 128) ? 0.98 : 0.96);
   } else {
     outAlbedo = vec4(0.0);
   }
@@ -1946,6 +2194,17 @@ void main() {
         vec2 frad = (fd > 1e-4) ? (fc / fd) : eDir;
         vec2 ftang = vec2(-frad.y, frad.x);
         vel += (frad * 30.0 * fring + ftang * 14.0 * fg) * str * fluidScale;
+      }
+    } else if (kind == EV_BOSS_SPAWN || kind == EV_BOSS_DEATH || kind == EV_CASTIGO_SMITE || kind == EV_BOSS_IMPACT) {
+      float ring = exp(-pow((distC - r * 0.58) / (r * 0.30), 2.0));
+      float softEdge = smoothstep(r * 2.4, r * 0.35, distC);
+      vel += radial * 36.0 * (g + ring * 0.85) * softEdge * str * fluidScale;
+    } else if (kind == EV_BOSS_SAFE_REVIVE) {
+      float fd = length(arenaPos - curP);
+      if (fd < r * 2.0) {
+        float fring = exp(-pow((fd - r * 0.55) / (r * 0.28), 2.0));
+        vec2 frad = (fd > 1e-4) ? ((arenaPos - curP) / fd) : eDir;
+        vel += frad * 26.0 * fring * str * fluidScale;
       }
     } else if (kind == EV_FOOTSTEP) {
       vel += (eDir * 8.0 + radial * 9.5) * g * str * fluidScale;
@@ -2145,6 +2404,28 @@ void main() {
         float fring = exp(-pow((fd - r * 0.55) / (r * 0.28), 2.0));
         dye.rgb += vec3(2.2, 1.95, 0.32) * (fg + fring * 0.80) * str;
         dye.a   += 1.35 * (fg + fring * 0.55) * str;
+      }
+    } else if (kind == EV_BOSS_SPAWN || kind == EV_BOSS_IMPACT) {
+      float ring = exp(-pow((distC - r * 0.56) / (r * 0.32), 2.0));
+      float softEdge = smoothstep(r * 2.4, r * 0.35, distC);
+      vec3 bCol = (uGameMode == 1) ? vec3(0.28, 1.45, 2.65) : vec3(2.25, 0.48, 0.10);
+      float smokeScale = (uGameMode == 1) ? 0.08 : 0.72;
+      dye.rgb += bCol * (g * 0.55 + ring * 0.75) * softEdge * str * 0.55;
+      dye.a   += (g * 0.40 + ring * 0.50) * softEdge * str * smokeScale;
+    } else if (kind == EV_CASTIGO_SMITE || kind == EV_BOSS_DEATH) {
+      float ring = exp(-pow((distC - r * 0.62) / (r * 0.30), 2.0));
+      float softEdge = smoothstep(r * 2.4, r * 0.35, distC);
+      vec3 sCol = (uGameMode == 1) ? vec3(0.45, 1.85, 3.10) : vec3(2.65, 2.05, 0.45);
+      float smokeScale = (uGameMode == 1) ? 0.10 : 0.85;
+      dye.rgb += sCol * (g * 0.70 + ring * 0.90) * softEdge * str * 0.72;
+      dye.a   += (g * 0.50 + ring * 0.65) * softEdge * str * smokeScale;
+    } else if (kind == EV_BOSS_SAFE_REVIVE) {
+      float fd = length(arenaPos - curP);
+      if (fd < r * 2.0) {
+        float fg = exp(-(fd * fd) / (2.0 * (r * 0.45) * (r * 0.45)));
+        float fring = exp(-pow((fd - r * 0.55) / (r * 0.26), 2.0));
+        dye.rgb += vec3(0.32, 1.65, 2.85) * (fg + fring * 0.75) * str * 0.55;
+        dye.a   += 0.35 * (fg + fring * 0.45) * str;
       }
     } else if (kind == EV_FOOTSTEP) {
       dye.rgb += vec3(0.10, 0.09, 0.08) * g * str;
@@ -2567,6 +2848,20 @@ uniform float uHeartGrabAlpha;
 uniform int uHasHeart;
 uniform vec2 uHeartPos;
 uniform float uHeartRadius;
+
+// Boss & Castigo [F] Tactical Telegraphs / Range Circle / Smite Beam
+uniform int uBossActive;
+uniform vec2 uBossPos;
+uniform vec2 uPlayerPos;
+uniform float uBossExecuteReady;
+uniform float uCastigoRange;
+uniform float uCastigoDenyAlpha;
+uniform vec2 uCastigoBeamPos;
+uniform float uCastigoBeamAlpha;
+
+uniform int uBossHazCount;
+uniform vec4 uBossHazPosDir[12]; // xy = pos, zw = dir
+uniform vec4 uBossHazMeta[12];   // x = radius, y = prog (<1 tele, >=1 live), z = kind + electro*8, w = length
 
 // CPU-packed dynamic point lights (flat 12-iter branchless loop!)
 uniform int uLightCount;
@@ -3199,12 +3494,12 @@ void main() {
       if (i >= uCharCount) break;
       vec2 ep = uCharPos[i].xy;
       int cKind = int(uCharMeta[i].z + 0.5);
-      float shScale = (cKind == 8) ? clamp(uCharMeta[i].x / 13.5, 0.50, 1.05) : 1.0;
+      float shScale = (cKind == 10) ? 2.25 : ((cKind == 8) ? clamp(uCharMeta[i].x / 13.5, 0.50, 1.05) : 1.0);
       vec2 dd = groundArena - (ep + vec2(6.0, 5.0) * shScale);
-      if (abs(dd.x) < 28.0 && abs(dd.y) < 24.0) {
+      if (abs(dd.x) < 28.0 * shScale && abs(dd.y) < 24.0 * shScale) {
         vec2 shD = vec2(dot(dd, vec2(0.78, 0.62)) / (15.5 * shScale), dot(dd, vec2(-0.62, 0.78)) / (8.5 * shScale));
         float sh = smoothstep(1.12, 0.32, length(shD));
-        entShadow = min(entShadow, 1.0 - sh * ((cKind == 8) ? 0.52 : 0.62));
+        entShadow = min(entShadow, 1.0 - sh * ((cKind == 8) ? 0.52 : ((cKind == 10) ? 0.72 : 0.62)));
       }
       int cFlags = int(uCharMeta[i].w + 0.5);
       if (cKind == 1 && (cFlags & 256) != 0) {
@@ -3234,6 +3529,105 @@ void main() {
     if (wadeRipple > 0.01) {
       hdr += vec3(0.45, 0.92, 1.05) * wadeRipple * 0.75;
       bloomMask = max(bloomMask, wadeRipple * 0.28);
+    }
+
+    // --- Boss Tactical Telegraphs & Danger Zones (Nidalee-Q AimSight, Circles, Thin Lines/Rails) ---
+    for (int hi = 0; hi < 12; ++hi) {
+      if (hi >= uBossHazCount) break;
+      vec2 hzPos = uBossHazPosDir[hi].xy;
+      vec2 hzDir = uBossHazPosDir[hi].zw;
+      float hzRad = uBossHazMeta[hi].x;
+      float prog  = uBossHazMeta[hi].y;
+      int hzFlags = int(uBossHazMeta[hi].z + 0.5);
+      int hzKind  = hzFlags & 7;
+      bool isElec = (hzFlags & 8) != 0;
+      float hzLen = uBossHazMeta[hi].w;
+      bool isLive = (prog >= 1.0);
+      float liveT = clamp(prog - 1.0, 0.0, 1.0);
+
+      if (hzKind == 0) {
+        float d = length(groundArena - hzPos);
+        if (d < hzRad + 6.0) {
+          vec3 warnCol = isElec ? vec3(0.22, 1.45, 2.55) : vec3(2.20, 0.36, 0.14);
+          vec3 hotCol  = isElec ? vec3(1.85, 2.65, 3.20) : vec3(2.95, 1.85, 0.42);
+          if (!isLive) {
+            float outerRing = smoothstep(3.0, 0.0, abs(d - hzRad));
+            float fillR = hzRad * clamp(prog, 0.0, 1.0);
+            float innerEdge = smoothstep(3.2, 0.0, abs(d - fillR));
+            float tint = smoothstep(hzRad, 0.0, d) * (0.14 + 0.24 * prog);
+            float innerFill = smoothstep(fillR + 2.0, fillR - 3.0, d) * 0.22 * prog;
+            float urgent = (prog > 0.78) ? (0.75 + 0.25 * sin(uTime * 48.0)) : 1.0;
+            hdr = mix(hdr, vec3(0.02, 0.01, 0.02), tint * 0.55);
+            hdr += mix(warnCol, hotCol, innerEdge * 0.65) * (outerRing * 1.15 + innerEdge * 1.10 + innerFill) * urgent;
+            bloomMask = max(bloomMask, clamp((outerRing + innerEdge) * 0.75, 0.0, 1.0));
+          } else {
+            float fade = 1.0 - liveT;
+            float blast = smoothstep(hzRad * 1.08, 0.0, d) * fade;
+            float ring  = smoothstep(6.0, 0.0, abs(d - hzRad * (0.65 + 0.45 * liveT))) * fade;
+            hdr += mix(warnCol, hotCol, blast) * (blast * 1.65 + ring * 1.45);
+            bloomMask = max(bloomMask, clamp((blast + ring) * 0.92, 0.0, 1.0));
+          }
+        }
+      } else if (hzKind == 1) {
+        vec2 rel = groundArena - hzPos;
+        float along  = dot(rel, hzDir);
+        float across = abs(dot(rel, vec2(-hzDir.y, hzDir.x)));
+        if (along >= -6.0 && along <= hzLen + 8.0 && across <= hzRad + 5.0) {
+          float inBox = smoothstep(hzRad + 2.0, hzRad - 2.0, across)
+                      * smoothstep(-4.0, 4.0, along) * smoothstep(hzLen + 4.0, hzLen - 4.0, along);
+          float border = smoothstep(3.0, 0.0, abs(across - hzRad)) * step(0.0, along) * step(along, hzLen);
+          float chev = smoothstep(0.65, 0.95, sin((along - across * 0.85) * 0.22 - uTime * 16.0));
+          if (!isLive) {
+            float pFill = smoothstep(hzLen * prog + 12.0, hzLen * prog - 12.0, along);
+            hdr = mix(hdr, vec3(0.05, 0.01, 0.01), inBox * 0.35);
+            hdr += vec3(2.35, 0.28, 0.12) * (border * 1.35 + inBox * (0.16 + 0.22 * pFill + 0.32 * chev));
+            bloomMask = max(bloomMask, clamp(border * 0.80 + chev * inBox * 0.35, 0.0, 1.0));
+          } else {
+            float fade = 1.0 - liveT;
+            hdr += vec3(2.75, 0.85, 0.18) * (inBox * 0.95 + border * 1.20) * fade;
+            bloomMask = max(bloomMask, clamp(inBox * fade * 0.85, 0.0, 1.0));
+          }
+        }
+      } else if (hzKind == 2) {
+        vec2 rel = groundArena - hzPos;
+        float along  = dot(rel, hzDir);
+        float across = abs(dot(rel, vec2(-hzDir.y, hzDir.x)));
+        if (along >= 12.0 && along <= hzLen && across <= hzRad * 2.6) {
+          if (!isLive) {
+            float wWarn = mix(hzRad * 1.35, hzRad * 0.72, clamp(prog, 0.0, 1.0));
+            float rail  = smoothstep(2.6, 0.0, abs(across - wWarn));
+            float mid   = smoothstep(wWarn, 0.0, across) * (0.14 + 0.24 * prog);
+            float pulse = 0.70 + 0.30 * sin(uTime * 36.0);
+            vec3 cW = mix(vec3(0.20, 1.45, 2.55), vec3(2.65, 2.10, 0.35), smoothstep(0.65, 1.0, prog));
+            hdr += cW * (rail * 1.15 + mid) * pulse;
+            bloomMask = max(bloomMask, clamp(rail * 0.72, 0.0, 1.0));
+          } else {
+            float tick = floor(uTime * 38.0);
+            float zig  = (valueNoise(vec2(along * 0.12 + tick * 2.3, float(hi) * 1.7)) - 0.5) * 4.5;
+            float dBeam = abs(dot(rel, vec2(-hzDir.y, hzDir.x)) - zig);
+            float core  = smoothstep(hzRad * 0.58, 0.0, dBeam);
+            float body  = smoothstep(hzRad * 1.25, hzRad * 0.25, dBeam);
+            float halo  = exp(-(across * across) / (hzRad * hzRad * 2.1));
+            float strobe = 0.82 + 0.18 * sin(uTime * 95.0);
+            vec3 beamC = mix(vec3(0.18, 1.55, 3.10), vec3(2.95, 3.35, 3.70), core);
+            hdr += beamC * (core * 2.25 + body * 1.10 + halo * 0.45) * strobe;
+            bloomMask = max(bloomMask, clamp(core + body * 0.75, 0.0, 1.0));
+          }
+        }
+      } else if (hzKind == 3) {
+        vec2 rel = groundArena - hzPos;
+        float along  = dot(rel, hzDir);
+        float across = abs(dot(rel, vec2(-hzDir.y, hzDir.x)));
+        if (along >= 16.0 && along <= hzLen && across <= 10.0) {
+          float fadeLen = smoothstep(hzLen, hzLen * 0.28, along);
+          float dash = 0.55 + 0.45 * smoothstep(-0.2, 0.4, sin(along * 0.22 - uTime * 24.0));
+          float lineCore = smoothstep(2.4, 0.0, across) * (0.45 + 0.55 * prog);
+          float lineHalo = smoothstep(7.5, 0.0, across) * 0.22 * prog;
+          vec3 sCol = isElec ? vec3(0.32, 1.85, 2.95) : vec3(2.45, 1.35, 0.28);
+          hdr += sCol * (lineCore + lineHalo) * fadeLen * dash;
+          bloomMask = max(bloomMask, clamp(lineCore * fadeLen * 0.65, 0.0, 1.0));
+        }
+      }
     }
 
     if (uMoveMarkerAlpha > 0.01) {
@@ -3405,6 +3799,41 @@ void main() {
     hdr = clampGroundLuminance(outAlb * woodsLight);
   }
 
+  // Castigo [F] Acceptable Range Circle around Boss (seamless across interior + outer border!)
+  if (!hitVoxel && uBossActive != 0 && (uBossExecuteReady > 0.5 || uCastigoDenyAlpha > 0.02)) {
+    vec2 dB = groundArena - uBossPos;
+    float rB = length(dB);
+    float dRing = abs(rB - uCastigoRange);
+    bool inRange = (length(uPlayerPos - uBossPos) <= uCastigoRange);
+    float ang = atan(dB.y, dB.x);
+
+    if (uBossExecuteReady > 0.5) {
+      if (dRing < 10.0) {
+        float dash = inRange ? 1.0 : smoothstep(-0.15, 0.25, sin(ang * 24.0 - uTime * 3.8));
+        float pulse = 0.82 + 0.25 * sin(uTime * (inRange ? 14.0 : 7.0));
+        float ringCore = smoothstep(3.2, 0.0, dRing) * dash;
+        float ringGlow = exp(-(dRing * dRing) / 22.0) * dash * 0.55;
+        vec3 cRange = inRange
+          ? mix(vec3(2.45, 2.05, 0.42), vec3(3.15, 3.00, 2.15), ringCore)
+          : mix(vec3(2.15, 1.15, 0.18), vec3(2.85, 0.45, 0.22), uCastigoDenyAlpha);
+        hdr += cRange * (ringCore * 1.35 + ringGlow) * pulse;
+        bloomMask = max(bloomMask, clamp(ringCore * 0.85, 0.0, 1.0));
+      }
+      float dFoot = abs(rB - 46.0);
+      if (dFoot < 5.0) {
+        float fRing = smoothstep(3.0, 0.0, dFoot);
+        vec3 cLock = inRange ? vec3(2.85, 2.35, 0.52) : vec3(2.20, 0.72, 0.18);
+        hdr += cLock * fRing * (0.85 + 0.30 * sin(uTime * 12.0));
+        bloomMask = max(bloomMask, fRing * 0.85);
+      }
+    } else if (dRing < 6.0 && uCastigoDenyAlpha > 0.02) {
+      float dash = smoothstep(0.0, 0.3, sin(ang * 24.0));
+      float rLine = smoothstep(2.4, 0.0, dRing) * dash * uCastigoDenyAlpha;
+      hdr += vec3(2.15, 0.55, 0.25) * rLine;
+      bloomMask = max(bloomMask, rLine * 0.55);
+    }
+  }
+
   vec4 plumeDye = vec4(0.0);
   {
     vec2 plumeSuv = vec2(suv.x, suv.y + (9.5 / kArenaH) * (kCamLiftZ * baseInvD));
@@ -3446,6 +3875,31 @@ void main() {
     }
   }
 
+  // Colossal Sky-to-Ground CASTIGO [F] True-Damage Smite Pillar!
+  if (uCastigoBeamAlpha > 0.01) {
+    float a = uCastigoBeamAlpha;
+    float cInvD;
+    vec2 cBaseUv = projectArenaToScreenUv(uCastigoBeamPos, 2.0, cInvD);
+    float dx = (suv.x - cBaseUv.x) * kArenaW / (kCamScaleX * cInvD);
+    float dz = (cBaseUv.y - suv.y) * kArenaH / (kCamLiftZ * cInvD);
+    if (dz > -18.0 && dz < 560.0 && abs(dx) < 88.0) {
+      float tick = floor(uTime * 38.0);
+      float jag = (valueNoise(vec2(dz * 0.065 + tick * 1.9, 5.3)) - 0.5) * 14.0 * a;
+      float adx = abs(dx - jag * 0.55);
+      float colW = mix(14.0, 44.0, pow(a, 0.65));
+      float core = smoothstep(colW * 0.36, 0.0, adx);
+      float body = exp(-(adx * adx) / (colW * colW * 0.55));
+      float bolt = smoothstep(3.8, 0.0, abs(dx - jag * 1.35)) * step(0.0, dz);
+      float vFade = smoothstep(-18.0, 6.0, dz);
+      vec3 cOuter = (uGameMode == 1) ? vec3(0.32, 1.95, 3.35) : vec3(2.65, 1.85, 0.32);
+      vec3 cInner = vec3(3.40, 3.32, 2.75);
+      vec3 smiteC = mix(cOuter, cInner, clamp(core + bolt * 0.65, 0.0, 1.0));
+      float m = (core * 2.15 + body * 1.05 + bolt * 1.85) * a * vFade;
+      hdr += smiteC * m;
+      bloomMask = max(bloomMask, clamp(m * 0.75, 0.0, 1.0));
+    }
+  }
+
   gl_FragDepth = hitVoxel ? clamp((hitArena.y + 250.0) / 1000.0, 0.01, 0.98) : 0.99;
   outHdr = vec4(max(hdr, vec3(0.0)) * uHdrEncodeScale, clamp(bloomMask, 0.0, 1.0));
 }
@@ -3480,14 +3934,17 @@ void main() {
   int kind = int(uEntMeta.z + 0.5);
   int flags = int(uEntMeta.w + 0.5);
   vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? 0.0 : 1.0);
-  float halfX = (kind == 6) ? 18.5 : ((kind == 8) ? (uEntMeta.x + 3.5) : 34.5);
-  float minZ  = (kind == 6) ? -4.5 : ((kind == 8) ? -(uEntMeta.x + 3.5) : -6.5);
-  float maxZ  = (kind == 6) ? 38.5 : ((kind == 8) ?  (uEntMeta.x + 3.5) : 50.5);
+  float halfX = (kind == 10) ? 58.0 : ((kind == 6) ? 18.5 : ((kind == 8) ? (uEntMeta.x + 3.5) : 34.5));
+  float minZ  = (kind == 10) ? -12.0 : ((kind == 6) ? -4.5 : ((kind == 8) ? -(uEntMeta.x + 3.5) : -6.5));
+  float maxZ  = (kind == 10) ? 98.0 : ((kind == 6) ? 38.5 : ((kind == 8) ?  (uEntMeta.x + 3.5) : 50.5));
   float lx = corner.x * halfX;
   float lz = mix(minZ, maxZ, corner.y);
 
   float baseZ = 0.0;
-  if (kind == 5) {
+  if (kind == 10) {
+    int bState = (flags >> 2) & 7;
+    baseZ = (bState == 0) ? max(0.0, (1.0 - min(uEntMeta.y * 0.25, 1.0)) * 22.0) : 0.0;
+  } else if (kind == 5) {
     baseZ = 6.0 + sin(uTime * 5.2) * 3.8;
   } else if (kind == 8) {
     int pk = (flags >> 2) & 15;
@@ -3621,6 +4078,15 @@ vec2 atlasUvAA(ivec2 cell, vec2 localTexel, float invD) {
   return (vec2(cell * 64) + pix) / vec2(1024.0, max(uAtlasHeight, 256.0));
 }
 
+vec2 atlasBossUvAA(int band, int pose, vec2 localTexel, float invD) {
+  float w = kArenaW / (uSimDim.x * invD) * 0.72;
+  vec2 fl = floor(localTexel + 0.5);
+  vec2 fr = fract(localTexel + 0.5);
+  fr = smoothstep(vec2(0.5 - 0.5 * w), vec2(0.5 + 0.5 * w), fr);
+  vec2 pix = clamp(fl + fr - 0.5, vec2(0.5), vec2(127.5));
+  return (vec2(float(pose * 128), float(band * 128)) + pix) / vec2(1024.0, 256.0);
+}
+
 void main() {
   vec2 pos = uEntPosFace.xy;
   vec2 facing = uEntPosFace.zw;
@@ -3629,6 +4095,110 @@ void main() {
   int flags = int(uEntMeta.w + 0.5);
   float lx = vLocalXZ.x;
   float lz = vLocalXZ.y;
+
+  // --- 128x128 Epic Boss Sprite (kind == 10: IGNIS REX / VOLT-REX MK.IX!) ---
+  if (kind == 10) {
+    int bKind     = flags & 3;
+    int bState    = (flags >> 2) & 7;
+    bool isPhase2 = (flags & 32) != 0;
+    bool execRdy  = (flags & 64) != 0;
+    float hitFl   = float((flags >> 7) & 63) / 63.0;
+    float deathP  = float((flags >> 13) & 255) / 255.0;
+
+    const float kBossScale = 0.78;
+    float fs = (facing.x >= -0.05) ? 1.0 : -1.0;
+    float ftx = (lx / kBossScale) * fs;
+    float tz  = (lz / kBossScale);
+    if (bState == 5) {
+      ftx += sin(uTime * 130.0) * 3.2 * (1.0 - deathP * 0.5);
+    } else if (bState == 2) {
+      ftx += sin(uTime * 72.0) * 1.1;
+    }
+
+    int band = (bKind == 2) ? 1 : 0;
+    int pose = int(floor(animPhase / 6.2831853 * 4.0)) & 3;
+    if (bState == 2)      pose = 4 + (int(floor(uTime * 10.0)) & 1);
+    else if (bState == 3) pose = 6 + (int(floor(uTime * 12.0)) & 1);
+    else if (bState == 5) pose = 6 + (int(floor(uTime * 18.0)) & 1);
+
+    vec2 tLoc = vec2(ftx + 64.0, tz + 14.0);
+    if (tLoc.x < 0.5 || tLoc.x > 127.5 || tLoc.y < 0.5 || tLoc.y > 127.5) discard;
+
+    vec2 uv = atlasBossUvAA(band, pose, tLoc, vInvD);
+    vec4 sA = textureLod(uSpriteAlbedo, uv, 0.0);
+    if (sA.a <= 0.32) discard;
+
+    vec4 sN = textureLod(uSpriteNormal, uv, 0.0);
+    sA.rgb *= sA.rgb;
+    vec3 nrm = vec3((sN.xy * 2.0 - 1.0) * vec2(fs, 1.0), 0.0);
+    nrm.z = sqrt(max(0.0, 1.0 - dot(nrm.xy, nrm.xy)));
+    float emM = sN.z;
+    float mTag = sN.w;
+
+    if (bState == 5) {
+      float nD = valueNoise(tLoc * 0.22 + vec2(3.7, -uTime * 6.0));
+      float cut = smoothstep(0.18, 0.94, deathP);
+      if (nD < cut) discard;
+      float edge = 1.0 - smoothstep(0.0, 0.25, nD - cut);
+      vec3 smiteCol = mix(vec3(2.85, 2.30, 0.55), vec3(3.35, 3.25, 2.75), edge);
+      vec3 col = mix(sA.rgb, smiteCol, clamp(0.42 + edge * 0.85, 0.0, 1.0));
+      outHdr = vec4(max(col, vec3(0.0)) * uHdrEncodeScale, clamp(max(emM, 0.55 + edge), 0.0, 1.0));
+      return;
+    }
+
+    if (mTag < 0.08) {
+      outHdr = vec4(sA.rgb * uHdrEncodeScale, 0.0);
+      return;
+    }
+
+    if (execRdy) {
+      float pulse = 0.5 + 0.5 * sin(uTime * 12.0 + tLoc.y * 0.14);
+      float rim = smoothstep(0.45, 0.92, 1.0 - nrm.z);
+      sA.rgb = mix(sA.rgb, vec3(2.45, 1.88, 0.36), rim * (0.35 + 0.45 * pulse));
+      emM = max(emM, rim * (0.45 + 0.45 * pulse));
+    } else if (isPhase2) {
+      float rim = smoothstep(0.55, 0.94, 1.0 - nrm.z);
+      vec3 p2Col = (band == 1) ? vec3(0.32, 1.65, 2.95) : vec3(2.35, 0.45, 0.12);
+      sA.rgb = mix(sA.rgb, p2Col, rim * 0.55);
+      emM = max(emM, rim * 0.50);
+    }
+
+    if (hitFl > 0.04) {
+      sA.rgb = mix(sA.rgb, vec3(2.85, 2.65, 2.15), hitFl * 0.72);
+      emM = max(emM, hitFl * 0.85);
+    }
+
+    if (mTag >= 0.96 && emM > 0.20) {
+      outHdr = vec4(max(sA.rgb, vec3(0.0)) * uHdrEncodeScale, clamp(emM, 0.0, 1.0));
+      return;
+    }
+
+    vec2 footUvL = clamp(pos / vec2(kArenaW, kArenaH), vec2(0.002), vec2(0.998));
+    vec4 staticLight = texture(uLightTex, footUvL);
+    float flickA = 0.90 + 0.14 * sin(uTime * 11.5) + 0.06 * sin(uTime * 23.0);
+    float flickB = 0.90 + 0.14 * sin(uTime * 10.2 + 2.1) + 0.06 * cos(uTime * 21.5);
+    vec3 keyDir = normalize(vec3(kToKeyLight.x, -kToKeyLight.y, 0.68));
+    float celKey = floor(clamp(dot(nrm, keyDir) * 0.5 + 0.5, 0.0, 1.0) * 4.0 + 0.5) / 4.0;
+    vec3 dynDir3 = normalize(vec3(uEntDomDir.x, -uEntDomDir.y, 0.45));
+    float dynDot = 0.35 + 0.65 * max(dot(nrm, dynDir3), 0.0);
+    vec3 brazierL = (uGameMode == 1)
+      ? (vec3(0.32, 1.05, 2.05) * staticLight.g * flickA + vec3(1.80, 0.92, 0.18) * staticLight.b * flickB) * 0.65
+      : (kBrazierCol * (staticLight.g * flickA + staticLight.b * flickB) * 0.65);
+    vec3 ambL = kSkyFillCol * 1.45 + kKeyLightCol * celKey * mix(0.42, 0.88, staticLight.r) + brazierL;
+    vec3 totalL = clamp(ambL, vec3(0.36), vec3(1.12)) + min(uEntDynLight * 0.42 * dynDot, vec3(0.85));
+
+    vec3 specCol = vec3(0.0);
+    if (mTag > 0.42 && mTag < 0.88) {
+      vec3 halfV = normalize(keyDir + vec3(0.0, 0.0, 1.0));
+      float sp = pow(max(0.0, dot(nrm, halfV)), 12.0);
+      specCol = mix(vec3(0.75, 0.85, 0.98), vec3(1.0, 0.82, 0.38), step(0.65, mTag)) * sp * 0.48;
+    }
+    float rimMask = smoothstep(0.50, 0.96, 1.0 - nrm.z) * smoothstep(-0.15, 0.65, nrm.y - nrm.x * 0.45);
+    vec3 rimCol = (band == 1) ? vec3(0.38, 0.96, 1.45) : vec3(1.15, 0.48, 0.16);
+    vec3 lit = sA.rgb * totalL + specCol + rimCol * rimMask * 0.48 + sA.rgb * emM * 1.65;
+    outHdr = vec4(max(lit, vec3(0.0)) * uHdrEncodeScale, clamp(emM, 0.0, 1.0));
+    return;
+  }
 
   // --- Floating 2.5D Volumetric Pickup Orb (kind == 8, shared in Classic & Cortocircuito!) ---
   if (kind == 8) {
@@ -3797,8 +4367,11 @@ void main() {
   bool isHero = (kind == 0);
   bool isBackFacing = (facing.y < -0.35);
   bool isDying = (!isHero && (flags & 512) != 0);
+  bool isHitStopped = (isDying && (flags & 262144) != 0);
   float deathT = isDying ? (float((flags >> 10) & 255) / 255.0) : 0.0;
-  if (isDying) {
+  if (isHitStopped) {
+    ftx += sin(uTime * 420.0 + animPhase) * 1.45;
+  } else if (isDying) {
     float recoil = sin(min(deathT / 0.38, 1.0) * 1.5708);
     float shiver = sin(deathT * 92.0) * (1.8 * (1.0 - deathT));
     ftx -= recoil * max(tz, 0.0) * 0.22 - shiver;
@@ -3953,7 +4526,14 @@ void main() {
     }
   }
 
-  if (isDying && alb.a > 0.32) {
+  if (isHitStopped && alb.a > 0.32) {
+    vec3 flashCol = (uGameMode == 1)
+      ? vec3(1.65, 2.95, 3.60)
+      : vec3(3.35, 2.85, 1.95);
+    alb.rgb = mix(alb.rgb, flashCol, 0.88);
+    emMask = 1.0;
+    matTag = 1.0;
+  } else if (isDying && alb.a > 0.32) {
     float seedF = float((flags >> 2) & 63);
     vec2 torsoRel = vec2(tx, tz - 19.0);
     float coreBias = 1.0 - clamp(length(torsoRel) / 24.0, 0.0, 1.0);
@@ -4039,7 +4619,16 @@ void main() {
   }
   float outEm = emMask;
 
-  if (isHero && (flags & 2) != 0) {
+  if (isHero && (flags & 512) != 0) {
+    float blinkOn = step(0.0, sin(uTime * 42.0));
+    if (blinkOn < 0.5) {
+      lit = mix(lit, vec3(0.42, 1.65, 2.55), 0.62);
+      outEm = max(emMask, 0.65);
+    } else {
+      lit = mix(lit, vec3(1.85, 2.15, 2.45), 0.32);
+      outEm = max(emMask, 0.85);
+    }
+  } else if (isHero && (flags & 2) != 0) {
     lit = mix(lit, vec3(1.55, 1.32, 0.36), 0.34);
     outEm = max(emMask, 0.95);
   }
@@ -4124,6 +4713,7 @@ out vec4 outHdr;
 uniform int uVfxKind;
 uniform vec4 uVfxPosZRad;
 uniform vec4 uVfxParam;
+uniform vec2 uQBoost; // x = streakNorm (0..1), y = overdrive (0 or 1)
 uniform float uTime;
 uniform float uHdrEncodeScale;
 
@@ -4196,20 +4786,27 @@ void main() {
     vec2 lp = vec2(dot(vLocalPx, f), dot(vLocalPx, r));
     float pRad = uVfxParam.z;
     int style = int(uVfxParam.w + 0.5);
-    float stretch = (lp.x < 0.0) ? 0.42 : 1.05;
+    float streakBoost = clamp(uQBoost.x, 0.0, 1.0);
+    float ovBoost = clamp(uQBoost.y, 0.0, 1.0);
+    float stretch = (lp.x < 0.0) ? mix(0.42, 0.34, streakBoost * 0.7) : 1.05;
     float d = length(vec2(lp.x * stretch, lp.y));
-    if (d >= pRad * 2.4) discard;
-    float outer = exp(-(d * d) / (pRad * pRad * 1.05));
-    float mid   = smoothstep(pRad * 1.20, pRad * 0.25, d);
-    float core  = smoothstep(pRad * 0.65, 0.0, d);
+    float maxRad = pRad * (2.4 + 0.45 * ovBoost);
+    if (d >= maxRad) discard;
+    float outer = exp(-(d * d) / (pRad * pRad * (1.05 + 0.35 * ovBoost)));
+    float mid   = smoothstep(pRad * 1.22, pRad * 0.25, d);
+    float core  = smoothstep(pRad * (0.65 + 0.14 * streakBoost), 0.0, d);
+    float energyGain = 1.0 + 0.22 * streakBoost + 0.26 * ovBoost;
     if (style == 1) {
-      addCol = vec3(0.14, 0.95, 1.85) * outer * 1.25 + vec3(0.45, 1.75, 2.50) * mid * 0.92 + vec3(2.25, 2.75, 3.05) * core;
+      vec3 outerC = mix(vec3(0.14, 0.95, 1.85), vec3(0.45, 2.15, 3.20), ovBoost * 0.75);
+      addCol = outerC * outer * 1.25 * energyGain + vec3(0.48, 1.90, 2.75) * mid * 0.92 * (1.0 + 0.15 * ovBoost) + vec3(2.45, 3.00, 3.35) * core;
     } else if (style == 2) {
-      addCol = vec3(0.20, 1.35, 2.45) * outer * 1.30 + vec3(0.65, 2.10, 2.95) * mid * 0.95 + vec3(2.55, 2.90, 3.20) * core;
+      addCol = vec3(0.20, 1.35, 2.45) * outer * 1.30 * energyGain + vec3(0.65, 2.10, 2.95) * mid * 0.95 + vec3(2.55, 2.90, 3.20) * core;
     } else {
-      addCol = vec3(1.5, 0.32, 0.03) * outer * 1.30 + vec3(2.1, 0.95, 0.16) * mid * 0.92 + vec3(2.4, 2.1, 1.25) * core;
+      vec3 outerC = mix(vec3(1.5, 0.32, 0.03), vec3(2.35, 1.22, 0.14), streakBoost * 0.45 + ovBoost * 0.50);
+      vec3 midC   = mix(vec3(2.1, 0.95, 0.16), vec3(3.05, 2.05, 0.42), streakBoost * 0.35 + ovBoost * 0.45);
+      addCol = outerC * outer * 1.30 * energyGain + midC * mid * 0.92 + vec3(2.8, 2.45, 1.55) * core;
     }
-    addBloom = clamp(outer + mid, 0.0, 1.0);
+    addBloom = clamp((outer + mid) * (1.0 + 0.18 * ovBoost), 0.0, 1.0);
   } else if (uVfxKind == 1) {
     // Dying Enemy 3-Stage Impact Flash & Climax Detonation (Classic fiery OR Mode B electric pop!)
     float deathT = uVfxParam.x;
@@ -4382,6 +4979,63 @@ void main() {
     if (rainStrength <= 0.01) discard;
     addCol = mix(vec3(0.46, 0.78, 1.05), vec3(1.15, 1.48, 1.85), clamp(s1 + skyFlash * 0.45, 0.0, 1.0)) * rainStrength * 0.72;
     addBloom = rainStrength * (0.18 + 0.25 * skyFlash);
+  } else if (uVfxKind == 8) {
+    // Boss Nidalee-Q Style Long Thin Skillshot (style 0 = Solar Javelin, style 3 = Electric Needle)
+    vec2 f = normalize(vec2(uVfxParam.x, uVfxParam.y * 0.72) + vec2(1e-5, 0.0));
+    vec2 r = vec2(-f.y, f.x);
+    vec2 lp = vec2(dot(vLocalPx, f), dot(vLocalPx, r));
+    int style = int(uVfxParam.w + 0.5);
+    if (style == 0) {
+      if (lp.x <= -38.0 || lp.x >= 18.0 || abs(lp.y) >= 11.0) discard;
+      float halfW = (lp.x > 0.0)
+        ? max(0.0, (14.5 - lp.x) * 0.34)
+        : mix(3.4, 0.6, clamp(-lp.x / 34.0, 0.0, 1.0));
+      float dEdge = abs(lp.y) - halfW;
+      float lenMask = smoothstep(-35.0, -24.0, lp.x) * smoothstep(15.5, 13.0, lp.x);
+      float body   = smoothstep(0.9, -0.8, dEdge) * lenMask;
+      float hotTip = smoothstep(0.4, -1.2, abs(lp.y) - halfW * 0.55) * smoothstep(-8.0, 10.0, lp.x) * lenMask;
+      float aura   = exp(-(lp.y * lp.y) / 14.0) * smoothstep(-34.0, 6.0, lp.x) * smoothstep(17.0, 10.0, lp.x) * 0.55;
+      addCol = vec3(2.45, 0.42, 0.08) * (body * 1.35 + aura) + vec3(3.25, 2.85, 1.45) * hotTip;
+      addBloom = clamp(body * 0.85 + hotTip + aura * 0.5, 0.0, 1.0);
+      if (addBloom <= 0.005) discard;
+    } else {
+      if (lp.x <= -40.0 || lp.x >= 18.0 || abs(lp.y) >= 11.0) discard;
+      float tick = floor(uTime * 36.0);
+      float zig  = (valueNoise(vec2(lp.x * 0.18 + tick * 2.7, 3.1)) - 0.5) * 2.6 * smoothstep(6.0, -24.0, lp.x);
+      float ly   = abs(lp.y - zig);
+      float halfW = (lp.x > 0.0)
+        ? max(0.0, (15.0 - lp.x) * 0.30)
+        : mix(3.0, 0.5, clamp(-lp.x / 36.0, 0.0, 1.0));
+      float dEdge = ly - halfW;
+      float lenMask = smoothstep(-38.0, -24.0, lp.x) * smoothstep(16.0, 13.0, lp.x);
+      float body = smoothstep(0.9, -0.7, dEdge) * lenMask;
+      float core = smoothstep(0.4, -1.0, ly - halfW * 0.52) * lenMask;
+      float aura = exp(-(ly * ly) / 14.0) * smoothstep(-36.0, 8.0, lp.x) * smoothstep(17.0, 10.0, lp.x) * 0.65;
+      addCol = vec3(0.24, 1.65, 3.35) * (body * 1.45 + aura)
+             + vec3(2.45, 2.15, 0.45) * smoothstep(8.0, 14.0, lp.x) * body
+             + vec3(3.15, 3.45, 3.75) * core;
+      addBloom = clamp(body * 0.85 + core + aura * 0.5, 0.0, 1.0);
+      if (addBloom <= 0.005) discard;
+    }
+  } else if (uVfxKind == 9) {
+    // Directional 45ms Q Muzzle Flash Starburst at Casting Hand!
+    float rSqM = dot(vLocalPx, vLocalPx);
+    if (rSqM >= 34.0 * 34.0) discard;
+    vec2 mf = normalize(vec2(uVfxParam.x, uVfxParam.y * 0.72) + vec2(1e-5, 0.0));
+    vec2 mr = vec2(-mf.y, mf.x);
+    vec2 ml = vec2(dot(vLocalPx, mf), dot(vLocalPx, mr));
+    float a = uVfxParam.z;
+    bool electro = (uVfxParam.w > 0.5);
+    float fwdCone = smoothstep(-5.0, 2.0, ml.x) * exp(-max(0.0, ml.x) * 0.085) * exp(-abs(ml.y) * (0.28 + max(0.0, ml.x) * 0.014));
+    float crossSpike = exp(-abs(ml.x) * 0.42) * exp(-abs(ml.y) * 0.14);
+    float coreFlash = exp(-rSqM / 34.0);
+    float flare = (fwdCone * 1.15 + crossSpike * 0.72 + coreFlash * 1.25) * a;
+    if (flare <= 0.005) discard;
+    vec3 mCol = electro
+      ? mix(vec3(0.32, 1.85, 3.20), vec3(2.80, 3.30, 3.70), clamp(coreFlash + uQBoost.y * 0.35, 0.0, 1.0))
+      : mix(vec3(2.55, 1.15, 0.18), vec3(3.40, 3.05, 1.95), clamp(coreFlash + uQBoost.y * 0.35, 0.0, 1.0));
+    addCol = mCol * flare * (1.0 + 0.30 * uQBoost.x);
+    addBloom = clamp(flare * 0.85, 0.0, 1.0);
   } else {
     // Mode B Razor-Sharp High-Voltage Chain Lightning Arc (uVfxKind == 7)
     float tc = clamp(vLocalPx.x, 0.0, 1.0);

@@ -2,7 +2,14 @@ import {
   ActiveBuffs,
   ArenaConfig,
   AudioCue,
+  AudioCueFlag,
   AudioCueKind,
+  BossAttackState,
+  BossHazard,
+  BossHazardKind,
+  BossKind,
+  BossProjectile,
+  BossState,
   Difficulty,
   DyingNpc,
   FinalScoreBreakdown,
@@ -25,6 +32,8 @@ import {
   Vec2,
   VisualEvent,
   VisualEventKind,
+  bossName,
+  bossSubtitle,
   createDefaultConfig,
   findPickupMeta,
   kPickupCatalog,
@@ -180,6 +189,7 @@ function makeFreshPlayer(cfg: ArenaConfig): Player {
     castSkill: 0,
     castDuration: 0.18,
     invulnTimer: 0,
+    bossReviveBlink: false,
     footstepAccum: 0,
     moveMarkerTimer: 0,
     moveMarkerPos: { ...pos },
@@ -198,6 +208,16 @@ function makeFreshPlayer(cfg: ArenaConfig): Player {
     eCooldownLeft: 0,
     fCooldownLeft: 0,
     rCooldownLeft: 0,
+    qMuzzlePos: { ...pos },
+    qMuzzleDir: { x: 1, y: 0 },
+    qMuzzleTimer: 0,
+    qBufferTimer: 0,
+    qBufferTarget: { ...pos },
+    waterStepAccum: 0,
+    cooldownDenyQuietTimer: 0,
+    prevECooldown: 0,
+    prevFCooldown: 0,
+    prevRCooldown: 0,
   };
 }
 
@@ -211,6 +231,35 @@ function makeFreshBuffs(): ActiveBuffs {
     explosiveKillsTimer: 0,
     hasShield: false,
     shieldTimer: 0,
+  };
+}
+
+function makeFreshBoss(): BossState {
+  return {
+    active: false,
+    kind: BossKind.None,
+    state: BossAttackState.Intro,
+    pos: { x: 480, y: 270 },
+    vel: { x: 0, y: 0 },
+    facing: { x: 0, y: 1 },
+    dashTarget: { x: 480, y: 270 },
+    radius: 30,
+    hp: 0,
+    maxHp: 1500,
+    displayHp: 0,
+    animPhase: 0,
+    stateTimer: 0,
+    subTimer: 0,
+    hitFlash: 0,
+    castigoBeamTimer: 0,
+    castigoBeamPos: { x: 480, y: 270 },
+    castigoDenyFlash: 0,
+    patternIndex: 0,
+    subStep: 0,
+    tier: 1,
+    beamSign: 1,
+    phase2: false,
+    executeReady: false,
   };
 }
 
@@ -261,6 +310,12 @@ export class ArenaWorld {
   private m_waterFill = new Float32Array(kWaterStations);
   private m_waterHeat = new Float32Array(kWaterStations);
 
+  private m_boss: BossState = makeFreshBoss();
+  private m_bossHazards: BossHazard[] = [];
+  private m_bossProjectiles: BossProjectile[] = [];
+  private m_bossesDefeated = 0;
+  private m_requireNewHeartForNextBoss = false;
+
   private m_alive = true;
   private m_extraLives = 0;
   private m_pendingHeartSpawns = 0;
@@ -277,6 +332,8 @@ export class ArenaWorld {
   private m_survivalTime = 0;
   private m_spawnTimer = 1.75;
   private m_screenShake = 0;
+  private m_cameraKick: Vec2 = { x: 0, y: 0 };
+  private m_cameraKickVel: Vec2 = { x: 0, y: 0 };
   private m_nextEntityId = 1;
   private m_rngState = 0x5a17d507;
 
@@ -328,9 +385,60 @@ export class ArenaWorld {
   get bestScore(): number { return this.m_bestScore; }
   get survivalTime(): number { return this.m_survivalTime; }
   get screenShake(): number { return this.m_screenShake; }
+  get cameraKick(): Vec2 { return this.m_cameraKick; }
   get autoSpawn(): boolean { return this.m_autoSpawn; }
   get autoPickups(): boolean { return this.m_autoPickups; }
   get godMode(): boolean { return this.m_godMode; }
+  get boss(): BossState { return this.m_boss; }
+  get bossHazards(): readonly BossHazard[] { return this.m_bossHazards; }
+  get bossProjectiles(): readonly BossProjectile[] { return this.m_bossProjectiles; }
+  get isBossActive(): boolean { return this.m_boss.active; }
+  get isCastigoActive(): boolean { return this.m_boss.active; }
+  get bossesDefeated(): number { return this.m_bossesDefeated; }
+
+  isPlayerInCastigoRange(): boolean {
+    if (!this.m_boss.active || this.m_boss.state === BossAttackState.Dying) return false;
+    const d = sub(this.m_boss.pos, this.m_player.pos);
+    return lenSq(d) <= this.m_config.castigoRange * this.m_config.castigoRange;
+  }
+
+  spawnBossNow(): void {
+    if (!this.m_alive) return;
+    if (this.totalHearts < this.m_config.bossTriggerHearts) {
+      this.m_extraLives = Math.max(this.m_extraLives, this.m_config.bossTriggerHearts - 1);
+    }
+    this.m_requireNewHeartForNextBoss = false;
+    if (!this.m_boss.active) {
+      this.spawnBoss();
+    }
+  }
+
+  setBossHpForTesting(hp: number): void {
+    if (!this.m_boss.active) return;
+    this.m_boss.hp = clamp(hp, 1, this.m_boss.maxHp);
+    this.m_boss.displayHp = this.m_boss.hp;
+    if (this.m_boss.state === BossAttackState.Intro) {
+      this.m_boss.state = BossAttackState.IdleMove;
+      this.m_boss.stateTimer = 0.65;
+    }
+    if (this.m_boss.hp <= this.m_boss.maxHp * 0.55) {
+      this.m_boss.phase2 = true;
+    }
+    if (this.m_boss.hp <= this.m_config.castigoExecuteHp + 0.5 && !this.m_boss.executeReady) {
+      this.m_boss.executeReady = true;
+      this.m_player.fCooldownLeft = 0;
+      this.m_hudNotices.push({
+        kind: HudNoticeKind.BossExecuteReady,
+        worldPos: { ...this.m_boss.pos },
+        value: Math.round(this.m_config.castigoExecuteHp),
+        bonus: false,
+        title: "¡REMATE CASTIGO [F] LISTO!",
+        detail: "ACÉRCATE AL CÍRCULO Y PULSA [F] PARA 300 DAÑO VERDADERO",
+        group: PickupGroup.Treasure,
+        isMajorBurst: true,
+      });
+    }
+  }
 
   setBestScore(best: number): void {
     this.m_bestScore = Math.max(0, Math.floor(best));
@@ -425,6 +533,12 @@ export class ArenaWorld {
     this.m_waterFill.fill(1);
     this.m_waterHeat.fill(0);
 
+    this.m_boss = makeFreshBoss();
+    this.m_bossHazards = [];
+    this.m_bossProjectiles = [];
+    this.m_bossesDefeated = 0;
+    this.m_requireNewHeartForNextBoss = false;
+
     this.m_alive = true;
     this.m_extraLives = 0;
     this.m_pendingHeartSpawns = 0;
@@ -445,6 +559,8 @@ export class ArenaWorld {
     this.m_survivalTime = 0;
     this.m_spawnTimer = 1.75;
     this.m_screenShake = 0;
+    this.m_cameraKick = { x: 0, y: 0 };
+    this.m_cameraKickVel = { x: 0, y: 0 };
 
     if (this.m_autoSpawn) {
       const off = this.m_config.npcSpawnOffscreen;
@@ -486,6 +602,49 @@ export class ArenaWorld {
     return Math.max(this.m_config.minSpawnInterval, this.m_config.baseSpawnInterval / (1 + diff));
   }
 
+  private addCameraKick(impulse: Vec2): void {
+    this.m_cameraKickVel.x += impulse.x;
+    this.m_cameraKickVel.y += impulse.y;
+  }
+
+  private emitCue(
+    kind: AudioCueKind,
+    pos: Vec2,
+    gain = 1,
+    pitchScale = 1,
+    stepIndex = 0,
+    flags = 0
+  ): void {
+    this.m_audioCues.push({
+      kind,
+      pos: { x: pos.x, y: pos.y },
+      gain,
+      pitchScale,
+      stepIndex,
+      flags,
+    });
+  }
+
+  private checkNearMissAt(origin: Vec2): boolean {
+    const kNearMissR = 48;
+    for (const npc of this.m_npcs) {
+      const r = kNearMissR + npc.radius;
+      if (lenSq(sub(npc.pos, origin)) <= r * r) return true;
+    }
+    for (const bp of this.m_bossProjectiles) {
+      const r = kNearMissR + bp.radius;
+      if (lenSq(sub(bp.pos, origin)) <= r * r) return true;
+    }
+    return false;
+  }
+
+  private currentQFlags(): number {
+    let f = this.isElectroCoop ? AudioCueFlag.ElectroMode : AudioCueFlag.None;
+    if (this.isDoubleScoreActive) f |= AudioCueFlag.OverdriveX2;
+    if (this.m_buffs.rapidQTimer > 0) f |= AudioCueFlag.RapidQ;
+    return f;
+  }
+
   private clampToArena(pos: Vec2, radius: number): Vec2 {
     const margin = this.m_config.borderMargin + radius;
     return {
@@ -518,6 +677,9 @@ export class ArenaWorld {
     this.m_player.eCooldownLeft = 0;
     this.m_player.fCooldownLeft = 0;
     this.m_player.rCooldownLeft = 0;
+    this.m_player.prevECooldown = 0;
+    this.m_player.prevFCooldown = 0;
+    this.m_player.prevRCooldown = 0;
   }
 
   private pickOpenSpawnPos(minDist = 165, maxDist = 320): Vec2 {
@@ -668,7 +830,7 @@ export class ArenaWorld {
         radius: 34,
         strength: 1.0,
       });
-      this.m_audioCues.push({ kind: AudioCueKind.HeartSpawn, pos: { ...center }, gain: 0.55 });
+      this.emitCue(AudioCueKind.PickupSpawn, center, 0.58);
       return;
     }
 
@@ -701,7 +863,7 @@ export class ArenaWorld {
       radius: 32,
       strength: 1.05,
     });
-    this.m_audioCues.push({ kind: AudioCueKind.HeartSpawn, pos: { ...pos }, gain: 0.62 });
+    this.emitCue(AudioCueKind.PickupSpawn, pos, 0.64);
   }
 
   private addHeartBonus(bonus: number): void {
@@ -722,8 +884,11 @@ export class ArenaWorld {
       this.m_score += coinPts;
       this.m_bestScore = Math.max(this.m_bestScore, this.m_score);
 
-      const completedArc =
-        groupId > 0 && !this.m_pickups.some((pk) => pk.kind === PickupKind.GoldCoins && pk.groupId === groupId);
+      const remainingInArc =
+        groupId > 0
+          ? this.m_pickups.filter((pk) => pk.kind === PickupKind.GoldCoins && pk.groupId === groupId).length
+          : 0;
+      const completedArc = groupId > 0 && remainingInArc === 0;
 
       if (completedArc) {
         const bonusPts = 25 * mult;
@@ -746,7 +911,7 @@ export class ArenaWorld {
           radius: 44,
           strength: 2.35,
         });
-        this.m_audioCues.push({ kind: AudioCueKind.PickupTreasure, pos: { ...atPos }, gain: 1.0 });
+        this.emitCue(AudioCueKind.CoinArcJackpot, atPos, 1.0, 1.0, 4, AudioCueFlag.StereoWide);
         this.m_screenShake = Math.max(this.m_screenShake, 0.24);
         this.m_hudNotices.push({
           kind: HudNoticeKind.PickupGrabbed,
@@ -759,6 +924,7 @@ export class ArenaWorld {
           isMajorBurst: true,
         });
       } else {
+        const stepIdx = clamp(4 - remainingInArc, 0, 3);
         this.m_pickupBursts.push({
           id: this.m_nextEntityId++,
           pos: { ...atPos },
@@ -775,7 +941,7 @@ export class ArenaWorld {
           radius: 24,
           strength: 1.25,
         });
-        this.m_audioCues.push({ kind: AudioCueKind.PickupTreasure, pos: { ...atPos }, gain: 0.62 });
+        this.emitCue(AudioCueKind.CoinStep, atPos, 0.82, 1.0, stepIdx, AudioCueFlag.None);
         this.m_hudNotices.push({
           kind: HudNoticeKind.PickupGrabbed,
           worldPos: { ...atPos },
@@ -901,16 +1067,25 @@ export class ArenaWorld {
       this.refillGroupBag(curPhase);
     }
 
-    this.m_buffs.slowMinionsTimer = Math.max(0, this.m_buffs.slowMinionsTimer - dt);
-    this.m_buffs.bounceQTimer = Math.max(0, this.m_buffs.bounceQTimer - dt);
-    this.m_buffs.rapidQTimer = Math.max(0, this.m_buffs.rapidQTimer - dt);
-    this.m_buffs.tripleQTimer = Math.max(0, this.m_buffs.tripleQTimer - dt);
-    this.m_buffs.speedHasteTimer = Math.max(0, this.m_buffs.speedHasteTimer - dt);
-    this.m_buffs.explosiveKillsTimer = Math.max(0, this.m_buffs.explosiveKillsTimer - dt);
+    const tickBuff = (val: number): number => {
+      if (val <= 0) return 0;
+      const next = Math.max(0, val - dt);
+      if (next <= 0) {
+        this.emitCue(AudioCueKind.BuffExpire, this.m_player.pos, 0.72);
+      }
+      return next;
+    };
+    this.m_buffs.slowMinionsTimer = tickBuff(this.m_buffs.slowMinionsTimer);
+    this.m_buffs.bounceQTimer = tickBuff(this.m_buffs.bounceQTimer);
+    this.m_buffs.rapidQTimer = tickBuff(this.m_buffs.rapidQTimer);
+    this.m_buffs.tripleQTimer = tickBuff(this.m_buffs.tripleQTimer);
+    this.m_buffs.speedHasteTimer = tickBuff(this.m_buffs.speedHasteTimer);
+    this.m_buffs.explosiveKillsTimer = tickBuff(this.m_buffs.explosiveKillsTimer);
     if (this.m_buffs.hasShield) {
       this.m_buffs.shieldTimer = Math.max(0, this.m_buffs.shieldTimer - dt);
       if (this.m_buffs.shieldTimer <= 0) {
         this.m_buffs.hasShield = false;
+        this.emitCue(AudioCueKind.BuffExpire, this.m_player.pos, 0.72);
       }
     }
 
@@ -931,7 +1106,7 @@ export class ArenaWorld {
       this.applyPickupEffect(pk.kind, pk.pos, pk.groupId);
     }
 
-    if (this.m_autoPickups && this.m_alive) {
+    if (this.m_autoPickups && this.m_alive && !this.m_boss.active) {
       this.m_autoPickupTimer -= dt;
       if (this.m_autoPickupTimer <= 0) {
         this.spawnRandomPickup();
@@ -963,7 +1138,7 @@ export class ArenaWorld {
       radius: 62,
       strength: 2.4,
     });
-    this.m_audioCues.push({ kind: AudioCueKind.ReviveExplosion, pos: { ...c }, gain: 0.85 });
+    this.emitCue(AudioCueKind.ShieldBreak, c, 0.96, 1.0, 0, AudioCueFlag.StereoWide);
     this.m_hudNotices.push({
       kind: HudNoticeKind.PickupGrabbed,
       worldPos: { ...c },
@@ -1063,7 +1238,9 @@ export class ArenaWorld {
     impactDir: Vec2,
     audioGain = 0.88,
     emitDeathSfx = true,
-    allowExplosiveChain = true
+    allowExplosiveChain = true,
+    hitStopSec = 0,
+    isCollateral = false
   ): void {
     ++this.m_kills;
     const pts = this.pointsPerKill;
@@ -1085,6 +1262,8 @@ export class ArenaWorld {
         duration: electro ? 0.36 : 0.25,
         skidAccum: 0,
         detonated: false,
+        hitStopTimer: hitStopSec,
+        isCollateral,
       });
     } else {
       this.m_events.push({
@@ -1169,6 +1348,11 @@ export class ArenaWorld {
     const alive: DyingNpc[] = [];
 
     for (const d of this.m_dyingNpcs) {
+      if (d.hitStopTimer > 0) {
+        d.hitStopTimer = Math.max(0, d.hitStopTimer - dt);
+        alive.push(d);
+        continue;
+      }
       const prev = { ...d.pos };
       d.age += dt;
       d.vel = scale(d.vel, friction);
@@ -1365,7 +1549,7 @@ export class ArenaWorld {
       ++this.m_pendingHeartSpawns;
       this.m_nextHeartKills += interval;
     }
-    if (!this.m_heart.active && this.m_pendingHeartSpawns > 0) {
+    if (!this.m_heart.active && !this.m_boss.active && this.m_pendingHeartSpawns > 0) {
       --this.m_pendingHeartSpawns;
       this.spawnHeartPickup();
     }
@@ -1484,10 +1668,15 @@ export class ArenaWorld {
     this.m_player.castAnimTimer = 0.18;
     this.m_player.castSkill = 1;
     this.m_player.castDuration = 0.18;
+    this.m_player.qMuzzleDir = { ...baseDir };
+    this.m_player.qMuzzlePos = add(this.m_player.pos, scale(baseDir, this.m_player.radius + 9.0));
+    this.m_player.qMuzzleTimer = 0.055;
+    this.m_player.qBufferTimer = 0;
 
     const electro = this.isElectroCoop;
     const hasTriple = this.m_buffs.tripleQTimer > 0;
     const bounces = this.m_buffs.bounceQTimer > 0 ? 2 : 0;
+    const qFlags = this.currentQFlags();
 
     const spawnQShot = (dir: Vec2, trackStreak: boolean) => {
       const proj: Projectile = {
@@ -1535,21 +1724,25 @@ export class ArenaWorld {
     }
 
     if (electro) {
-      this.m_audioCues.push({ kind: AudioCueKind.CastRainQ, pos: { ...this.m_player.pos }, gain: 0.9 });
+      this.emitCue(AudioCueKind.CastRainQ, this.m_player.pos, 0.9, 1.0, 0, qFlags);
     } else {
-      this.m_audioCues.push({
-        kind: bounces > 0 ? AudioCueKind.RicochetQ : AudioCueKind.CastQ,
-        pos: { ...this.m_player.pos },
-        gain: 0.9,
-      });
+      this.emitCue(AudioCueKind.CastQ, this.m_player.pos, 0.92, 1.0, 0, qFlags);
+      if (bounces > 0) {
+        this.emitCue(AudioCueKind.RicochetQ, this.m_player.pos, 0.45, 1.05, 0, qFlags);
+      }
     }
-    this.m_screenShake = Math.max(this.m_screenShake, 0.14);
+    if (hasTriple) {
+      this.emitCue(AudioCueKind.TripleQFan, this.m_player.pos, 0.72, 1.0, 0, qFlags | AudioCueFlag.StereoWide);
+    }
+    this.addCameraKick(scale(baseDir, -24.0));
+    this.m_screenShake = Math.max(this.m_screenShake, 0.1);
     return true;
   }
 
   tryCastE(targetWorld: Vec2): boolean {
     if (!this.m_alive || this.m_player.eCooldownLeft > 0) return false;
     const origin = { ...this.m_player.pos };
+    const nearMiss = this.checkNearMissAt(origin);
     const toTarget = sub(targetWorld, origin);
     const dist = len(toTarget);
     const dir = safeNormalize(toTarget, this.m_player.facing);
@@ -1569,14 +1762,1138 @@ export class ArenaWorld {
 
     this.m_events.push({ kind: VisualEventKind.FlashOrigin, prevPos: { ...origin }, pos: { ...dest }, dir, radius: 38, strength: 1.9 });
     this.m_events.push({ kind: VisualEventKind.FlashDest, prevPos: { ...origin }, pos: { ...dest }, dir, radius: 42, strength: 2.2 });
-    this.m_audioCues.push({ kind: AudioCueKind.CastE, pos: { ...dest }, gain: 0.95 });
-    this.m_screenShake = Math.max(this.m_screenShake, 0.34);
+    this.emitCue(AudioCueKind.CastEOrigin, origin, 0.78);
+    this.emitCue(AudioCueKind.CastEDest, dest, 0.94);
+    if (nearMiss) {
+      this.emitCue(AudioCueKind.NearMissDodge, dest, 0.88, 1.0, 0, AudioCueFlag.StereoWide);
+    }
+    this.addCameraKick(scale(dir, 28.0));
+    this.m_screenShake = Math.max(this.m_screenShake, 0.24);
     return true;
   }
 
+  // ============================================================================
+  // Distinct Per-Mode Bosses (summoned at 5 Hearts), Safe-Zone Revive & Castigo [F]
+  // ============================================================================
+  private spawnShortCircuitArcs(origin: Vec2, dir: Vec2, count: number, spreadR: number, duration: number): void {
+    const baseAng = Math.atan2(dir.y, dir.x);
+    for (let i = 0; i < count && this.m_lightningArcs.length < 48; ++i) {
+      const ang = baseAng + (this.nextRandFloat() - 0.5) * 6.2831853;
+      const dist = spreadR * (0.45 + 0.55 * this.nextRandFloat());
+      this.m_lightningArcs.push({
+        startPos: { ...origin },
+        endPos: { x: origin.x + Math.cos(ang) * dist, y: origin.y + Math.sin(ang) * dist },
+        age: 0,
+        duration,
+        seed: this.m_nextEntityId++,
+      });
+    }
+  }
+
+  private spawnBoss(): void {
+    this.m_boss = makeFreshBoss();
+    this.m_boss.active = true;
+    this.m_boss.kind = this.isElectroCoop ? BossKind.VoltMechaRooster : BossKind.SanctuaryWarlord;
+    this.m_boss.state = BossAttackState.Intro;
+    this.m_boss.stateTimer = 1.25;
+    this.m_boss.tier = this.m_bossesDefeated + 1;
+    this.m_boss.radius = 30;
+
+    let baseHp = 1500;
+    if (this.m_difficulty === Difficulty.Easy) baseHp = 1200;
+    else if (this.m_difficulty === Difficulty.Hard) baseHp = 1800;
+    this.m_boss.maxHp = baseHp + this.m_bossesDefeated * 300;
+    this.m_boss.hp = this.m_boss.maxHp;
+    this.m_boss.displayHp = this.m_boss.maxHp;
+
+    const spawnX =
+      this.m_player.pos.x < this.m_config.width * 0.5
+        ? this.m_config.width * 0.74
+        : this.m_config.width * 0.26;
+    this.m_boss.pos = this.clampToArena({ x: spawnX, y: this.m_config.height * 0.5 }, this.m_boss.radius + 18);
+    this.m_boss.facing = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), { x: 0, y: 1 });
+    this.m_boss.beamSign = this.nextRandFloat() < 0.5 ? 1 : -1;
+
+    this.m_bossHazards = [];
+    this.m_bossProjectiles = [];
+    this.m_npcs = [];
+    this.m_pickups = [];
+    this.m_heart.active = false;
+
+    this.m_player.fCooldownLeft = 0;
+    this.m_screenShake = Math.max(this.m_screenShake, 0.9);
+
+    this.m_events.push({
+      kind: VisualEventKind.BossSpawn,
+      prevPos: { ...this.m_boss.pos },
+      pos: { ...this.m_boss.pos },
+      dir: { ...this.m_boss.facing },
+      radius: 62,
+      strength: 2.8,
+    });
+    this.m_audioCues.push({ kind: AudioCueKind.BossSpawn, pos: { ...this.m_boss.pos }, gain: 1.0 });
+    this.m_hudNotices.push({
+      kind: HudNoticeKind.BossSpawned,
+      worldPos: { ...this.m_boss.pos },
+      value: Math.round(this.m_boss.maxHp),
+      bonus: this.isElectroCoop,
+      title: `${bossName(this.m_boss.kind)} · ${bossSubtitle(this.m_boss.kind)}`,
+      detail: "¡ESQUIVA SUS HABILIDADES! · [F] CASTIGO REMATA LOS ÚLTIMOS 300 HP",
+      group: this.isElectroCoop ? PickupGroup.Control : PickupGroup.Attack,
+      isMajorBurst: true,
+    });
+  }
+
+  private damageBossNormal(dmg: number, hitPos: Vec2, hitDir: Vec2, isWaterHit: boolean): void {
+    if (
+      !this.m_boss.active ||
+      this.m_boss.state === BossAttackState.Intro ||
+      this.m_boss.state === BossAttackState.Dying
+    ) {
+      return;
+    }
+
+    if (this.m_boss.hp <= this.m_config.castigoExecuteHp + 0.5) {
+      this.m_boss.executeReady = true;
+      this.m_boss.hitFlash = Math.max(this.m_boss.hitFlash, 0.12);
+      this.m_boss.castigoDenyFlash = Math.max(this.m_boss.castigoDenyFlash, 0.42);
+      this.m_events.push({
+        kind: isWaterHit ? VisualEventKind.WaterWaveTrail : VisualEventKind.BossImpact,
+        prevPos: { ...hitPos },
+        pos: { ...hitPos },
+        dir: { ...hitDir },
+        radius: 16,
+        strength: 1.0,
+      });
+      this.m_audioCues.push({ kind: AudioCueKind.BossBarrierClang, pos: { ...hitPos }, gain: 0.85 });
+      return;
+    }
+
+    const prevHp = this.m_boss.hp;
+    this.m_boss.hp = Math.max(this.m_config.castigoExecuteHp, this.m_boss.hp - dmg);
+    this.m_boss.hitFlash = 0.18;
+
+    if (isWaterHit) {
+      this.m_events.push({
+        kind: VisualEventKind.ShortCircuitBlast,
+        prevPos: { ...hitPos },
+        pos: { ...hitPos },
+        dir: { ...hitDir },
+        radius: 18,
+        strength: 1.25,
+      });
+      this.spawnShortCircuitArcs(this.m_boss.pos, hitDir, 3, 46, 0.18);
+    } else {
+      this.m_events.push({
+        kind: VisualEventKind.BossImpact,
+        prevPos: { ...hitPos },
+        pos: { ...hitPos },
+        dir: { ...hitDir },
+        radius: 22,
+        strength: 1.45,
+      });
+    }
+    this.m_screenShake = Math.max(this.m_screenShake, 0.22);
+
+    if (!this.m_boss.phase2 && this.m_boss.hp <= this.m_boss.maxHp * 0.55 && prevHp > this.m_boss.maxHp * 0.55) {
+      this.m_boss.phase2 = true;
+      this.m_screenShake = Math.max(this.m_screenShake, 0.65);
+      this.m_events.push({
+        kind: VisualEventKind.BossSpawn,
+        prevPos: { ...this.m_boss.pos },
+        pos: { ...this.m_boss.pos },
+        dir: { ...this.m_boss.facing },
+        radius: 54,
+        strength: 2.2,
+      });
+      this.m_audioCues.push({ kind: AudioCueKind.BossSpawn, pos: { ...this.m_boss.pos }, gain: 0.92 });
+      this.m_hudNotices.push({
+        kind: HudNoticeKind.BossPhase2,
+        worldPos: { ...this.m_boss.pos },
+        value: 0,
+        bonus: this.isElectroCoop,
+        title: `¡${bossName(this.m_boss.kind)} EN FASE 2!`,
+        detail: this.isElectroCoop
+          ? "SOBRECARGA · DARDOS Y RAYOS MÁS RÁPIDOS"
+          : "FURIA DEL CRISOL · LANZAS Y PILARES MÁS PRECISOS",
+        group: this.isElectroCoop ? PickupGroup.Control : PickupGroup.Attack,
+        isMajorBurst: true,
+      });
+    }
+
+    if (!this.m_boss.executeReady && this.m_boss.hp <= this.m_config.castigoExecuteHp + 0.5) {
+      this.m_boss.executeReady = true;
+      this.m_player.fCooldownLeft = 0;
+      this.m_screenShake = Math.max(this.m_screenShake, 0.55);
+      this.m_events.push({
+        kind: VisualEventKind.HeartSpawn,
+        prevPos: { ...this.m_boss.pos },
+        pos: { ...this.m_boss.pos },
+        dir: { x: 0, y: -1 },
+        radius: 48,
+        strength: 2.2,
+      });
+      this.m_audioCues.push({ kind: AudioCueKind.HeartSpawn, pos: { ...this.m_boss.pos }, gain: 1.0 });
+      this.m_hudNotices.push({
+        kind: HudNoticeKind.BossExecuteReady,
+        worldPos: { ...this.m_boss.pos },
+        value: Math.round(this.m_config.castigoExecuteHp),
+        bonus: false,
+        title: "¡300 HP · REMATA CON CASTIGO [F]!",
+        detail: "ACÉRCATE AL CÍRCULO DEL JEFE Y PULSA [F] (DAÑO VERDADERO)",
+        group: PickupGroup.Treasure,
+        isMajorBurst: true,
+      });
+    }
+  }
+
+  tryCastCastigo(): boolean {
+    if (
+      !this.m_alive ||
+      !this.m_boss.active ||
+      this.m_boss.state === BossAttackState.Intro ||
+      this.m_boss.state === BossAttackState.Dying
+    ) {
+      return false;
+    }
+
+    if (this.m_boss.hp > this.m_config.castigoExecuteHp + 0.5) {
+      this.m_boss.castigoDenyFlash = 0.5;
+      this.m_audioCues.push({ kind: AudioCueKind.CooldownDeny, pos: { ...this.m_player.pos }, gain: 0.65 });
+      this.m_hudNotices.push({
+        kind: HudNoticeKind.CastigoFeedback,
+        worldPos: { ...this.m_boss.pos },
+        value: Math.round(this.m_config.castigoExecuteHp),
+        bonus: false,
+        title: "CASTIGO [F] · ÚLTIMOS 300 HP",
+        detail: "BAJA AL JEFE A 300 DE VIDA PARA REMATARLO CON DAÑO VERDADERO",
+        group: PickupGroup.Treasure,
+        isMajorBurst: false,
+      });
+      return false;
+    }
+
+    const toBoss = sub(this.m_boss.pos, this.m_player.pos);
+    if (lenSq(toBoss) > this.m_config.castigoRange * this.m_config.castigoRange) {
+      this.m_boss.castigoDenyFlash = 0.65;
+      this.m_audioCues.push({ kind: AudioCueKind.CooldownDeny, pos: { ...this.m_player.pos }, gain: 0.72 });
+      this.m_hudNotices.push({
+        kind: HudNoticeKind.CastigoFeedback,
+        worldPos: { ...this.m_boss.pos },
+        value: 0,
+        bonus: false,
+        title: "¡ACÉRCATE PARA CASTIGO [F]!",
+        detail: "ENTRA AL CÍRCULO DE RANGO DEL JEFE PARA REMATARLO",
+        group: PickupGroup.Treasure,
+        isMajorBurst: false,
+      });
+      return false;
+    }
+
+    // CASTIGO TRUE-DAMAGE EXECUTE: 300 True Damage obliterates the Boss!
+    this.m_boss.hp = 0;
+    this.m_boss.executeReady = false;
+    this.m_boss.state = BossAttackState.Dying;
+    this.m_boss.stateTimer = 0.95;
+    this.m_boss.hitFlash = 0.95;
+    this.m_boss.castigoBeamTimer = 0.95;
+    this.m_boss.castigoBeamPos = { ...this.m_boss.pos };
+
+    this.m_player.facing = safeNormalize(toBoss, this.m_player.facing);
+    this.m_player.castAnimTimer = 0.34;
+    this.m_player.castSkill = 3;
+    this.m_player.castDuration = 0.34;
+    this.m_player.invulnTimer = Math.max(this.m_player.invulnTimer, 1.3);
+
+    this.m_bossHazards = [];
+    this.m_bossProjectiles = [];
+
+    const bonusPts = 300 * this.pointsPerKill;
+    this.m_score += bonusPts;
+    this.m_bestScore = Math.max(this.m_bestScore, this.m_score);
+    this.m_screenShake = Math.max(this.m_screenShake, 1.25);
+
+    this.m_events.push({
+      kind: VisualEventKind.CastigoSmite,
+      prevPos: { ...this.m_player.pos },
+      pos: { ...this.m_boss.pos },
+      dir: { ...this.m_player.facing },
+      radius: 68,
+      strength: 3.2,
+    });
+    this.m_audioCues.push({ kind: AudioCueKind.CastigoSmite, pos: { ...this.m_boss.pos }, gain: 1.0 });
+    if (this.isElectroCoop) {
+      this.spawnShortCircuitArcs(this.m_boss.pos, this.m_player.facing, 10, 95, 0.35);
+    }
+    this.m_hudNotices.push({
+      kind: HudNoticeKind.BossDefeated,
+      worldPos: { ...this.m_boss.pos },
+      value: bonusPts,
+      bonus: this.isDoubleScoreActive,
+      title: "¡CASTIGO LETAL · JEFE DERROTADO!",
+      detail: `${bossName(this.m_boss.kind)} EJECUTADO (300 DAÑO VERDADERO)`,
+      group: PickupGroup.Treasure,
+      isMajorBurst: true,
+    });
+    return true;
+  }
+
+  private finishBossDeath(): void {
+    const bPos = { ...this.m_boss.pos };
+    this.m_events.push({
+      kind: VisualEventKind.BossDeath,
+      prevPos: { ...bPos },
+      pos: { ...bPos },
+      dir: { x: 0, y: -1 },
+      radius: 76,
+      strength: 3.4,
+    });
+    this.m_audioCues.push({ kind: AudioCueKind.BossDefeated, pos: { ...bPos }, gain: 1.0 });
+    this.m_screenShake = Math.max(this.m_screenShake, 1.05);
+
+    ++this.m_bossesDefeated;
+    this.m_requireNewHeartForNextBoss = true;
+    this.m_boss.active = false;
+    this.m_boss.kind = BossKind.None;
+    this.m_bossHazards = [];
+    this.m_bossProjectiles = [];
+
+    this.m_player.fCooldownLeft = 0;
+    this.m_spawnTimer = 2.1;
+    this.m_autoPickupTimer = 3.5;
+    this.checkHeartMilestone();
+  }
+
+  private pointInBossHazard(pt: Vec2, h: BossHazard, extraPad: number): boolean {
+    if (h.kind === BossHazardKind.MeteorZone) {
+      const r = h.radius + extraPad;
+      const d = sub(pt, h.pos);
+      return lenSq(d) <= r * r;
+    }
+    const endPt = add(h.pos, scale(h.dir, h.length));
+    return sdSegment(pt, h.pos, endPt) <= h.radius + extraPad;
+  }
+
+  private pickBossSafeRevivePos(): Vec2 {
+    const minX = this.m_config.borderMargin + 44;
+    const maxX = this.m_config.width - this.m_config.borderMargin - 44;
+    const minY = this.m_config.borderMargin + 40;
+    const maxY = this.m_config.height - this.m_config.borderMargin - 40;
+
+    let bestPos = this.clampToArena(
+      { x: this.m_config.width - this.m_boss.pos.x, y: this.m_config.height - this.m_boss.pos.y },
+      this.m_player.radius + 26
+    );
+    let bestScore = -1e9;
+
+    const kCols = 9;
+    const kRows = 5;
+    for (let gy = 0; gy < kRows; ++gy) {
+      const fy = gy / (kRows - 1);
+      for (let gx = 0; gx < kCols; ++gx) {
+        const fx = gx / (kCols - 1);
+        const cand: Vec2 = { x: minX + fx * (maxX - minX), y: minY + fy * (maxY - minY) };
+
+        const dBoss = len(sub(cand, this.m_boss.pos));
+        let score = dBoss * 1.45;
+
+        for (const hz of this.m_bossHazards) {
+          if (this.pointInBossHazard(cand, hz, 38)) {
+            score -= 1600;
+          } else if (this.pointInBossHazard(cand, hz, 85)) {
+            score -= 220;
+          }
+        }
+
+        for (const bp of this.m_bossProjectiles) {
+          const dCur = len(sub(cand, bp.pos));
+          const dFut = sdSegment(cand, bp.pos, add(bp.pos, scale(bp.vel, 0.45)));
+          const dMin = Math.min(dCur, dFut);
+          if (dMin < 95) {
+            score -= (95 - dMin) * 14;
+          }
+        }
+
+        const edgeClear = Math.min(cand.x - minX, maxX - cand.x, cand.y - minY, maxY - cand.y);
+        score += Math.min(edgeClear, 55) * 0.45;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestPos = cand;
+        }
+      }
+    }
+    return this.clampToArena(bestPos, this.m_player.radius + 14);
+  }
+
+  private triggerBossSafeRevive(): void {
+    this.m_extraLives = Math.max(0, this.m_extraLives - 1);
+    this.m_alive = true;
+
+    const oldPos = { ...this.m_player.pos };
+    const safePos = this.pickBossSafeRevivePos();
+
+    this.m_player.flashGhostPos = { ...oldPos };
+    this.m_player.flashGhostTimer = 0.48;
+    this.m_player.prevPos = { ...oldPos };
+    this.m_player.pos = { ...safePos };
+    this.m_player.moveTarget = { ...safePos };
+    this.m_player.hasMoveTarget = false;
+    this.m_player.facing = safeNormalize(sub(this.m_boss.pos, safePos), this.m_player.facing);
+
+    // Exactly 1.5 seconds of blinking invulnerability in the safe zone — ZERO damage to boss!
+    this.m_player.invulnTimer = this.m_config.bossReviveInvulnDuration;
+    this.m_player.bossReviveBlink = true;
+
+    this.m_screenShake = Math.max(this.m_screenShake, 0.55);
+    this.m_events.push({
+      kind: VisualEventKind.BossSafeRevive,
+      prevPos: { ...oldPos },
+      pos: { ...safePos },
+      dir: { ...this.m_player.facing },
+      radius: 38,
+      strength: 2.0,
+    });
+    this.emitCue(AudioCueKind.CastEOrigin, oldPos, 0.78);
+    this.emitCue(AudioCueKind.CastEDest, safePos, 0.96);
+    this.m_hudNotices.push({
+      kind: HudNoticeKind.BossSafeRevive,
+      worldPos: { ...safePos },
+      value: 1 + this.m_extraLives,
+      bonus: false,
+      title: "¡ZONA SEGURA · CORAZÓN USADO!",
+      detail: "INVULNERABILIDAD PARPADEANTE 1.5s · ¡ESQUIVA!",
+      group: PickupGroup.Control,
+      isMajorBurst: true,
+    });
+  }
+
+  private handlePlayerBossHit(hitDir: Vec2): void {
+    if (!this.m_alive || this.m_godMode || this.m_player.invulnTimer > 0) return;
+    if (this.m_boss.state === BossAttackState.Intro || this.m_boss.state === BossAttackState.Dying) return;
+
+    if (this.m_buffs.hasShield) {
+      this.m_buffs.hasShield = false;
+      this.m_buffs.shieldTimer = 0;
+      this.m_player.invulnTimer = Math.max(this.m_player.invulnTimer, 1.0);
+      this.m_player.bossReviveBlink = true;
+      this.m_screenShake = Math.max(this.m_screenShake, 0.48);
+      this.m_pickupBursts.push({
+        id: this.m_nextEntityId++,
+        pos: { ...this.m_player.pos },
+        group: PickupGroup.Control,
+        age: 0,
+        duration: 0.4,
+        scale: 1.25,
+      });
+      this.m_events.push({
+        kind: VisualEventKind.PickupControl,
+        prevPos: { ...this.m_player.pos },
+        pos: { ...this.m_player.pos },
+        dir: { ...hitDir },
+        radius: 44,
+        strength: 2.0,
+      });
+      this.emitCue(AudioCueKind.ShieldBreak, this.m_player.pos, 0.96, 1.0, 0, AudioCueFlag.StereoWide);
+      this.m_hudNotices.push({
+        kind: HudNoticeKind.PickupGrabbed,
+        worldPos: { ...this.m_player.pos },
+        value: 0,
+        bonus: false,
+        title: "¡ESCUDO ARCANO ABSORBIÓ EL GOLPE!",
+        detail: "SIGUE ESQUIVANDO",
+        group: PickupGroup.Control,
+        isMajorBurst: true,
+      });
+      return;
+    }
+
+    if (this.m_extraLives > 0) {
+      this.triggerBossSafeRevive();
+      return;
+    }
+
+    this.m_alive = false;
+    this.m_screenShake = 0.9;
+    this.m_events.push({
+      kind: VisualEventKind.PlayerHit,
+      prevPos: { ...this.m_player.pos },
+      pos: { ...this.m_player.pos },
+      dir: { ...hitDir },
+      radius: 46,
+      strength: 2.5,
+    });
+    this.m_audioCues.push({ kind: AudioCueKind.PlayerDefeated, pos: { ...this.m_player.pos }, gain: 1.0 });
+  }
+
+  private updateBossClassic(dt: number): void {
+    const p2 = this.m_boss.phase2;
+    const diffMult = this.m_difficulty === Difficulty.Hard ? 1.1 : this.m_difficulty === Difficulty.Easy ? 0.88 : 1.0;
+
+    const repositionMidRange = (speedScale: number) => {
+      const toP = sub(this.m_player.pos, this.m_boss.pos);
+      const dist = len(toP);
+      const dir = safeNormalize(toP, this.m_boss.facing);
+      this.m_boss.facing = dir;
+      const perp: Vec2 = { x: -dir.y, y: dir.x };
+      let moveDir = scale(perp, 0.72 * this.m_boss.beamSign);
+      if (dist > 320) moveDir = safeNormalize(add(moveDir, scale(dir, 0.65)), dir);
+      else if (dist < 205) moveDir = safeNormalize(sub(moveDir, scale(dir, 0.65)), perp);
+      else moveDir = safeNormalize(moveDir, perp);
+      const spd = (p2 ? 84 : 72) * diffMult * speedScale;
+      this.m_boss.vel = scale(moveDir, spd);
+      this.m_boss.pos = this.clampToArena(add(this.m_boss.pos, scale(this.m_boss.vel, dt)), this.m_boss.radius + 18);
+      this.m_boss.animPhase += dt * (6.8 * speedScale);
+    };
+
+    if (this.m_boss.state === BossAttackState.IdleMove) {
+      repositionMidRange(1.0);
+      this.m_boss.stateTimer -= dt;
+      if (this.m_boss.stateTimer <= 0) {
+        this.m_boss.vel = { x: 0, y: 0 };
+        this.m_boss.subStep = 0;
+        this.m_boss.subTimer = 0;
+        this.m_boss.state = BossAttackState.Telegraph;
+        const pat = this.m_boss.patternIndex % 3;
+
+        if (pat === 0) {
+          const windup = p2 ? 0.28 : 0.34;
+          const aim = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), this.m_boss.facing);
+          this.m_boss.facing = aim;
+          this.m_boss.dashTarget = aim;
+          this.m_boss.stateTimer = windup;
+
+          this.m_bossHazards.push({
+            id: this.m_nextEntityId++,
+            kind: BossHazardKind.AimSight,
+            pos: { ...this.m_boss.pos },
+            dir: { ...aim },
+            radius: 5.5,
+            length: 560,
+            angularVel: 0,
+            age: 0,
+            telegraphDuration: windup,
+            activeDuration: 0,
+            isElectro: false,
+            impactEmitted: false,
+          });
+          this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.72 });
+        } else if (pat === 1) {
+          this.m_boss.stateTimer = 0.22;
+          this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.65 });
+        } else {
+          const windup = p2 ? 0.76 : 0.86;
+          const aim = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), this.m_boss.facing);
+          this.m_boss.facing = aim;
+          this.m_boss.stateTimer = windup;
+
+          this.m_bossHazards.push({
+            id: this.m_nextEntityId++,
+            kind: BossHazardKind.LineCharge,
+            pos: { ...this.m_boss.pos },
+            dir: { ...aim },
+            radius: 13.5,
+            length: 680,
+            angularVel: 0,
+            age: 0,
+            telegraphDuration: windup,
+            activeDuration: 0.24,
+            isElectro: false,
+            impactEmitted: false,
+          });
+          this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.9 });
+        }
+      }
+    } else if (this.m_boss.state === BossAttackState.Telegraph) {
+      const pat = this.m_boss.patternIndex % 3;
+      this.m_boss.stateTimer -= dt;
+      if (this.m_boss.stateTimer <= 0) {
+        this.m_boss.state = BossAttackState.Executing;
+        if (pat === 0) {
+          const d = safeNormalize(this.m_boss.dashTarget, this.m_boss.facing);
+          const spd = (p2 ? 535 : 485) * diffMult;
+          const bp: BossProjectile = {
+            id: this.m_nextEntityId++,
+            prevPos: add(this.m_boss.pos, scale(d, this.m_boss.radius * 0.5)),
+            pos: add(this.m_boss.pos, scale(d, this.m_boss.radius + 10)),
+            vel: scale(d, spd),
+            radius: 5.8,
+            age: 0,
+            maxLife: 2.4,
+            curveRate: 0,
+            style: 0,
+          };
+          this.m_bossProjectiles.push(bp);
+          this.m_events.push({
+            kind: VisualEventKind.FireballTrail,
+            prevPos: { ...this.m_boss.pos },
+            pos: { ...bp.pos },
+            dir: { ...d },
+            radius: 14,
+            strength: 1.4,
+          });
+          this.m_audioCues.push({ kind: AudioCueKind.BossAttack, pos: { ...this.m_boss.pos }, gain: 0.88 });
+          this.m_boss.subStep = 1;
+          this.m_boss.subTimer = p2 ? 0.58 : 0.72;
+          this.m_boss.stateTimer = 0;
+        } else if (pat === 1) {
+          this.m_boss.subStep = 0;
+          this.m_boss.subTimer = 0;
+          this.m_boss.stateTimer = 0;
+        } else {
+          this.m_audioCues.push({ kind: AudioCueKind.BossAttack, pos: { ...this.m_boss.pos }, gain: 0.96 });
+          this.m_screenShake = Math.max(this.m_screenShake, 0.28);
+          this.m_boss.subStep = 1;
+          this.m_boss.subTimer = 0.52;
+          this.m_boss.stateTimer = p2 ? 1.55 : 0.34;
+        }
+      }
+    } else if (this.m_boss.state === BossAttackState.Executing) {
+      const pat = this.m_boss.patternIndex % 3;
+      if (pat === 0) {
+        const maxShots = p2 ? 4 : 3;
+        repositionMidRange(0.45);
+        this.m_boss.subTimer -= dt;
+        if (this.m_boss.subTimer <= 0) {
+          const shotsFired = Math.floor((this.m_boss.subStep + 1) / 2);
+          if ((this.m_boss.subStep & 1) === 1) {
+            if (shotsFired >= maxShots) {
+              this.m_boss.state = BossAttackState.Recover;
+              this.m_boss.stateTimer = p2 ? 0.62 : 0.78;
+              ++this.m_boss.patternIndex;
+            } else {
+              let aimPt = { ...this.m_player.pos };
+              if (shotsFired === 1 && this.m_player.hasMoveTarget) {
+                aimPt = add(aimPt, scale(safeNormalize(sub(this.m_player.moveTarget, this.m_player.pos), { x: 0, y: 0 }), 36));
+              } else if (shotsFired === 2) {
+                aimPt = add(aimPt, scale(this.m_player.facing, 26));
+              }
+              const aim = safeNormalize(sub(aimPt, this.m_boss.pos), this.m_boss.facing);
+              const windup = p2 ? 0.28 : 0.33;
+              this.m_boss.facing = aim;
+              this.m_boss.dashTarget = aim;
+
+              this.m_bossHazards.push({
+                id: this.m_nextEntityId++,
+                kind: BossHazardKind.AimSight,
+                pos: { ...this.m_boss.pos },
+                dir: { ...aim },
+                radius: 5.5,
+                length: 560,
+                angularVel: 0,
+                age: 0,
+                telegraphDuration: windup,
+                activeDuration: 0,
+                isElectro: false,
+                impactEmitted: false,
+              });
+              this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.65 });
+              ++this.m_boss.subStep;
+              this.m_boss.subTimer = windup;
+            }
+          } else {
+            const d = safeNormalize(this.m_boss.dashTarget, this.m_boss.facing);
+            const spd = (p2 ? 535 : 485) * diffMult;
+            const bp: BossProjectile = {
+              id: this.m_nextEntityId++,
+              prevPos: add(this.m_boss.pos, scale(d, this.m_boss.radius * 0.5)),
+              pos: add(this.m_boss.pos, scale(d, this.m_boss.radius + 10)),
+              vel: scale(d, spd),
+              radius: 5.8,
+              age: 0,
+              maxLife: 2.4,
+              curveRate: 0,
+              style: 0,
+            };
+            this.m_bossProjectiles.push(bp);
+            this.m_events.push({
+              kind: VisualEventKind.FireballTrail,
+              prevPos: { ...this.m_boss.pos },
+              pos: { ...bp.pos },
+              dir: { ...d },
+              radius: 14,
+              strength: 1.4,
+            });
+            this.m_audioCues.push({ kind: AudioCueKind.BossAttack, pos: { ...this.m_boss.pos }, gain: 0.88 });
+            ++this.m_boss.subStep;
+            this.m_boss.subTimer = p2 ? 0.58 : 0.74;
+          }
+        }
+      } else if (pat === 1) {
+        const totalCircles = p2 ? 4 : 3;
+        repositionMidRange(0.55);
+        this.m_boss.subTimer -= dt;
+        if (this.m_boss.subStep < totalCircles && this.m_boss.subTimer <= 0) {
+          let target = { ...this.m_player.pos };
+          if ((this.m_boss.subStep & 1) === 1) {
+            target = add(target, scale(this.m_player.facing, 28));
+          }
+          target = this.clampToArena(target, 54);
+          this.m_bossHazards.push({
+            id: this.m_nextEntityId++,
+            kind: BossHazardKind.MeteorZone,
+            pos: target,
+            dir: { x: 1, y: 0 },
+            radius: 50,
+            length: 0,
+            angularVel: 0,
+            age: 0,
+            telegraphDuration: p2 ? 0.78 : 0.86,
+            activeDuration: 0.22,
+            isElectro: false,
+            impactEmitted: false,
+          });
+          this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...target }, gain: 0.65 });
+          ++this.m_boss.subStep;
+          this.m_boss.subTimer = p2 ? 0.66 : 0.8;
+        } else if (this.m_boss.subStep >= totalCircles && this.m_boss.subTimer <= 0) {
+          this.m_boss.state = BossAttackState.Recover;
+          this.m_boss.stateTimer = p2 ? 0.58 : 0.74;
+          ++this.m_boss.patternIndex;
+        }
+      } else {
+        if (p2 && this.m_boss.subStep === 1) {
+          this.m_boss.subTimer -= dt;
+          if (this.m_boss.subTimer <= 0) {
+            this.m_boss.subStep = 2;
+            const windup = 0.76;
+            const aim = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), this.m_boss.facing);
+            this.m_boss.facing = aim;
+            this.m_bossHazards.push({
+              id: this.m_nextEntityId++,
+              kind: BossHazardKind.LineCharge,
+              pos: { ...this.m_boss.pos },
+              dir: { ...aim },
+              radius: 13.5,
+              length: 680,
+              angularVel: 0,
+              age: 0,
+              telegraphDuration: windup,
+              activeDuration: 0.24,
+              isElectro: false,
+              impactEmitted: false,
+            });
+            this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.88 });
+          }
+        }
+        this.m_boss.stateTimer -= dt;
+        if (this.m_boss.stateTimer <= 0) {
+          this.m_boss.state = BossAttackState.Recover;
+          this.m_boss.stateTimer = p2 ? 0.62 : 0.78;
+          ++this.m_boss.patternIndex;
+        }
+      }
+    } else if (this.m_boss.state === BossAttackState.Recover) {
+      this.m_boss.facing = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), this.m_boss.facing);
+      this.m_boss.stateTimer -= dt;
+      if (this.m_boss.stateTimer <= 0) {
+        this.m_boss.state = BossAttackState.IdleMove;
+        this.m_boss.stateTimer = p2 ? 0.72 : 0.96;
+        this.m_boss.beamSign = -this.m_boss.beamSign;
+      }
+    }
+  }
+
+  private updateBossElectro(dt: number): void {
+    const p2 = this.m_boss.phase2;
+    const diffMult = this.m_difficulty === Difficulty.Hard ? 1.1 : this.m_difficulty === Difficulty.Easy ? 0.88 : 1.0;
+
+    const strafeMidRange = (speedScale: number) => {
+      const toP = sub(this.m_player.pos, this.m_boss.pos);
+      const dist = len(toP);
+      const dir = safeNormalize(toP, this.m_boss.facing);
+      this.m_boss.facing = dir;
+      const perp: Vec2 = { x: -dir.y, y: dir.x };
+      let moveDir = scale(perp, 0.85 * this.m_boss.beamSign);
+      if (dist > 340) moveDir = safeNormalize(add(moveDir, scale(dir, 0.55)), dir);
+      else if (dist < 220) moveDir = safeNormalize(sub(moveDir, scale(dir, 0.65)), perp);
+      else moveDir = safeNormalize(moveDir, perp);
+      const spd = (p2 ? 102 : 88) * diffMult * speedScale;
+      this.m_boss.vel = scale(moveDir, spd);
+      this.m_boss.pos = this.clampToArena(add(this.m_boss.pos, scale(this.m_boss.vel, dt)), this.m_boss.radius + 18);
+      this.m_boss.animPhase += dt * (8.5 * speedScale);
+    };
+
+    if (this.m_boss.state === BossAttackState.IdleMove) {
+      strafeMidRange(1.0);
+      this.m_boss.stateTimer -= dt;
+      if (this.m_boss.stateTimer <= 0) {
+        this.m_boss.vel = { x: 0, y: 0 };
+        this.m_boss.subStep = 0;
+        this.m_boss.subTimer = 0;
+        this.m_boss.state = BossAttackState.Telegraph;
+        const pat = this.m_boss.patternIndex % 3;
+
+        if (pat === 0) {
+          const windup = p2 ? 0.3 : 0.35;
+          const aim = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), this.m_boss.facing);
+          this.m_boss.facing = aim;
+          this.m_boss.dashTarget = aim;
+          this.m_boss.stateTimer = windup;
+
+          this.m_bossHazards.push({
+            id: this.m_nextEntityId++,
+            kind: BossHazardKind.AimSight,
+            pos: { ...this.m_boss.pos },
+            dir: { ...aim },
+            radius: 5.0,
+            length: 600,
+            angularVel: 0,
+            age: 0,
+            telegraphDuration: windup,
+            activeDuration: 0,
+            isElectro: true,
+            impactEmitted: false,
+          });
+          this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.72 });
+        } else if (pat === 1) {
+          this.m_boss.stateTimer = 0.22;
+          this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.65 });
+        } else {
+          const windup = p2 ? 0.78 : 0.88;
+          const aim = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), this.m_boss.facing);
+          this.m_boss.facing = aim;
+          this.m_boss.stateTimer = windup;
+
+          this.m_bossHazards.push({
+            id: this.m_nextEntityId++,
+            kind: BossHazardKind.TeslaBeam,
+            pos: { ...this.m_boss.pos },
+            dir: { ...aim },
+            radius: 14.5,
+            length: 680,
+            angularVel: 0,
+            age: 0,
+            telegraphDuration: windup,
+            activeDuration: 0.25,
+            isElectro: true,
+            impactEmitted: false,
+          });
+          this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.92 });
+        }
+      }
+    } else if (this.m_boss.state === BossAttackState.Telegraph) {
+      const pat = this.m_boss.patternIndex % 3;
+      this.m_boss.stateTimer -= dt;
+      if (this.m_boss.stateTimer <= 0) {
+        this.m_boss.state = BossAttackState.Executing;
+        if (pat === 0) {
+          const d = safeNormalize(this.m_boss.dashTarget, this.m_boss.facing);
+          const spd = (p2 ? 565 : 515) * diffMult;
+          const bp: BossProjectile = {
+            id: this.m_nextEntityId++,
+            prevPos: add(this.m_boss.pos, scale(d, this.m_boss.radius * 0.5)),
+            pos: add(this.m_boss.pos, scale(d, this.m_boss.radius + 10)),
+            vel: scale(d, spd),
+            radius: 5.4,
+            age: 0,
+            maxLife: 2.4,
+            curveRate: 0,
+            style: 3,
+          };
+          this.m_bossProjectiles.push(bp);
+          this.spawnShortCircuitArcs(this.m_boss.pos, d, 2, 40, 0.14);
+          this.m_audioCues.push({ kind: AudioCueKind.BossAttack, pos: { ...this.m_boss.pos }, gain: 0.88 });
+          this.m_boss.subStep = 1;
+          this.m_boss.subTimer = p2 ? 0.62 : 0.78;
+          this.m_boss.stateTimer = 0;
+        } else if (pat === 1) {
+          this.m_boss.subStep = 0;
+          this.m_boss.subTimer = 0;
+          this.m_boss.stateTimer = 0;
+        } else {
+          this.m_audioCues.push({ kind: AudioCueKind.ShortCircuitBlast, pos: { ...this.m_boss.pos }, gain: 0.95 });
+          this.m_screenShake = Math.max(this.m_screenShake, 0.3);
+          this.m_boss.subStep = 1;
+          this.m_boss.subTimer = 0.55;
+          this.m_boss.stateTimer = p2 ? 1.6 : 0.36;
+        }
+      }
+    } else if (this.m_boss.state === BossAttackState.Executing) {
+      const pat = this.m_boss.patternIndex % 3;
+      if (pat === 0) {
+        const maxShots = p2 ? 4 : 3;
+        const betweenShots = (this.m_boss.subStep & 1) === 1;
+        if (betweenShots) strafeMidRange(1.25);
+        this.m_boss.subTimer -= dt;
+        if (this.m_boss.subTimer <= 0) {
+          const shotsFired = Math.floor((this.m_boss.subStep + 1) / 2);
+          if (betweenShots) {
+            if (shotsFired >= maxShots) {
+              this.m_boss.state = BossAttackState.Recover;
+              this.m_boss.stateTimer = p2 ? 0.62 : 0.78;
+              ++this.m_boss.patternIndex;
+            } else {
+              this.m_boss.beamSign = -this.m_boss.beamSign;
+              let aimPt = { ...this.m_player.pos };
+              if (shotsFired === 1) aimPt = add(aimPt, scale(this.m_player.facing, 24));
+              const aim = safeNormalize(sub(aimPt, this.m_boss.pos), this.m_boss.facing);
+              const windup = p2 ? 0.3 : 0.35;
+              this.m_boss.facing = aim;
+              this.m_boss.dashTarget = aim;
+
+              this.m_bossHazards.push({
+                id: this.m_nextEntityId++,
+                kind: BossHazardKind.AimSight,
+                pos: { ...this.m_boss.pos },
+                dir: { ...aim },
+                radius: 5.0,
+                length: 600,
+                angularVel: 0,
+                age: 0,
+                telegraphDuration: windup,
+                activeDuration: 0,
+                isElectro: true,
+                impactEmitted: false,
+              });
+              this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.68 });
+              ++this.m_boss.subStep;
+              this.m_boss.subTimer = windup;
+            }
+          } else {
+            const d = safeNormalize(this.m_boss.dashTarget, this.m_boss.facing);
+            const spd = (p2 ? 565 : 515) * diffMult;
+            this.m_bossProjectiles.push({
+              id: this.m_nextEntityId++,
+              prevPos: add(this.m_boss.pos, scale(d, this.m_boss.radius * 0.5)),
+              pos: add(this.m_boss.pos, scale(d, this.m_boss.radius + 10)),
+              vel: scale(d, spd),
+              radius: 5.4,
+              age: 0,
+              maxLife: 2.4,
+              curveRate: 0,
+              style: 3,
+            });
+            this.spawnShortCircuitArcs(this.m_boss.pos, d, 2, 40, 0.14);
+            this.m_audioCues.push({ kind: AudioCueKind.BossAttack, pos: { ...this.m_boss.pos }, gain: 0.88 });
+            ++this.m_boss.subStep;
+            this.m_boss.subTimer = p2 ? 0.62 : 0.78;
+          }
+        }
+      } else if (pat === 1) {
+        const totalCircles = p2 ? 4 : 3;
+        strafeMidRange(0.7);
+        this.m_boss.subTimer -= dt;
+        if (this.m_boss.subStep < totalCircles && this.m_boss.subTimer <= 0) {
+          let target = { ...this.m_player.pos };
+          if ((this.m_boss.subStep & 1) === 1) target = add(target, scale(this.m_player.facing, 32));
+          target = this.clampToArena(target, 58);
+
+          this.m_bossHazards.push({
+            id: this.m_nextEntityId++,
+            kind: BossHazardKind.MeteorZone,
+            pos: target,
+            dir: { x: 1, y: 0 },
+            radius: 56,
+            length: 0,
+            angularVel: 0,
+            age: 0,
+            telegraphDuration: p2 ? 0.8 : 0.9,
+            activeDuration: 0.24,
+            isElectro: true,
+            impactEmitted: false,
+          });
+          this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...target }, gain: 0.68 });
+          ++this.m_boss.subStep;
+          this.m_boss.subTimer = p2 ? 0.68 : 0.84;
+        } else if (this.m_boss.subStep >= totalCircles && this.m_boss.subTimer <= 0) {
+          this.m_boss.state = BossAttackState.Recover;
+          this.m_boss.stateTimer = p2 ? 0.58 : 0.74;
+          ++this.m_boss.patternIndex;
+        }
+      } else {
+        if (p2 && this.m_boss.subStep === 1) {
+          this.m_boss.subTimer -= dt;
+          if (this.m_boss.subTimer <= 0) {
+            this.m_boss.subStep = 2;
+            const windup = 0.78;
+            const aim = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), this.m_boss.facing);
+            this.m_boss.facing = aim;
+            this.m_bossHazards.push({
+              id: this.m_nextEntityId++,
+              kind: BossHazardKind.TeslaBeam,
+              pos: { ...this.m_boss.pos },
+              dir: { ...aim },
+              radius: 14.5,
+              length: 680,
+              angularVel: 0,
+              age: 0,
+              telegraphDuration: windup,
+              activeDuration: 0.25,
+              isElectro: true,
+              impactEmitted: false,
+            });
+            this.m_audioCues.push({ kind: AudioCueKind.BossTelegraph, pos: { ...this.m_boss.pos }, gain: 0.9 });
+          }
+        }
+        this.m_boss.stateTimer -= dt;
+        if (this.m_boss.stateTimer <= 0) {
+          this.m_boss.state = BossAttackState.Recover;
+          this.m_boss.stateTimer = p2 ? 0.62 : 0.78;
+          ++this.m_boss.patternIndex;
+        }
+      }
+    } else if (this.m_boss.state === BossAttackState.Recover) {
+      this.m_boss.facing = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), this.m_boss.facing);
+      this.m_boss.stateTimer -= dt;
+      if (this.m_boss.stateTimer <= 0) {
+        this.m_boss.state = BossAttackState.IdleMove;
+        this.m_boss.stateTimer = p2 ? 0.72 : 0.96;
+        this.m_boss.beamSign = -this.m_boss.beamSign;
+      }
+    }
+  }
+
+  private updateBossHazards(dt: number): void {
+    if (this.m_bossHazards.length === 0) return;
+    const alive: BossHazard[] = [];
+    for (const hz of this.m_bossHazards) {
+      hz.age += dt;
+      const isActive = hz.age >= hz.telegraphDuration;
+      const totalDur = hz.telegraphDuration + hz.activeDuration;
+
+      if (hz.kind === BossHazardKind.AimSight) {
+        if (hz.age < hz.telegraphDuration) alive.push(hz);
+        continue;
+      }
+
+      if ((hz.kind === BossHazardKind.TeslaBeam || hz.kind === BossHazardKind.LineCharge) && !isActive) {
+        hz.pos = { ...this.m_boss.pos };
+      }
+
+      if (isActive && !hz.impactEmitted) {
+        hz.impactEmitted = true;
+        if (hz.kind === BossHazardKind.MeteorZone) {
+          this.m_events.push({
+            kind: hz.isElectro ? VisualEventKind.ShortCircuitBlast : VisualEventKind.BossImpact,
+            prevPos: { ...hz.pos },
+            pos: { ...hz.pos },
+            dir: { x: 0, y: -1 },
+            radius: hz.radius * 0.72,
+            strength: 2.0,
+          });
+          this.m_audioCues.push({
+            kind: hz.isElectro ? AudioCueKind.ShortCircuitBlast : AudioCueKind.FireballImpact,
+            pos: { ...hz.pos },
+            gain: 0.8,
+          });
+          if (hz.isElectro) {
+            this.spawnShortCircuitArcs(hz.pos, { x: 1, y: 0 }, 4, hz.radius * 1.05, 0.22);
+          }
+          this.m_screenShake = Math.max(this.m_screenShake, 0.24);
+        } else {
+          this.m_audioCues.push({
+            kind: hz.isElectro ? AudioCueKind.ShortCircuitBlast : AudioCueKind.BossAttack,
+            pos: { ...hz.pos },
+            gain: 0.9,
+          });
+          this.m_screenShake = Math.max(this.m_screenShake, 0.26);
+        }
+      }
+
+      if (isActive && this.m_alive && this.m_player.invulnTimer <= 0) {
+        if (this.pointInBossHazard(this.m_player.pos, hz, Math.max(0, this.m_player.radius - 4.5))) {
+          this.handlePlayerBossHit(safeNormalize(sub(this.m_player.pos, hz.pos), { x: 1, y: 0 }));
+        }
+      }
+
+      if (hz.age < totalDur) alive.push(hz);
+    }
+    this.m_bossHazards = alive;
+  }
+
+  private updateBossProjectiles(dt: number): void {
+    if (this.m_bossProjectiles.length === 0) return;
+    const alive: BossProjectile[] = [];
+    for (const bp of this.m_bossProjectiles) {
+      bp.prevPos = { ...bp.pos };
+      if (Math.abs(bp.curveRate) > 1e-4) {
+        bp.vel = rotateVec(bp.vel, bp.curveRate * dt);
+      }
+      bp.pos = add(bp.pos, scale(bp.vel, dt));
+      bp.age += dt;
+
+      if (
+        bp.age >= bp.maxLife ||
+        bp.pos.x < -36 ||
+        bp.pos.x > this.m_config.width + 36 ||
+        bp.pos.y < -36 ||
+        bp.pos.y > this.m_config.height + 36
+      ) {
+        continue;
+      }
+
+      if (this.m_alive && this.m_player.invulnTimer <= 0) {
+        const hitR = (bp.radius + this.m_player.radius) * 0.84;
+        if (segmentCircleHit(bp.prevPos, bp.pos, this.m_player.pos, hitR)) {
+          this.handlePlayerBossHit(safeNormalize(bp.vel, { x: 1, y: 0 }));
+          continue;
+        }
+      }
+      alive.push(bp);
+    }
+    this.m_bossProjectiles = alive;
+  }
+
+  private updateBoss(dt: number): void {
+    if (!this.m_boss.active) return;
+
+    this.m_boss.hitFlash = Math.max(0, this.m_boss.hitFlash - dt * 1.4);
+    this.m_boss.castigoBeamTimer = Math.max(0, this.m_boss.castigoBeamTimer - dt);
+    this.m_boss.castigoDenyFlash = Math.max(0, this.m_boss.castigoDenyFlash - dt);
+
+    const hpDiff = this.m_boss.displayHp - this.m_boss.hp;
+    if (hpDiff > 0.1) {
+      this.m_boss.displayHp = Math.max(this.m_boss.hp, this.m_boss.displayHp - Math.max(140, hpDiff * 4.5) * dt);
+    } else {
+      this.m_boss.displayHp = this.m_boss.hp;
+    }
+
+    if (this.m_boss.state === BossAttackState.Intro) {
+      this.m_boss.facing = safeNormalize(sub(this.m_player.pos, this.m_boss.pos), this.m_boss.facing);
+      this.m_boss.animPhase += dt * 4.0;
+      this.m_boss.stateTimer -= dt;
+      if (this.m_boss.stateTimer <= 0) {
+        this.m_boss.state = BossAttackState.IdleMove;
+        this.m_boss.stateTimer = 0.7;
+      }
+      return;
+    }
+
+    if (this.m_boss.state === BossAttackState.Dying) {
+      this.m_boss.stateTimer -= dt;
+      if (this.m_boss.stateTimer <= 0) {
+        this.finishBossDeath();
+      }
+      return;
+    }
+
+    if (this.m_boss.kind === BossKind.VoltMechaRooster) {
+      this.updateBossElectro(dt);
+    } else {
+      this.updateBossClassic(dt);
+    }
+
+    this.updateBossHazards(dt);
+    this.updateBossProjectiles(dt);
+
+    if (this.m_boss.active && this.m_alive && this.m_player.invulnTimer <= 0) {
+      const hitDist = (this.m_player.radius + this.m_boss.radius) * 0.86;
+      const d = sub(this.m_player.pos, this.m_boss.pos);
+      if (lenSq(d) <= hitDist * hitDist) {
+        this.handlePlayerBossHit(safeNormalize(d, { x: 0, y: 1 }));
+      }
+    }
+  }
+
   tryCastF(targetWorld: Vec2): boolean {
-    if (!this.m_alive || this.m_player.fCooldownLeft > 0) return false;
+    if (!this.m_alive) return false;
+    if (this.m_boss.active) {
+      return this.tryCastCastigo();
+    }
+    if (this.m_player.fCooldownLeft > 0) return false;
     const origin = { ...this.m_player.pos };
+    const nearMiss = this.checkNearMissAt(origin);
     const toTarget = sub(targetWorld, origin);
     const dist = len(toTarget);
     const dir = safeNormalize(toTarget, this.m_player.facing);
@@ -1596,8 +2913,12 @@ export class ArenaWorld {
     this.m_player.castSkill = 0;
 
     this.m_events.push({ kind: VisualEventKind.LolFlash, prevPos: { ...origin }, pos: { ...dest }, dir, radius: 44, strength: 2.3 });
-    this.m_audioCues.push({ kind: AudioCueKind.CastF, pos: { ...dest }, gain: 0.98 });
-    this.m_screenShake = Math.max(this.m_screenShake, 0.3);
+    this.emitCue(AudioCueKind.CastF, dest, 0.98, 1.0, 0, AudioCueFlag.StereoWide);
+    if (nearMiss) {
+      this.emitCue(AudioCueKind.NearMissDodge, dest, 0.92, 1.0, 0, AudioCueFlag.StereoWide);
+    }
+    this.addCameraKick(scale(dir, 32.0));
+    this.m_screenShake = Math.max(this.m_screenShake, 0.24);
     return true;
   }
 
@@ -1645,6 +2966,18 @@ export class ArenaWorld {
       }
       this.m_npcs = surviving;
 
+      if (
+        this.m_boss.active &&
+        this.m_boss.state !== BossAttackState.Intro &&
+        this.m_boss.state !== BossAttackState.Dying
+      ) {
+        const rb = blastR + this.m_boss.radius;
+        const db = sub(this.m_boss.pos, center);
+        if (lenSq(db) <= rb * rb) {
+          this.damageBossNormal(this.m_config.playerRBossDamage, this.m_boss.pos, safeNormalize(db, { x: 1, y: 0 }), true);
+        }
+      }
+
       let sfxCount = 0;
       for (let i = 0; i < caught.length; ++i) {
         if (i + 1 < caught.length && this.m_lightningArcs.length < 40) {
@@ -1661,6 +2994,9 @@ export class ArenaWorld {
         const emitSfx = sfxCount < 2;
         if (emitSfx) ++sfxCount;
         this.registerNpcKill(caught[i], safeNormalize(sub(caught[i].pos, center)), 0.85, emitSfx, true);
+      }
+      if (caught.length >= 5) {
+        this.emitCue(AudioCueKind.UltWipeChoir, center, 0.86, 1.0, 0, AudioCueFlag.StereoWide);
       }
       this.checkHeartMilestone();
       return true;
@@ -1700,8 +3036,25 @@ export class ArenaWorld {
       else surviving.push(npc);
     }
     this.m_npcs = surviving;
+    let deathSfxCount = 0;
     for (const v of victims) {
-      this.registerNpcKill(v, safeNormalize(sub(v.pos, center)), 0.72, true, false);
+      const emitSfx = deathSfxCount < 2;
+      if (emitSfx) ++deathSfxCount;
+      this.registerNpcKill(v, safeNormalize(sub(v.pos, center)), 0.72, emitSfx, false);
+    }
+    if (victims.length >= 5) {
+      this.emitCue(AudioCueKind.UltWipeChoir, center, 0.86, 1.0, 0, AudioCueFlag.StereoWide);
+    }
+    if (
+      this.m_boss.active &&
+      this.m_boss.state !== BossAttackState.Intro &&
+      this.m_boss.state !== BossAttackState.Dying
+    ) {
+      const rb = blastR + this.m_boss.radius;
+      const db = sub(this.m_boss.pos, center);
+      if (lenSq(db) <= rb * rb) {
+        this.damageBossNormal(this.m_config.playerRBossDamage, this.m_boss.pos, safeNormalize(db, { x: 1, y: 0 }), false);
+      }
     }
     this.checkHeartMilestone();
 
@@ -1814,12 +3167,33 @@ export class ArenaWorld {
   private updatePlayer(dt: number, input: InputState): void {
     const p = this.m_player;
     p.prevPos = { ...p.pos };
+    p.prevECooldown = p.eCooldownLeft;
+    p.prevFCooldown = p.fCooldownLeft;
+    p.prevRCooldown = p.rCooldownLeft;
+
     p.qCooldownLeft = Math.max(0, p.qCooldownLeft - dt);
     p.eCooldownLeft = Math.max(0, p.eCooldownLeft - dt);
     p.fCooldownLeft = Math.max(0, p.fCooldownLeft - dt);
     p.rCooldownLeft = Math.max(0, p.rCooldownLeft - dt);
+
+    if (p.prevECooldown > 0 && p.eCooldownLeft <= 0) {
+      this.emitCue(AudioCueKind.SkillReadyE, p.pos, 0.82);
+    }
+    if (p.prevFCooldown > 0 && p.fCooldownLeft <= 0 && !this.m_boss.active) {
+      this.emitCue(AudioCueKind.SkillReadyF, p.pos, 0.86);
+    }
+    if (p.prevRCooldown > 0 && p.rCooldownLeft <= 0) {
+      this.emitCue(AudioCueKind.SkillReadyR, p.pos, 0.94, 1.0, 0, AudioCueFlag.StereoWide);
+    }
+
     p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+    if (p.invulnTimer <= 0) {
+      p.bossReviveBlink = false;
+    }
     p.castAnimTimer = Math.max(0, p.castAnimTimer - dt);
+    p.qMuzzleTimer = Math.max(0, p.qMuzzleTimer - dt);
+    p.qBufferTimer = Math.max(0, p.qBufferTimer - dt);
+    p.cooldownDenyQuietTimer = Math.max(0, p.cooldownDenyQuietTimer - dt);
     p.moveMarkerTimer = Math.max(0, p.moveMarkerTimer - dt);
     p.flashGhostTimer = Math.max(0, p.flashGhostTimer - dt);
     p.lolFlashTimer = Math.max(0, p.lolFlashTimer - dt);
@@ -1839,6 +3213,7 @@ export class ArenaWorld {
           radius: 7.5,
           strength: 0.55,
         });
+        this.emitCue(AudioCueKind.StopBrake, p.pos, 0.72);
       }
       p.hasMoveTarget = false;
       p.moveTarget = { ...p.pos };
@@ -1857,10 +3232,29 @@ export class ArenaWorld {
       }
     }
 
-    if (input.castR) this.tryCastR();
-    if (input.castE) this.tryCastE(input.cursorWorld);
-    if (input.castF) this.tryCastF(input.cursorWorld);
-    if (input.castQ) this.tryCastQ(input.cursorWorld);
+    const emitDenyIfQuiet = () => {
+      if (p.cooldownDenyQuietTimer <= 0) {
+        p.cooldownDenyQuietTimer = 0.16;
+        this.emitCue(AudioCueKind.CooldownDeny, p.pos, 0.7);
+      }
+    };
+    if (input.castR && !this.tryCastR()) emitDenyIfQuiet();
+    if (input.castE && !this.tryCastE(input.cursorWorld)) emitDenyIfQuiet();
+    if (input.castF) {
+      if (!this.tryCastF(input.cursorWorld) && !this.m_boss.active) emitDenyIfQuiet();
+    }
+    if (input.castQ) {
+      if (!this.tryCastQ(input.cursorWorld)) {
+        if (p.qCooldownLeft > 0 && p.qCooldownLeft <= 0.085) {
+          p.qBufferTimer = 0.095;
+          p.qBufferTarget = { ...input.cursorWorld };
+        } else {
+          emitDenyIfQuiet();
+        }
+      }
+    } else if (p.qBufferTimer > 0 && p.qCooldownLeft <= 0) {
+      this.tryCastQ(p.qBufferTarget);
+    }
 
     const effPlayerSpeed =
       this.m_buffs.speedHasteTimer > 0 ? this.m_config.playerSpeed * 1.35 : this.m_config.playerSpeed;
@@ -1912,7 +3306,15 @@ export class ArenaWorld {
     }
 
     p.pos = this.clampToArena(p.pos, p.radius);
-    this.m_distanceUnits += len(sub(p.pos, walkStart));
+    const walked = len(sub(p.pos, walkStart));
+    this.m_distanceUnits += walked;
+    if (walked > 0.01 && this.isWaterWetAt(p.pos)) {
+      p.waterStepAccum += walked;
+      if (p.waterStepAccum >= 38) {
+        p.waterStepAccum = 0;
+        this.emitCue(AudioCueKind.WaterStep, p.pos, 0.55);
+      }
+    }
 
     if (this.m_heart.active) {
       this.m_heart.age += dt;
@@ -1932,6 +3334,7 @@ export class ArenaWorld {
       if (lenSq(sub(p.pos, this.m_heart.pos)) <= grabR * grabR) {
         this.m_heart.active = false;
         ++this.m_extraLives;
+        this.m_requireNewHeartForNextBoss = false;
         p.heartGrabPos = { ...this.m_heart.pos };
         p.heartGrabAnimTimer = 1.3;
         this.m_screenShake = Math.max(this.m_screenShake, 0.24);
@@ -1952,6 +3355,13 @@ export class ArenaWorld {
           group: PickupGroup.Treasure,
         });
         this.checkHeartMilestone();
+        if (
+          this.totalHearts >= this.m_config.bossTriggerHearts &&
+          !this.m_boss.active &&
+          !this.m_requireNewHeartForNextBoss
+        ) {
+          this.spawnBoss();
+        }
       }
     }
 
@@ -1980,6 +3390,51 @@ export class ArenaWorld {
         proj.pos.y < 6 ||
         proj.pos.y > this.m_config.height - 6;
 
+      if (
+        !destroy &&
+        this.m_boss.active &&
+        this.m_boss.state !== BossAttackState.Intro &&
+        this.m_boss.state !== BossAttackState.Dying
+      ) {
+        if (segmentCircleHit(proj.prevPos, proj.pos, this.m_boss.pos, proj.radius + this.m_boss.radius)) {
+          hitNpc = true;
+          destroy = true;
+          if (proj.fromPlayerQ && !proj.countedStreak) {
+            proj.countedStreak = true;
+            const wasX2 = this.isDoubleScoreActive;
+            ++this.m_skillshotStreak;
+            this.m_bestSkillshotStreak = Math.max(this.m_bestSkillshotStreak, this.m_skillshotStreak);
+            if (!wasX2 && this.isDoubleScoreActive) {
+              this.emitCue(AudioCueKind.StreakOverdriveX2, this.m_player.pos, 1.0, 1.0, this.m_skillshotStreak, AudioCueFlag.StereoWide);
+              this.m_hudNotices.push({
+                kind: HudNoticeKind.StreakX2Activated,
+                worldPos: { ...this.m_player.pos },
+                value: this.m_skillshotStreak,
+                bonus: true,
+                group: PickupGroup.Attack,
+              });
+            } else if (this.m_skillshotStreak > 0 && this.m_skillshotStreak < this.m_config.skillshotStreakThreshold && this.m_skillshotStreak % 5 === 0) {
+              this.emitCue(AudioCueKind.StreakMilestone, proj.pos, 0.8, 1.0, Math.floor(this.m_skillshotStreak / 5), AudioCueFlag.StereoWide);
+            }
+          }
+          const atBarrier = this.m_boss.hp <= this.m_config.castigoExecuteHp + 0.5;
+          this.damageBossNormal(this.m_config.playerQBossDamage, proj.pos, dir, proj.isWaterBolt);
+          if (!atBarrier) {
+            const hFlags = this.currentQFlags();
+            this.emitCue(AudioCueKind.QHitmarker, proj.pos, 0.9, 1.0, this.m_skillshotStreak, hFlags);
+            this.emitCue(
+              proj.isWaterBolt ? AudioCueKind.ShortCircuitBlast : AudioCueKind.FireballImpact,
+              proj.pos,
+              0.92,
+              1.0,
+              this.m_skillshotStreak,
+              hFlags
+            );
+            this.addCameraKick(scale(dir, 30.0));
+          }
+        }
+      }
+
       if (!destroy) {
         for (let i = 0; i < this.m_npcs.length; ++i) {
           if (npcKilled[i]) continue;
@@ -2001,6 +3456,7 @@ export class ArenaWorld {
               ++this.m_skillshotStreak;
               this.m_bestSkillshotStreak = Math.max(this.m_bestSkillshotStreak, this.m_skillshotStreak);
               if (!wasX2 && this.isDoubleScoreActive) {
+                this.emitCue(AudioCueKind.StreakOverdriveX2, this.m_player.pos, 1.0, 1.0, this.m_skillshotStreak, AudioCueFlag.StereoWide);
                 this.m_hudNotices.push({
                   kind: HudNoticeKind.StreakX2Activated,
                   worldPos: { ...this.m_player.pos },
@@ -2008,8 +3464,13 @@ export class ArenaWorld {
                   bonus: true,
                   group: PickupGroup.Attack,
                 });
+              } else if (this.m_skillshotStreak > 0 && this.m_skillshotStreak < this.m_config.skillshotStreakThreshold && this.m_skillshotStreak % 5 === 0) {
+                this.emitCue(AudioCueKind.StreakMilestone, proj.pos, 0.8, 1.0, Math.floor(this.m_skillshotStreak / 5), AudioCueFlag.StereoWide);
               }
             }
+
+            const qFlags = this.currentQFlags();
+            this.emitCue(AudioCueKind.QHitmarker, proj.pos, 0.92, 1.0, this.m_skillshotStreak, qFlags);
 
             if (proj.isWaterBolt) {
               this.m_events.push({
@@ -2020,7 +3481,7 @@ export class ArenaWorld {
                 radius: 13,
                 strength: 1.15,
               });
-              this.m_audioCues.push({ kind: AudioCueKind.ShortCircuitBlast, pos: { ...proj.pos }, gain: 1.0 });
+              this.emitCue(AudioCueKind.ShortCircuitBlast, proj.pos, 0.98, 1.0, this.m_skillshotStreak, qFlags);
             } else {
               this.m_events.push({
                 kind: VisualEventKind.FireballExplode,
@@ -2030,9 +3491,10 @@ export class ArenaWorld {
                 radius: 22,
                 strength: 1.5,
               });
-              this.m_audioCues.push({ kind: AudioCueKind.FireballImpact, pos: { ...proj.pos }, gain: 1.0 });
+              this.emitCue(AudioCueKind.FireballImpact, proj.pos, 0.98, 1.0, this.m_skillshotStreak, qFlags);
             }
-            this.m_screenShake = Math.max(this.m_screenShake, 0.36);
+            this.addCameraKick(scale(dir, 36.0));
+            this.m_screenShake = Math.max(this.m_screenShake, 0.24);
 
             // Shared BounceQ buff (works identically in Classic & Cortocircuito!)
             if (proj.bouncesLeft > 0) {
@@ -2077,7 +3539,8 @@ export class ArenaWorld {
               }
             }
 
-            // Splash kills
+            // Splash kills (track collateral count for crisp multi-hit dopamine cue!)
+            let splashHits = 0;
             for (let j = 0; j < this.m_npcs.length; ++j) {
               if (npcKilled[j]) continue;
               const sr = this.m_config.qSplashRadius + this.m_npcs[j].radius;
@@ -2085,6 +3548,7 @@ export class ArenaWorld {
               if (lenSq(sd) <= sr * sr) {
                 npcKilled[j] = 1;
                 npcKillDir[j] = safeNormalize(add(sd, scale(dir, 18)), dir);
+                ++splashHits;
                 if (proj.isWaterBolt && this.m_lightningArcs.length < 48) {
                   this.m_lightningArcs.push({
                     startPos: { ...this.m_npcs[i].pos },
@@ -2095,6 +3559,9 @@ export class ArenaWorld {
                   });
                 }
               }
+            }
+            if (splashHits > 0) {
+              this.emitCue(AudioCueKind.QCollateral, proj.pos, 0.9, 1.0, this.m_skillshotStreak, AudioCueFlag.StereoWide);
             }
             break;
           }
@@ -2107,6 +3574,14 @@ export class ArenaWorld {
         const lostX2 = this.isDoubleScoreActive;
         this.m_skillshotStreak = 0;
         if (lost >= 3) {
+          this.emitCue(
+            AudioCueKind.StreakBroken,
+            proj.pos,
+            0.84,
+            1.0,
+            lost,
+            lostX2 ? AudioCueFlag.OverdriveX2 : AudioCueFlag.None
+          );
           this.m_hudNotices.push({
             kind: HudNoticeKind.StreakBroken,
             worldPos: { ...proj.pos },
@@ -2151,8 +3626,10 @@ export class ArenaWorld {
     }
     this.m_npcs = survivingNpcs;
 
+    const isCollat = killedNpcs.length > 1;
     for (let i = 0; i < killedNpcs.length; ++i) {
-      this.registerNpcKill(killedNpcs[i], killedDirs[i], 0.88, !this.isElectroCoop, true);
+      // Q impact + kill is ONE single smooth event (no extra NpcDeath layer; crisp 30ms enemy micro-hitstop!)
+      this.registerNpcKill(killedNpcs[i], killedDirs[i], 0.88, false, true, 0.030, isCollat);
     }
     this.checkHeartMilestone();
   }
@@ -2238,6 +3715,22 @@ export class ArenaWorld {
 
   step(dt: number, input: InputState): void {
     this.m_screenShake = Math.max(0, this.m_screenShake - dt * 2.2);
+    // Critically-damped spring camera kick (snappy directional Q/E/F recoil that settles cleanly!)
+    const kStiff = 420;
+    const kDamp = 36;
+    const ax = -kStiff * this.m_cameraKick.x - kDamp * this.m_cameraKickVel.x;
+    const ay = -kStiff * this.m_cameraKick.y - kDamp * this.m_cameraKickVel.y;
+    this.m_cameraKickVel.x += ax * dt;
+    this.m_cameraKickVel.y += ay * dt;
+    this.m_cameraKick.x += this.m_cameraKickVel.x * dt;
+    this.m_cameraKick.y += this.m_cameraKickVel.y * dt;
+    if (lenSq(this.m_cameraKick) < 1e-4 && lenSq(this.m_cameraKickVel) < 1e-3) {
+      this.m_cameraKick.x = 0;
+      this.m_cameraKick.y = 0;
+      this.m_cameraKickVel.x = 0;
+      this.m_cameraKickVel.y = 0;
+    }
+
     if (input.restart) {
       this.reset();
       return;
@@ -2253,9 +3746,10 @@ export class ArenaWorld {
     this.updateProjectiles(dt);
     this.updateDyingNpcs(dt);
     this.updateLightningArcs(dt);
+    this.updateBoss(dt);
     this.updateNpcs(dt);
 
-    if (this.m_alive && this.m_autoSpawn) {
+    if (this.m_alive && this.m_autoSpawn && !this.m_boss.active) {
       this.m_spawnTimer -= dt;
       if (this.m_spawnTimer <= 0) {
         this.spawnWaveNpc();

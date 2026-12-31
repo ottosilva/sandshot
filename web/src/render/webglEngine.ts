@@ -1,6 +1,16 @@
 import { QualityPreset } from "../core/settings";
 import { ArenaWorld } from "../game/world";
-import { GameMode, PickupGroup, PickupKind, Vec2, VisualEvent, VisualEventKind, findPickupMeta } from "../game/types";
+import {
+  BossAttackState,
+  BossKind,
+  GameMode,
+  PickupGroup,
+  PickupKind,
+  Vec2,
+  VisualEvent,
+  VisualEventKind,
+  findPickupMeta,
+} from "../game/types";
 import {
   BLOOM_H_FS,
   ENTITY_FS,
@@ -12,6 +22,8 @@ import {
   PARTICLE_VS,
   QUAD_VS,
   SAND_CA_FS,
+  SPRITE_BAKE_BOSS_CLASSIC_FS,
+  SPRITE_BAKE_BOSS_ELECTRO_FS,
   SPRITE_BAKE_CHICKEN_FS,
   SPRITE_BAKE_HEART_FS,
   SPRITE_BAKE_HERO_FS,
@@ -41,6 +53,8 @@ const kFluidH = 135;
 const kAtlasW = 1024;
 const kAtlasH = 512;
 const kChickenAtlasH = 256;
+const kBossAtlasH = 256;
+const kMaxBossHazards = 12;
 
 const kMaxEmitters = 16;
 const kMaxLights = 12;
@@ -276,6 +290,8 @@ export class WebGLEngine {
   private spriteNormalTex: WebGLTexture;
   private chickenAlbedoTex: WebGLTexture;
   private chickenNormalTex: WebGLTexture;
+  private bossAlbedoTex: WebGLTexture;
+  private bossNormalTex: WebGLTexture;
   private currentGameMode: GameMode = GameMode.Classic;
 
   private hdrRT!: RenderTarget;
@@ -299,6 +315,8 @@ export class WebGLEngine {
 
   private charPosBuf = new Float32Array(kMaxShadowChars * 4);
   private charMetaBuf = new Float32Array(kMaxShadowChars * 4);
+  private bossHazPosDirBuf = new Float32Array(kMaxBossHazards * 4);
+  private bossHazMetaBuf = new Float32Array(kMaxBossHazards * 4);
   private drawEntities: DrawableEntity[] = [];
 
   private frameIndex = 0;
@@ -346,6 +364,8 @@ export class WebGLEngine {
     this.spriteNormalTex = createTexture(gl, kAtlasW, kAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
     this.chickenAlbedoTex = createTexture(gl, kAtlasW, kChickenAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
     this.chickenNormalTex = createTexture(gl, kAtlasW, kChickenAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    this.bossAlbedoTex = createTexture(gl, kAtlasW, kBossAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    this.bossNormalTex = createTexture(gl, kAtlasW, kBossAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
 
     const pVao = gl.createVertexArray();
     const pBuf = gl.createBuffer();
@@ -404,6 +424,8 @@ export class WebGLEngine {
       { key: "sprite_bake_lancer",  vs: QUAD_VS,   fs: SPRITE_BAKE_LANCER_FS },
       { key: "sprite_bake_heart",   vs: QUAD_VS,   fs: SPRITE_BAKE_HEART_FS },
       { key: "sprite_bake_chicken", vs: QUAD_VS,   fs: SPRITE_BAKE_CHICKEN_FS },
+      { key: "sprite_bake_boss_c",  vs: QUAD_VS,   fs: SPRITE_BAKE_BOSS_CLASSIC_FS },
+      { key: "sprite_bake_boss_e",  vs: QUAD_VS,   fs: SPRITE_BAKE_BOSS_ELECTRO_FS },
       { key: "sprite_outline",      vs: QUAD_VS,   fs: SPRITE_OUTLINE_FS },
       { key: "fluid_vel",         vs: QUAD_VS,     fs: FLUID_VEL_FS },
       { key: "fluid_dye",         vs: QUAD_VS,     fs: FLUID_DYE_FS },
@@ -469,15 +491,27 @@ export class WebGLEngine {
     const progSpriteLancer    = compiled.get("sprite_bake_lancer")!;
     const progSpriteHeart     = compiled.get("sprite_bake_heart")!;
     const progSpriteChicken   = compiled.get("sprite_bake_chicken")!;
+    const progSpriteBossC     = compiled.get("sprite_bake_boss_c")!;
+    const progSpriteBossE     = compiled.get("sprite_bake_boss_e")!;
     const progSpriteOutline   = compiled.get("sprite_outline")!;
 
     // Bake sprite atlases cleanly in short per-row frames, then release one-shot bake programs!
     onProgress?.(84, "Horneando sprites HD-2D...");
-    await engine.bakeSpritesOnce(progSpriteHero, progSpriteLancer, progSpriteHeart, progSpriteChicken, progSpriteOutline);
+    await engine.bakeSpritesOnce(
+      progSpriteHero,
+      progSpriteLancer,
+      progSpriteHeart,
+      progSpriteChicken,
+      progSpriteBossC,
+      progSpriteBossE,
+      progSpriteOutline
+    );
     gl.deleteProgram(progSpriteHero);
     gl.deleteProgram(progSpriteLancer);
     gl.deleteProgram(progSpriteHeart);
     gl.deleteProgram(progSpriteChicken);
+    gl.deleteProgram(progSpriteBossC);
+    gl.deleteProgram(progSpriteBossE);
     gl.deleteProgram(progSpriteOutline);
 
     onProgress?.(94, "Preparando iluminación y terreno...");
@@ -519,6 +553,8 @@ export class WebGLEngine {
     progLancer: WebGLProgram,
     progHeart: WebGLProgram,
     progChicken: WebGLProgram,
+    progBossClassic: WebGLProgram,
+    progBossElectro: WebGLProgram,
     progOutline: WebGLProgram
   ): Promise<void> {
     const gl = this.gl;
@@ -576,6 +612,7 @@ export class WebGLEngine {
     gl.useProgram(progOutline);
     this.bindTex(0, rawAlbedoTex, progOutline, "uRawAlbedo");
     gl.uniform1i(this.loc(progOutline, "uIsChickenAtlas"), 0);
+    gl.uniform1i(this.loc(progOutline, "uCellSize"), 64);
     this.drawQuad();
 
     gl.deleteTexture(rawAlbedoTex);
@@ -603,11 +640,41 @@ export class WebGLEngine {
     gl.useProgram(progOutline);
     this.bindTex(0, rawChickenTex, progOutline, "uRawAlbedo");
     gl.uniform1i(this.loc(progOutline, "uIsChickenAtlas"), 1);
+    gl.uniform1i(this.loc(progOutline, "uCellSize"), 64);
+    this.drawQuad();
+    gl.deleteTexture(rawChickenTex);
+
+    // Boss 128x128 Atlas (1024x256: band 0 = IGNIS REX, band 1 = VOLT-REX MK.IX)
+    const rawBossTex = createTexture(gl, kAtlasW, kBossAtlasH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rawBossTex, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.bossNormalTex, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    gl.viewport(0, 0, kAtlasW, kBossAtlasH);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.useProgram(progBossClassic);
+    gl.scissor(0, 0, kAtlasW, 128);
+    this.drawQuad();
+    gl.flush();
+    await yieldTick(0);
+    gl.useProgram(progBossElectro);
+    gl.scissor(0, 128, kAtlasW, 128);
+    this.drawQuad();
+    gl.flush();
+    gl.disable(gl.SCISSOR_TEST);
+
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.bossAlbedoTex, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.useProgram(progOutline);
+    this.bindTex(0, rawBossTex, progOutline, "uRawAlbedo");
+    gl.uniform1i(this.loc(progOutline, "uIsChickenAtlas"), 2);
+    gl.uniform1i(this.loc(progOutline, "uCellSize"), 128);
     this.drawQuad();
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.deleteFramebuffer(fbo);
-    gl.deleteTexture(rawChickenTex);
+    gl.deleteTexture(rawBossTex);
   }
 
   private bakeLightmapOnce(progLightmapBake: WebGLProgram): void {
@@ -1085,6 +1152,44 @@ export class WebGLEngine {
             gold ? 2.4 : 2.3, gold ? 1.85 : 0.22, gold ? 0.35 : 0.58, 3.2
           );
         }
+      } else if (
+        ev.kind === VisualEventKind.BossSpawn ||
+        ev.kind === VisualEventKind.BossImpact ||
+        ev.kind === VisualEventKind.CastigoSmite ||
+        ev.kind === VisualEventKind.BossDeath
+      ) {
+        const isSmite = ev.kind === VisualEventKind.CastigoSmite || ev.kind === VisualEventKind.BossDeath;
+        const count = isSmite ? 96 : ev.kind === VisualEventKind.BossSpawn ? 68 : 42;
+        for (let k = 0; k < count; ++k) {
+          const a = Math.random() * Math.PI * 2;
+          const spd = (isSmite ? 70 : 48) + Math.random() * (isSmite ? 245 : 175);
+          const hot = k % 3 === 0;
+          const r = isSmite ? (hot ? 3.2 : 2.7) : isElectro ? (hot ? 2.9 : 0.32) : (hot ? 3.1 : 2.45);
+          const g = isSmite ? (hot ? 3.0 : 2.0) : isElectro ? (hot ? 3.2 : 1.85) : (hot ? 2.3 : 0.72);
+          const b = isSmite ? (hot ? 2.2 : 0.38) : isElectro ? (hot ? 3.6 : 3.2) : (hot ? 1.2 : 0.14);
+          this.spawnParticle(
+            ev.pos.x + (Math.random() - 0.5) * 14,
+            ev.pos.y + (Math.random() - 0.5) * 14,
+            10 + Math.random() * (isSmite ? 60 : 24),
+            Math.cos(a) * spd,
+            Math.sin(a) * spd,
+            55 + Math.random() * (isSmite ? 170 : 110),
+            190, 0.93, 0.34 + Math.random() * 0.42,
+            r, g, b, isSmite ? 3.6 : 2.8, true
+          );
+        }
+      } else if (ev.kind === VisualEventKind.BossSafeRevive) {
+        for (let k = 0; k < 36; ++k) {
+          const a = Math.random() * Math.PI * 2;
+          const spd = 40 + Math.random() * 145;
+          const gold = k % 3 === 0;
+          this.spawnParticle(
+            ev.pos.x, ev.pos.y, 12 + Math.random() * 16,
+            Math.cos(a) * spd, Math.sin(a) * spd, 40 + Math.random() * 85,
+            110, 0.93, 0.32 + Math.random() * 0.28,
+            gold ? 2.4 : 0.38, gold ? 2.1 : 1.85, gold ? 0.65 : 2.95, 2.9, false
+          );
+        }
       }
     }
   }
@@ -1179,6 +1284,27 @@ export class WebGLEngine {
 
     if (world.isAlive) {
       addLight(p.pos.x, p.pos.y, 140, 46, 0.14 * 0.42, 0.36 * 0.42, 0.62 * 0.42);
+    }
+    if (world.isBossActive) {
+      const b = world.boss;
+      const elec = b.kind === BossKind.VoltMechaRooster;
+      if (b.castigoBeamTimer > 0.01) {
+        const sm = Math.min(1, b.castigoBeamTimer / 0.95);
+        addLight(b.castigoBeamPos.x, b.castigoBeamPos.y, 440, 145, 2.45 * sm, 2.05 * sm, 0.65 * sm);
+      } else {
+        const pulse = (0.85 + 0.25 * Math.sin(this.simTime * (b.executeReady ? 12 : 5))) * (b.executeReady ? 1.45 : 1.05);
+        addLight(
+          b.pos.x, b.pos.y, 280, 92,
+          (b.executeReady ? 1.85 : elec ? 0.28 : 1.85) * pulse,
+          (b.executeReady ? 1.45 : elec ? 1.35 : 0.55) * pulse,
+          (b.executeReady ? 0.28 : elec ? 2.25 : 0.14) * pulse
+        );
+      }
+      for (const bp of world.bossProjectiles) {
+        if (count >= kMaxLights - 2) break;
+        const isE = bp.style === 3;
+        addLight(bp.pos.x, bp.pos.y, 165, 44, isE ? 0.28 : 1.85, isE ? 1.45 : 0.52, isE ? 2.35 : 0.12);
+      }
     }
     if (chaosAlpha > 0.02) {
       if (world.isElectroCoop) {
@@ -1438,6 +1564,7 @@ export class WebGLEngine {
         heroFlags |= (prog & 15) << 4;
       }
       if (p.invulnTimer > 0.22) heroFlags |= 2;
+      if (p.bossReviveBlink && p.invulnTimer > 0.01) heroFlags |= 512;
       const dx = p.pos.x - p.prevPos.x;
       const dy = p.pos.y - p.prevPos.y;
       if (p.hasMoveTarget || dx * dx + dy * dy > 0.04) heroFlags |= 256;
@@ -1481,7 +1608,7 @@ export class WebGLEngine {
     }
     for (const dn of world.dyingNpcs) {
       const deathByte = Math.max(0, Math.min(255, Math.round((dn.age / Math.max(0.01, dn.duration)) * 255)));
-      const flg = (dn.id % 3) | (((dn.id * 37) & 63) << 2) | 512 | (deathByte << 10);
+      const flg = (dn.id % 3) | (((dn.id * 37) & 63) << 2) | 512 | (deathByte << 10) | (dn.hitStopTimer > 0 ? 262144 : 0);
       this.drawEntities.push({
         x: dn.pos.x, y: dn.pos.y, fx: dn.facing.x, fy: dn.facing.y,
         radius: dn.radius, animPhase: dn.animPhase, kind: 1, flags: flg, tie: tieIdx++,
@@ -1517,6 +1644,35 @@ export class WebGLEngine {
         radius: world.heartPickup.radius, animPhase: 0, kind: 5, flags: 0, tie: 500,
       });
     }
+    if (world.isBossActive) {
+      const b = world.boss;
+      const hitBits = Math.max(0, Math.min(63, Math.round(b.hitFlash * 63)));
+      const deathP = b.state === BossAttackState.Dying ? Math.max(0, Math.min(1, 1 - b.stateTimer / 0.95)) : 0;
+      const deathBits = Math.max(0, Math.min(255, Math.round(deathP * 255)));
+      const bFlags =
+        (b.kind & 3) |
+        ((b.state & 7) << 2) |
+        (b.phase2 ? 32 : 0) |
+        (b.executeReady ? 64 : 0) |
+        (hitBits << 7) |
+        (deathBits << 13);
+      this.drawEntities.push({
+        x: b.pos.x, y: b.pos.y, fx: b.facing.x, fy: b.facing.y,
+        radius: b.radius, animPhase: b.animPhase, kind: 10, flags: bFlags, tie: 550,
+      });
+      if (shadowCharCount < kMaxShadowChars) {
+        const o = shadowCharCount * 4;
+        this.charPosBuf[o + 0] = b.pos.x;
+        this.charPosBuf[o + 1] = b.pos.y;
+        this.charPosBuf[o + 2] = b.facing.x;
+        this.charPosBuf[o + 3] = b.facing.y;
+        this.charMetaBuf[o + 0] = b.radius;
+        this.charMetaBuf[o + 1] = b.animPhase;
+        this.charMetaBuf[o + 2] = 10;
+        this.charMetaBuf[o + 3] = bFlags;
+        ++shadowCharCount;
+      }
+    }
     for (let bi = 0; bi < kBrazierPos.length; ++bi) {
       const bp = kBrazierPos[bi];
       this.drawEntities.push({
@@ -1527,8 +1683,9 @@ export class WebGLEngine {
     this.drawEntities.sort((a, b) => (a.y !== b.y ? a.y - b.y : a.tie - b.tie));
 
     const shake = world.screenShake;
-    const shakeX = shake > 0.005 ? Math.sin(this.simTime * 57.3) * shake * 6.5 : 0;
-    const shakeY = shake > 0.005 ? Math.cos(this.simTime * 68.1) * shake * 6.5 : 0;
+    const kick = world.cameraKick;
+    const shakeX = kick.x + (shake > 0.005 ? Math.sin(this.simTime * 57.3) * shake * 5.2 : 0);
+    const shakeY = kick.y + (shake > 0.005 ? Math.cos(this.simTime * 68.1) * shake * 5.2 : 0);
     const shakeUvX = shakeX / kArenaW;
     const shakeUvY = shakeY / kArenaH;
 
@@ -1583,6 +1740,41 @@ export class WebGLEngine {
       gl.uniform2f(this.loc(pr, "uHeartPos"), heart.pos.x, heart.pos.y);
       gl.uniform1f(this.loc(pr, "uHeartRadius"), heart.radius);
 
+      const boss = world.boss;
+      const castigoBeamAlpha = boss.active && boss.castigoBeamTimer > 0.01 ? Math.min(1, boss.castigoBeamTimer / 0.95) : 0;
+      gl.uniform1i(this.loc(pr, "uBossActive"), boss.active ? 1 : 0);
+      gl.uniform2f(this.loc(pr, "uBossPos"), boss.pos.x, boss.pos.y);
+      gl.uniform2f(this.loc(pr, "uPlayerPos"), p.pos.x, p.pos.y);
+      gl.uniform1f(this.loc(pr, "uBossExecuteReady"), boss.active && boss.executeReady ? 1 : 0);
+      gl.uniform1f(this.loc(pr, "uCastigoRange"), world.config.castigoRange);
+      gl.uniform1f(this.loc(pr, "uCastigoDenyAlpha"), boss.active ? Math.min(1, boss.castigoDenyFlash / 0.65) : 0);
+      gl.uniform2f(this.loc(pr, "uCastigoBeamPos"), boss.castigoBeamPos.x, boss.castigoBeamPos.y);
+      gl.uniform1f(this.loc(pr, "uCastigoBeamAlpha"), castigoBeamAlpha);
+
+      let hazCount = 0;
+      for (const hz of world.bossHazards) {
+        if (hazCount >= kMaxBossHazards) break;
+        const o = hazCount * 4;
+        this.bossHazPosDirBuf[o + 0] = hz.pos.x;
+        this.bossHazPosDirBuf[o + 1] = hz.pos.y;
+        this.bossHazPosDirBuf[o + 2] = hz.dir.x;
+        this.bossHazPosDirBuf[o + 3] = hz.dir.y;
+        const prog =
+          hz.age < hz.telegraphDuration
+            ? hz.age / Math.max(0.01, hz.telegraphDuration)
+            : 1 + (hz.age - hz.telegraphDuration) / Math.max(0.01, hz.activeDuration);
+        this.bossHazMetaBuf[o + 0] = hz.radius;
+        this.bossHazMetaBuf[o + 1] = prog;
+        this.bossHazMetaBuf[o + 2] = (hz.kind & 7) | (hz.isElectro ? 8 : 0);
+        this.bossHazMetaBuf[o + 3] = hz.length;
+        ++hazCount;
+      }
+      gl.uniform1i(this.loc(pr, "uBossHazCount"), hazCount);
+      if (hazCount > 0) {
+        gl.uniform4fv(this.loc(pr, "uBossHazPosDir[0]"), this.bossHazPosDirBuf);
+        gl.uniform4fv(this.loc(pr, "uBossHazMeta[0]"), this.bossHazMetaBuf);
+      }
+
       gl.uniform1i(this.loc(pr, "uLightCount"), lightCount);
       if (lightCount > 0) {
         gl.uniform4fv(this.loc(pr, "uLightPosRad[0]"), this.lightPosRadBuf);
@@ -1615,22 +1807,39 @@ export class WebGLEngine {
       gl.uniform1f(this.loc(pr, "uSlowActive"), world.activeBuffs.slowMinionsTimer > 0.01 ? 1.0 : 0.0);
       gl.uniform1i(this.loc(pr, "uGameMode"), world.gameMode);
 
-      let usingChickenAtlas = false;
+      let curAtlas = 0; // 0 = standard, 1 = chicken, 2 = boss
       gl.uniform1f(this.loc(pr, "uAtlasHeight"), kAtlasH);
+      const heroBossBlinkOff = p.bossReviveBlink && p.invulnTimer > 0.01 && Math.sin(this.simTime * 42) < 0;
 
       gl.bindVertexArray(this.quadVao);
       for (let i = 0; i < this.drawEntities.length; ++i) {
         const e = this.drawEntities[i];
-        const wantChicken = world.isElectroCoop && e.kind === 1;
-        if (wantChicken !== usingChickenAtlas) {
-          usingChickenAtlas = wantChicken;
-          this.bindTex(0, wantChicken ? this.chickenAlbedoTex : this.spriteAlbedoTex, pr, "uSpriteAlbedo");
-          this.bindTex(1, wantChicken ? this.chickenNormalTex : this.spriteNormalTex, pr, "uSpriteNormal");
-          gl.uniform1f(this.loc(pr, "uAtlasHeight"), wantChicken ? kChickenAtlasH : kAtlasH);
+        const wantAtlas = e.kind === 10 ? 2 : world.isElectroCoop && e.kind === 1 ? 1 : 0;
+        if (wantAtlas !== curAtlas) {
+          curAtlas = wantAtlas;
+          if (wantAtlas === 2) {
+            this.bindTex(0, this.bossAlbedoTex, pr, "uSpriteAlbedo");
+            this.bindTex(1, this.bossNormalTex, pr, "uSpriteNormal");
+            gl.uniform1f(this.loc(pr, "uAtlasHeight"), kBossAtlasH);
+          } else if (wantAtlas === 1) {
+            this.bindTex(0, this.chickenAlbedoTex, pr, "uSpriteAlbedo");
+            this.bindTex(1, this.chickenNormalTex, pr, "uSpriteNormal");
+            gl.uniform1f(this.loc(pr, "uAtlasHeight"), kChickenAtlasH);
+          } else {
+            this.bindTex(0, this.spriteAlbedoTex, pr, "uSpriteAlbedo");
+            this.bindTex(1, this.spriteNormalTex, pr, "uSpriteNormal");
+            gl.uniform1f(this.loc(pr, "uAtlasHeight"), kAtlasH);
+          }
+        }
+        const blinkBlend = e.kind === 0 && heroBossBlinkOff;
+        if (blinkBlend) {
+          gl.enable(gl.BLEND);
+          gl.blendColor(0, 0, 0, 0.42);
+          gl.blendFuncSeparate(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA, gl.ZERO, gl.ONE);
         }
         gl.uniform4f(this.loc(pr, "uEntPosFace"), e.x, e.y, e.fx, e.fy);
         gl.uniform4f(this.loc(pr, "uEntMeta"), e.radius, e.animPhase, e.kind, e.flags);
-        if (e.kind === 0 || e.kind === 1) {
+        if (e.kind === 0 || e.kind === 1 || e.kind === 10) {
           const dl = this.evalEntityDynLightCpu(e.x, e.y, lightCount);
           gl.uniform3f(this.loc(pr, "uEntDynLight"), dl.r, dl.g, dl.b);
           gl.uniform2f(this.loc(pr, "uEntDomDir"), dl.dx, dl.dy);
@@ -1639,27 +1848,36 @@ export class WebGLEngine {
           gl.uniform2f(this.loc(pr, "uEntDomDir"), -0.780869, -0.624695);
         }
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        if (blinkBlend) {
+          gl.disable(gl.BLEND);
+        }
       }
     }
 
     // 7c. Hardware-Rasterized Additive 2.5D VFX Quads (Orbs Halos & Bursts, Fireballs/Water, Dying blasts, F Flash, Shield, Rain & Arcs)
     gl.disable(gl.DEPTH_TEST);
     {
+      const qMuzzleAlpha = Math.min(1, p.qMuzzleTimer / 0.055);
+      const qStreakNorm = Math.min(1, world.skillshotStreak / Math.max(1, world.config.skillshotStreakThreshold));
+      const qOverdrive = world.isDoubleScoreActive ? 1.0 : 0.0;
       const hasVfx =
         world.projectiles.length > 0 ||
+        world.bossProjectiles.length > 0 ||
         world.dyingNpcs.length > 0 ||
         world.floorPickups.length > 0 ||
         world.pickupBursts.length > 0 ||
         world.rainZones.length > 0 ||
         world.lightningArcs.length > 0 ||
         lolFlashAlpha > 0.04 ||
-        (world.isAlive && (p.invulnTimer > 0.18 || world.activeBuffs.hasShield));
+        qMuzzleAlpha > 0.02 ||
+        (world.isAlive && ((!p.bossReviveBlink && p.invulnTimer > 0.18) || world.activeBuffs.hasShield));
       if (hasVfx) {
         const pr = this.progVfxQuad;
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE);
         gl.useProgram(pr);
         gl.uniform2f(this.loc(pr, "uShakeUv"), shakeUvX, shakeUvY);
+        gl.uniform2f(this.loc(pr, "uQBoost"), qStreakNorm, qOverdrive);
         gl.uniform1f(this.loc(pr, "uTime"), this.simTime);
         gl.uniform1f(this.loc(pr, "uHdrEncodeScale"), this.hdrEncodeScale);
         gl.bindVertexArray(this.quadVao);
@@ -1701,7 +1919,7 @@ export class WebGLEngine {
         }
 
         // Invulnerability dome & Glacial Arcane Shield dome
-        if (world.isAlive && p.invulnTimer > 0.18) {
+        if (world.isAlive && !p.bossReviveBlink && p.invulnTimer > 0.18) {
           gl.uniform1i(this.loc(pr, "uVfxKind"), 3);
           gl.uniform4f(this.loc(pr, "uVfxPosZRad"), p.pos.x, p.pos.y, 17.0, 28.0);
           gl.uniform4f(this.loc(pr, "uVfxParam"), p.invulnTimer, 0, 0, 0);
@@ -1725,6 +1943,14 @@ export class WebGLEngine {
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
 
+        // Directional 45ms Q Muzzle Flash Starburst (uVfxKind = 9)
+        if (qMuzzleAlpha > 0.02) {
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 9);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), p.qMuzzlePos.x, p.qMuzzlePos.y, 16.5, 36.0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), p.qMuzzleDir.x, p.qMuzzleDir.y, qMuzzleAlpha, world.isElectroCoop ? 1.0 : 0.0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+
         // Q Projectiles (Fireball / Mode B Aqua Water Bolt / Electric Cyan Bounce Q)
         for (const proj of world.projectiles) {
           const spd = Math.hypot(proj.vel.x, proj.vel.y) || 1;
@@ -1732,6 +1958,15 @@ export class WebGLEngine {
           gl.uniform1i(this.loc(pr, "uVfxKind"), 0);
           gl.uniform4f(this.loc(pr, "uVfxPosZRad"), proj.pos.x, proj.pos.y, 15.0, proj.radius * 5.8);
           gl.uniform4f(this.loc(pr, "uVfxParam"), proj.vel.x / spd, proj.vel.y / spd, proj.radius, style);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+
+        // Boss Nidalee-Q Style Long Thin Skillshots (Solar Javelins & Electric Needles, uVfxKind = 8)
+        for (const bp of world.bossProjectiles) {
+          const spd = Math.hypot(bp.vel.x, bp.vel.y) || 1;
+          gl.uniform1i(this.loc(pr, "uVfxKind"), 8);
+          gl.uniform4f(this.loc(pr, "uVfxPosZRad"), bp.pos.x, bp.pos.y, 15.0, 44.0);
+          gl.uniform4f(this.loc(pr, "uVfxParam"), bp.vel.x / spd, bp.vel.y / spd, bp.radius, bp.style);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
 
@@ -1770,8 +2005,8 @@ export class WebGLEngine {
       gl.disable(gl.BLEND);
     }
 
-    // 8b. Hero Combat Readability Recovery (keeps Hero crisp even inside his own explosions!)
-    if (heroEntity) {
+    // 8b. Hero Combat Readability Recovery (keeps Hero crisp even inside explosions; respects Boss Blink!)
+    if (heroEntity && !(p.bossReviveBlink && p.invulnTimer > 0.01 && Math.sin(this.simTime * 42) < 0)) {
       const pr = this.progEntity;
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
@@ -1813,7 +2048,8 @@ export class WebGLEngine {
       const burstLoad = Math.max(
         Math.min(1, p.chaosRingTimer / 0.58),
         Math.min(1, p.reviveAnimTimer / 1.15),
-        Math.min(1, p.heartGrabAnimTimer / 1.45) * 0.7
+        Math.min(1, p.heartGrabAnimTimer / 1.45) * 0.7,
+        world.isBossActive ? Math.min(1, world.boss.castigoBeamTimer / 0.95) : 0
       );
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, this.simW, this.simH);

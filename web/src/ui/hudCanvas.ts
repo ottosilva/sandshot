@@ -1,6 +1,7 @@
 import { UserSettings, keyCodeLabel } from "../core/settings";
 import { ArenaWorld } from "../game/world";
 import {
+  BossKind,
   Difficulty,
   GameMode,
   HudNotice,
@@ -8,6 +9,8 @@ import {
   PickupGroup,
   PickupKind,
   Vec2,
+  bossName,
+  bossSubtitle,
   difficultyLabel,
   findPickupMeta,
   gameModeLabel,
@@ -60,6 +63,10 @@ const enum CalloutKind {
   HeartSpawned = 7,
   Overdrive25 = 8,
   HeartRevive = 9,
+  CastigoHint = 10,
+  BossAlert = 11,
+  BossExecute = 12,
+  BossVictory = 13,
 }
 
 function pickupGroupHex(g: PickupGroup): { title: string; sub: string; rule: string; pillBg: string } {
@@ -442,6 +449,138 @@ function drawStormChaosIcon(ctx: CanvasRenderingContext2D, cx: number, cy: numbe
   ctx.restore();
 }
 
+function drawCastigoIcon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  unlocked: boolean,
+  inRange: boolean
+): void {
+  ctx.save();
+  ctx.globalAlpha *= unlocked ? (inRange ? 1.0 : 0.78) : 0.34;
+  // Sky-to-ground Smite judgment bolt!
+  ctx.fillStyle = inRange ? "#ffd24a" : "#ff8a24";
+  ctx.beginPath();
+  ctx.moveTo(cx + size * 0.08, cy - size * 0.38);
+  ctx.lineTo(cx - size * 0.16, cy + size * 0.03);
+  ctx.lineTo(cx + size * 0.02, cy + size * 0.03);
+  ctx.lineTo(cx - size * 0.10, cy + size * 0.38);
+  ctx.lineTo(cx + size * 0.19, cy - size * 0.04);
+  ctx.lineTo(cx + size * 0.02, cy - size * 0.04);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = "#fffbe0";
+  ctx.beginPath();
+  ctx.moveTo(cx + size * 0.05, cy - size * 0.25);
+  ctx.lineTo(cx - size * 0.07, cy + size * 0.01);
+  ctx.lineTo(cx + size * 0.03, cy + size * 0.01);
+  ctx.lineTo(cx - size * 0.04, cy + size * 0.24);
+  ctx.lineTo(cx + size * 0.10, cy - size * 0.03);
+  ctx.lineTo(cx + size * 0.01, cy - size * 0.03);
+  ctx.closePath();
+  ctx.fill();
+
+  // Horizontal judgment slash
+  ctx.strokeStyle = inRange ? "#fffbe0" : "#ffd24a";
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.moveTo(cx - size * 0.24, cy + size * 0.20);
+  ctx.lineTo(cx + size * 0.24, cy + size * 0.20);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCastigoMedallion(
+  ctx: CanvasRenderingContext2D,
+  left: number,
+  top: number,
+  boxSize: number,
+  keyLabel: string,
+  unlocked: boolean,
+  inRange: boolean,
+  denyFlash: number,
+  tNow: number
+): void {
+  const cx = left + boxSize * 0.5;
+  const cy = top + boxSize * 0.5;
+  const rad = boxSize * 0.5;
+  const readyNow = unlocked && inRange;
+
+  ctx.fillStyle = "rgba(2, 6, 11, 0.58)";
+  ctx.beginPath();
+  ctx.arc(cx + 1.5, cy + 3, rad + 2.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (readyNow) {
+    const pulse = 0.5 + 0.5 * Math.sin(tNow * 14);
+    ctx.fillStyle = `rgba(255, 210, 74, ${(0.24 + 0.22 * pulse).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad + 6 + pulse * 5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (unlocked) {
+    const pulse = 0.5 + 0.5 * Math.sin(tNow * 7.5);
+    ctx.fillStyle = `rgba(255, 138, 36, ${(0.18 + 0.14 * pulse).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad + 3 + pulse * 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = readyNow
+    ? "rgba(48, 34, 8, 0.86)"
+    : unlocked
+      ? "rgba(38, 18, 10, 0.78)"
+      : "rgba(16, 18, 26, 0.70)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+  ctx.fill();
+
+  const ringCol =
+    denyFlash > 0.05
+      ? kRubyBright
+      : readyNow
+        ? kGoldBright
+        : unlocked
+          ? kAmberFire
+          : "rgba(126, 116, 98, 0.52)";
+  ctx.strokeStyle = ringCol;
+  ctx.lineWidth = readyNow ? 2.6 : unlocked ? 2.0 : 1.3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+  ctx.stroke();
+
+  drawCastigoIcon(ctx, cx, cy, boxSize * 0.9, unlocked, inRange);
+
+  if (!unlocked) {
+    drawOutlinedText(ctx, "<=300", cx, cy - 7, `700 12px ${FONT_UI}`, "#ffe098", "center");
+  } else if (!inRange) {
+    drawOutlinedText(ctx, "RANGO", cx, cy - 6, `700 10.5px ${FONT_UI}`, kAmberFire, "center");
+  }
+
+  drawOutlinedText(
+    ctx,
+    "CASTIGO",
+    cx,
+    top - 14,
+    `700 10px ${FONT_UI}`,
+    readyNow ? kGoldBright : unlocked ? kAmberFire : kTextSlate,
+    "center"
+  );
+
+  const shortKey = keyLabel.slice(0, 4);
+  const kRad = Math.max(10.5, shortKey.length * 4 + 5.5);
+  const ky = top + boxSize - 1;
+  ctx.fillStyle = "rgba(6, 12, 20, 0.88)";
+  ctx.beginPath();
+  ctx.arc(cx, ky, kRad, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = readyNow ? kGoldBright : unlocked ? kAmberFire : "rgba(90, 106, 122, 0.55)";
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  drawOutlinedText(ctx, shortKey, cx, ky - 7, `700 12px ${FONT_UI}`, readyNow ? kGoldBright : unlocked ? kAmberFire : "#96a4b4", "center");
+}
+
 function drawSkillMedallion(
   ctx: CanvasRenderingContext2D,
   left: number,
@@ -740,6 +879,62 @@ export class HudCanvas {
         }
         break;
       }
+      case HudNoticeKind.BossSpawned:
+      case HudNoticeKind.BossPhase2:
+        this.queueCallout(
+          CalloutKind.BossAlert,
+          (notice.title || "¡JEFE EN LA ARENA!").toUpperCase(),
+          (notice.detail || "").toUpperCase(),
+          2.75
+        );
+        break;
+      case HudNoticeKind.BossExecuteReady:
+        this.queueCallout(
+          CalloutKind.BossExecute,
+          (notice.title || "¡300 HP · CASTIGO [F]!").toUpperCase(),
+          (notice.detail || "").toUpperCase(),
+          2.9
+        );
+        break;
+      case HudNoticeKind.BossDefeated: {
+        if (notice.value > 0) {
+          const fp = this.flyingPops[this.nextFlyingPop];
+          this.nextFlyingPop = (this.nextFlyingPop + 1) % this.flyingPops.length;
+          fp.worldPos = { x: notice.worldPos.x, y: notice.worldPos.y };
+          fp.points = notice.value;
+          fp.label = "JEFE";
+          fp.group = PickupGroup.Treasure;
+          fp.age = 0;
+          fp.duration = 1.05;
+          fp.active = true;
+          this.scorePopTimer = 0.3;
+        }
+        this.queueCallout(
+          CalloutKind.BossVictory,
+          (notice.title || "¡CASTIGO LETAL · JEFE DERROTADO!").toUpperCase(),
+          (notice.detail || "").toUpperCase(),
+          3.1
+        );
+        break;
+      }
+      case HudNoticeKind.BossSafeRevive:
+        this.brokenHeartSlot = clamp(notice.value, 0, 4);
+        this.heartBreakTimer = 0.65;
+        this.queueCallout(
+          CalloutKind.HeartRevive,
+          (notice.title || "¡ZONA SEGURA · CORAZÓN USADO!").toUpperCase(),
+          (notice.detail || "INVULNERABILIDAD PARPADEANTE 1.5s").toUpperCase(),
+          2.1
+        );
+        break;
+      case HudNoticeKind.CastigoFeedback:
+        this.queueCallout(
+          CalloutKind.CastigoHint,
+          (notice.title || "CASTIGO [F]").toUpperCase(),
+          (notice.detail || "").toUpperCase(),
+          1.45
+        );
+        break;
     }
   }
 
@@ -966,6 +1161,17 @@ export class HudCanvas {
           ctx.fillRect(tx + fw - 1.5, hCy + 4.5, 1.5, 4);
         }
       }
+
+      if (!world.isBossActive && totalHearts < cfg.bossTriggerHearts) {
+        drawOutlinedText(
+          ctx,
+          `JEFE EN ${totalHearts}/${cfg.bossTriggerHearts} CORAZONES`,
+          hX0,
+          hCy + 16,
+          `700 10.5px ${FONT_UI}`,
+          "rgba(236, 202, 128, 0.85)"
+        );
+      }
     }
 
     // ========================================================================
@@ -1157,6 +1363,105 @@ export class HudCanvas {
     }
 
     // ========================================================================
+    // 1B2. Epic Boss Health Bar + 300 HP Castigo Execute Threshold & World Tag!
+    // ========================================================================
+    if (world.isBossActive) {
+      const b = world.boss;
+      const isElecBoss = b.kind === BossKind.VoltMechaRooster;
+      const execRdy = b.executeReady && b.hp > 0.5;
+      const inCastigoRange = world.isPlayerInCastigoRange();
+      const hpFrac = clamp(b.hp / Math.max(1, b.maxHp), 0, 1);
+      const dispFrac = clamp(b.displayHp / Math.max(1, b.maxHp), 0, 1);
+      const execFrac = clamp(cfg.castigoExecuteHp / Math.max(1, b.maxHp), 0.05, 0.5);
+
+      const bw = clamp(vr.width * 0.40, 340, 500);
+      const bh = 18;
+      const bx = cx - bw * 0.5;
+      const by = topEdge + 112;
+
+      drawSoftBackdrop(ctx, cx, by + 8, bw * 0.62, 34, 0.56);
+
+      const bossHdr = `${bossName(b.kind)} · ${bossSubtitle(b.kind)}`;
+      const nameCol = execRdy
+        ? Math.sin(tNow * 14) > 0
+          ? kTextIvory
+          : kSolarGold
+        : isElecBoss
+          ? kTealBright
+          : kGoldBright;
+      drawOutlinedText(ctx, bossHdr, cx, by - 20, `900 14.5px ${FONT_TITLE}`, nameCol, "center");
+
+      // Bar frame
+      ctx.fillStyle = "rgba(8, 12, 20, 0.90)";
+      ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
+      ctx.strokeStyle = execRdy ? (inCastigoRange ? kGoldBright : kAmberFire) : isElecBoss ? kTealArcane : kRubyBright;
+      ctx.lineWidth = execRdy ? 2.0 : 1.4;
+      ctx.strokeRect(bx - 2, by - 2, bw + 4, bh + 4);
+
+      // Trailing catchup damage bar
+      if (dispFrac > hpFrac + 0.002) {
+        ctx.fillStyle = "rgba(255, 238, 196, 0.78)";
+        ctx.fillRect(bx, by, bw * dispFrac, bh);
+      }
+
+      // Primary HP fill
+      if (hpFrac > 0.001) {
+        const grad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+        if (execRdy) {
+          grad.addColorStop(0, Math.sin(tNow * 16) > 0 ? kSolarGold : kAmberFire);
+          grad.addColorStop(1, kGoldBright);
+        } else if (isElecBoss) {
+          grad.addColorStop(0, "#1294e6");
+          grad.addColorStop(1, "#48eeff");
+        } else {
+          grad.addColorStop(0, "#b2162a");
+          grad.addColorStop(1, "#ff7622");
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(bx, by, bw * hpFrac, bh);
+      }
+
+      // 300 HP Castigo Execute threshold notch
+      const notchX = bx + bw * execFrac;
+      if (!execRdy && hpFrac > execFrac) {
+        ctx.fillStyle = "rgba(255, 214, 68, 0.22)";
+        ctx.fillRect(bx, by, notchX - bx, bh);
+      }
+      ctx.strokeStyle = kGoldBright;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(notchX, by - 3);
+      ctx.lineTo(notchX, by + bh + 3);
+      ctx.stroke();
+      drawDiamond(ctx, notchX, by - 3, 3.6, 3.6, kSolarGold);
+
+      const hpTxt = execRdy
+        ? `${Math.ceil(b.hp)} / ${Math.round(b.maxHp)}  [CASTIGO]`
+        : `${Math.ceil(b.hp)} / ${Math.round(b.maxHp)}`;
+      drawOutlinedText(ctx, hpTxt, cx, by + 2.5, `700 12px ${FONT_UI}`, kTextIvory, "center");
+
+      const fKey = keyCodeLabel(settings.keys.castF);
+      if (execRdy) {
+        const execMsg = inCastigoRange
+          ? `¡EN RANGO! PULSA [${fKey}] CASTIGO (300 DAÑO VERDADERO)`
+          : `300 HP · ACÉRCATE AL CÍRCULO Y PULSA [${fKey}] CASTIGO`;
+        const emCol = inCastigoRange ? (Math.sin(tNow * 18) > 0 ? kTextIvory : kGoldBright) : kAmberFire;
+        drawOutlinedText(ctx, execMsg, cx, by + bh + 5, `900 12.5px ${FONT_TITLE}`, emCol, "center");
+
+        if (!menuOpen) {
+          const bTop = engine.arenaToScreen(b.pos, 92);
+          const bob = Math.sin(tNow * 11) * 4.5;
+          const safeY = Math.max(bTop.y, by + bh + 46);
+          const wTag = inCastigoRange ? `CASTIGO [${fKey}]!` : `300 HP · [${fKey}]`;
+          drawSoftBackdrop(ctx, bTop.x, safeY - 6 + bob, 76, 12, 0.56);
+          drawOutlinedText(ctx, wTag, bTop.x, safeY - 14 + bob, `900 13.5px ${FONT_TITLE}`, emCol, "center");
+        }
+      } else {
+        drawOutlinedText(ctx, "300", notchX, by + bh + 3, `700 10.5px ${FONT_UI}`, kGoldAntique, "center");
+      }
+    }
+
+    // ========================================================================
     // 1C. Floating Game Callout
     // ========================================================================
     if (this.activeCallout.kind !== CalloutKind.None && !menuOpen) {
@@ -1187,6 +1492,9 @@ export class HudCanvas {
       else if (co.kind === CalloutKind.PickupAttack)   { const pCol = pickupGroupHex(PickupGroup.Attack);   titleCol = pCol.title; subCol = pCol.sub; ruleCol = pCol.rule; }
       else if (co.kind === CalloutKind.PickupControl)  { const pCol = pickupGroupHex(PickupGroup.Control);  titleCol = pCol.title; subCol = pCol.sub; ruleCol = pCol.rule; }
       else if (co.kind === CalloutKind.PickupTempo)    { const pCol = pickupGroupHex(PickupGroup.Tempo);    titleCol = pCol.title; subCol = pCol.sub; ruleCol = pCol.rule; }
+      else if (co.kind === CalloutKind.CastigoHint)    { titleCol = kAmberFire; subCol = kGoldBright; ruleCol = kAmberFire; }
+      else if (co.kind === CalloutKind.BossAlert)      { titleCol = world.isElectroCoop ? kTealBright : kRubyBright; subCol = kGoldBright; ruleCol = titleCol; }
+      else if (co.kind === CalloutKind.BossExecute || co.kind === CalloutKind.BossVictory) { titleCol = kSolarGold; subCol = kTextIvory; ruleCol = kGoldBright; }
 
       const tFont = `900 ${(21 * titleScale).toFixed(1)}px ${FONT_TITLE}`;
       const sFont = `700 12.5px ${FONT_UI}`;
@@ -1194,8 +1502,8 @@ export class HudCanvas {
       const tw = ctx.measureText(co.title).width;
       ctx.font = sFont;
       const sw = ctx.measureText(co.sub).width;
-      const halfW = clamp(Math.max(tw, sw) * 0.5 + 56, 165, 265);
-      const topY = topEdge + 105 + yOff;
+      const halfW = clamp(Math.max(tw, sw) * 0.5 + 56, 165, 305);
+      const topY = topEdge + (world.isBossActive ? 162 : 105) + yOff;
 
       drawSoftBackdrop(ctx, cx, topY + 22, halfW * 1.05, 28, 0.44 * alpha);
       drawFiligreeRule(ctx, cx, topY + 45, halfW * 0.62 * wingFrac, ruleCol, alpha * 0.78);
@@ -1396,22 +1704,41 @@ export class HudCanvas {
       }
 
       if (p.invulnTimer > 0.22) {
-        const frac = clamp(p.invulnTimer / 1.65, 0, 1);
-        const ibW = 200;
+        const maxBar = p.bossReviveBlink ? cfg.bossReviveInvulnDuration : 1.65;
+        const frac = clamp(p.invulnTimer / Math.max(0.1, maxBar), 0, 1);
+        const ibW = 216;
         const ibY = slotY - 14;
-        drawOutlinedText(ctx, `INVULNERABLE ${p.invulnTimer.toFixed(1)}s`, cx, ibY - 16, `700 12.5px ${FONT_UI}`, kTealBright, "center");
+        const invTxt = p.bossReviveBlink
+          ? `ZONA SEGURA · INVULNERABLE ${p.invulnTimer.toFixed(1)}s`
+          : `INVULNERABLE ${p.invulnTimer.toFixed(1)}s`;
+        const invCol = p.bossReviveBlink && Math.sin(tNow * 32) > 0 ? kGoldBright : kTealBright;
+        drawOutlinedText(ctx, invTxt, cx, ibY - 16, `700 12.5px ${FONT_UI}`, invCol, "center");
         ctx.fillStyle = "rgba(6, 12, 20, 0.70)";
         ctx.fillRect(cx - ibW * 0.5, ibY, ibW, 6);
         const grad = ctx.createLinearGradient(cx - ibW * 0.5, 0, cx + ibW * 0.5, 0);
         grad.addColorStop(0, kTealArcane);
-        grad.addColorStop(1, kTealBright);
+        grad.addColorStop(1, invCol);
         ctx.fillStyle = grad;
         ctx.fillRect(cx - ibW * 0.5, ibY, ibW * frac, 6);
       }
 
       drawSkillMedallion(ctx, startX, slotY, boxSize, keyCodeLabel(settings.keys.castQ), p.qCooldownLeft, world.effectiveQCooldown, 0, this.slotReadyFlash[0], world.isElectroCoop);
       drawSkillMedallion(ctx, startX + (boxSize + gap), slotY, boxSize, keyCodeLabel(settings.keys.castE), p.eCooldownLeft, cfg.eCooldown, 1, this.slotReadyFlash[1], world.isElectroCoop);
-      drawSkillMedallion(ctx, startX + (boxSize + gap) * 2, slotY, boxSize, keyCodeLabel(settings.keys.castF), p.fCooldownLeft, cfg.fCooldown, 2, this.slotReadyFlash[2], world.isElectroCoop);
+      if (world.isCastigoActive) {
+        drawCastigoMedallion(
+          ctx,
+          startX + (boxSize + gap) * 2,
+          slotY,
+          boxSize,
+          keyCodeLabel(settings.keys.castF),
+          world.boss.executeReady,
+          world.isPlayerInCastigoRange(),
+          world.boss.castigoDenyFlash,
+          tNow
+        );
+      } else {
+        drawSkillMedallion(ctx, startX + (boxSize + gap) * 2, slotY, boxSize, keyCodeLabel(settings.keys.castF), p.fCooldownLeft, cfg.fCooldown, 2, this.slotReadyFlash[2], world.isElectroCoop);
+      }
       drawSkillMedallion(ctx, startX + (boxSize + gap) * 3, slotY, boxSize, keyCodeLabel(settings.keys.castR), p.rCooldownLeft, cfg.rCooldown, 3, this.slotReadyFlash[3], world.isElectroCoop);
 
       // Left Floating Stat: BAJAS

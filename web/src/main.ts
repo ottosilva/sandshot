@@ -3,7 +3,7 @@ import { SoundEngine } from "./audio/soundEngine";
 import { ScoreEntry, ScoreStore } from "./core/scoreStore";
 import { QualityPreset, loadSettings, saveSettings } from "./core/settings";
 import { ArenaWorld } from "./game/world";
-import { Difficulty, GameMode, InputState, PickupKind, Vec2, VisualEvent } from "./game/types";
+import { AudioCueFlag, AudioCueKind, Difficulty, GameMode, InputState, PickupKind, Vec2, VisualEvent } from "./game/types";
 import { WebGLEngine } from "./render/webglEngine";
 import { HudCanvas } from "./ui/hudCanvas";
 import { MenuScreen, ModalManager, RebindAction, attachModalNavigation } from "./ui/modals";
@@ -45,6 +45,10 @@ async function bootstrap(): Promise<void> {
   const scoreStore = new ScoreStore();
   const sound = new SoundEngine();
   sound.setVolume(settings.volume);
+  sound.setHitmarkerVolume(settings.hitmarkerVolume);
+  sound.setAmbientVolume(settings.ambientVolume);
+  sound.setAmbientEnabled(settings.ambientEnabled);
+  sound.setAmbientMode(settings.gameMode);
   sound.setMuted(settings.muted);
 
   glCanvas.addEventListener("webglcontextlost", (ev) => {
@@ -143,8 +147,15 @@ async function bootstrap(): Promise<void> {
     onSettingsChange: () => {
       saveSettings(settings);
       sound.setVolume(settings.volume);
+      sound.setHitmarkerVolume(settings.hitmarkerVolume);
+      sound.setAmbientVolume(settings.ambientVolume);
+      sound.setAmbientEnabled(settings.ambientEnabled);
       sound.setMuted(settings.muted);
       modals.invalidate();
+    },
+    onUiClick: () => {
+      sound.unlock();
+      sound.play(AudioCueKind.UiClick, 0, 0.72);
     },
     onQualityChange: (q: QualityPreset) => {
       settings.quality = q;
@@ -302,6 +313,17 @@ async function bootstrap(): Promise<void> {
       for (let f = 0; f < 16; ++f) {
         world.step(1 / 60, noopIn());
         engine.renderFrame(world, world.consumeEvents(), { x: 610, y: 225 }, 1 / 60, false);
+        for (const n of world.consumeHudNotices()) hud.pushNotice(n);
+      }
+    } else if (demoMode === "boss_classic" || demoMode === "boss_electro") {
+      const m = demoMode === "boss_electro" ? GameMode.ElectroCoop : GameMode.Classic;
+      world.setGameMode(m, true);
+      engine.resetTerrain(m);
+      world.spawnBossNow();
+      world.setBossHpForTesting(900);
+      for (let f = 0; f < 95; ++f) {
+        world.step(1 / 60, noopIn());
+        engine.renderFrame(world, world.consumeEvents(), { x: 640, y: 260 }, 1 / 60, false);
         for (const n of world.consumeHudNotices()) hud.pushNotice(n);
       }
     } else if (demoMode === "gameover") {
@@ -480,7 +502,7 @@ async function bootstrap(): Promise<void> {
         for (const ev of world.consumeEvents()) frameEvents.push(ev);
         for (const cue of world.consumeAudioCues()) {
           const pan = (cue.pos.x / world.config.width) * 2 - 1;
-          sound.play(cue.kind, pan, cue.gain);
+          sound.playCue(cue, pan);
         }
         for (const notice of world.consumeHudNotices()) {
           hud.pushNotice(notice);
@@ -499,6 +521,14 @@ async function bootstrap(): Promise<void> {
       runScoreRecorded = true;
       const bd = world.computeFinalScore();
       const prevBest = world.bestScore;
+      // Balatro-style ascending score tally ticks when finalizing run score
+      if (bd.finalScore > 0) {
+        for (let t = 0; t < 8; ++t) {
+          window.setTimeout(() => {
+            sound.play(AudioCueKind.ScoreTallyTick, 0, 0.58, 1.0, t, 0);
+          }, t * 55);
+        }
+      }
       void scoreStore
         .recordRun({
           alias: activeAlias || "Jugador",
@@ -515,10 +545,19 @@ async function bootstrap(): Promise<void> {
           lastSavedRunAlias = entry.alias;
           lastSavedRunRank = rank;
           lastSavedRunIsRecord = bd.finalScore > 0 && bd.finalScore > prevBest;
+          if (lastSavedRunIsRecord) {
+            window.setTimeout(() => {
+              sound.play(AudioCueKind.NewRecordFanfare, 0, 0.92, 1.0, 0, AudioCueFlag.StereoWide);
+            }, 460);
+          }
           await refreshLeaderboard();
         });
     }
     wasAlive = world.isAlive;
+
+    // Keep procedural ambient bed synchronized with active gameplay & mode
+    sound.setAmbientMode(world.gameMode);
+    sound.setAmbientActive(!showMainMenu && world.isAlive);
 
     // Render WebGL2 HD-2D scene
     engine.renderFrame(world, frameEvents, cursorWorld, rawDt, paused);

@@ -56,10 +56,24 @@ export const enum VisualEventKind {
   PickupAttack = 23,
   PickupControl = 24,
   PickupTempo = 25,
+  BossSpawn = 26,
+  BossImpact = 27,
+  CastigoSmite = 28,
+  BossDeath = 29,
+  BossSafeRevive = 30,
+}
+
+export const enum AudioCueFlag {
+  None = 0,
+  OverdriveX2 = 1 << 0,
+  RapidQ = 1 << 1,
+  StereoWide = 1 << 2,
+  ElectroMode = 1 << 3,
 }
 
 export const enum AudioCueKind {
   CastQ = 0,
+  CastEOrigin = 2,
   CastE = 2,
   FireballImpact = 3,
   NpcDeath = 5,
@@ -79,12 +93,44 @@ export const enum AudioCueKind {
   PickupAttack = 22,
   PickupControl = 23,
   PickupTempo = 24,
+  BossSpawn = 25,
+  BossTelegraph = 26,
+  BossAttack = 27,
+  CastigoSmite = 28,
+  BossDefeated = 29,
+  BossBarrierClang = 30,
+  CooldownDeny = 31,
+  CastEDest = 32,
+  QHitmarker = 33,
+  QCollateral = 34,
+  TripleQFan = 35,
+  StreakMilestone = 36,
+  StreakOverdriveX2 = 37,
+  StreakBroken = 38,
+  NearMissDodge = 39,
+  UltWipeChoir = 40,
+  SkillReadyE = 41,
+  SkillReadyF = 42,
+  SkillReadyR = 43,
+  CoinStep = 44,
+  CoinArcJackpot = 45,
+  PickupSpawn = 46,
+  ShieldBreak = 47,
+  BuffExpire = 48,
+  WaterStep = 49,
+  StopBrake = 50,
+  ScoreTallyTick = 51,
+  NewRecordFanfare = 52,
+  UiClick = 53,
 }
 
 export interface AudioCue {
   kind: AudioCueKind;
   pos: Vec2;
   gain: number;
+  pitchScale?: number;
+  stepIndex?: number;
+  flags?: number;
 }
 
 export const enum HudNoticeKind {
@@ -95,6 +141,113 @@ export const enum HudNoticeKind {
   HeartCollected = 4,
   ReviveTriggered = 5,
   PickupGrabbed = 6,
+  BossSpawned = 7,
+  BossPhase2 = 8,
+  BossExecuteReady = 9,
+  BossDefeated = 10,
+  BossSafeRevive = 11,
+  CastigoFeedback = 12,
+}
+
+// ============================================================================
+// Distinct Per-Mode Bosses (summoned at 5 Hearts) & Castigo [F] Execute!
+// ============================================================================
+export const enum BossKind {
+  None = 0,
+  SanctuaryWarlord = 1, // Modo Clásico: IGNIS REX · Señor del Crisol
+  VoltMechaRooster = 2, // Modo Cortocircuito: VOLT-REX MK.IX · Mecha-Gallo Tesla
+}
+
+export function bossName(kind: BossKind): string {
+  switch (kind) {
+    case BossKind.SanctuaryWarlord:
+      return "IGNIS REX";
+    case BossKind.VoltMechaRooster:
+      return "VOLT-REX MK.IX";
+    default:
+      return "";
+  }
+}
+
+export function bossSubtitle(kind: BossKind): string {
+  switch (kind) {
+    case BossKind.SanctuaryWarlord:
+      return "SEÑOR DEL CRISOL";
+    case BossKind.VoltMechaRooster:
+      return "MECHA-GALLO TESLA";
+    default:
+      return "";
+  }
+}
+
+export const enum BossAttackState {
+  Intro = 0,
+  IdleMove = 1,
+  Telegraph = 2,
+  Executing = 3,
+  Recover = 4,
+  Dying = 5,
+}
+
+export const enum BossHazardKind {
+  MeteorZone = 0, // Telegraphed ground circle (Brand-W / Xerath-W)
+  LineCharge = 1, // Telegraphed straight thin solar line (Jhin-W)
+  TeslaBeam = 2,  // Telegraphed straight high-voltage rail (Xerath-Q)
+  AimSight = 3,   // Brief pre-shot thin aim sightline (Nidalee-Q visual only)
+}
+
+export interface BossHazard {
+  id: number;
+  kind: BossHazardKind;
+  pos: Vec2;
+  dir: Vec2;
+  radius: number;
+  length: number;
+  angularVel: number;
+  age: number;
+  telegraphDuration: number;
+  activeDuration: number;
+  isElectro: boolean;
+  impactEmitted: boolean;
+}
+
+export interface BossProjectile {
+  id: number;
+  prevPos: Vec2;
+  pos: Vec2;
+  vel: Vec2;
+  radius: number;
+  age: number;
+  maxLife: number;
+  curveRate: number;
+  style: number; // 0 = Classic Solar Javelin, 3 = Electro Electric Needle
+}
+
+export interface BossState {
+  active: boolean;
+  kind: BossKind;
+  state: BossAttackState;
+  pos: Vec2;
+  vel: Vec2;
+  facing: Vec2;
+  dashTarget: Vec2;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  displayHp: number;
+  animPhase: number;
+  stateTimer: number;
+  subTimer: number;
+  hitFlash: number;
+  castigoBeamTimer: number;
+  castigoBeamPos: Vec2;
+  castigoDenyFlash: number;
+  patternIndex: number;
+  subStep: number;
+  tier: number;
+  beamSign: number;
+  phase2: boolean;
+  executeReady: boolean;
 }
 
 export const enum GamePhase {
@@ -328,6 +481,14 @@ export interface ArenaConfig {
   unitsPerKm: number;
   waterNpcSlowMult: number;
 
+  // Boss encounters & Castigo [F] Execute
+  bossTriggerHearts: number;
+  bossReviveInvulnDuration: number;
+  castigoExecuteHp: number;
+  castigoRange: number;
+  playerQBossDamage: number;
+  playerRBossDamage: number;
+
   npcBaseSpeed: number;
   npcMaxSpeed: number;
   npcRadius: number;
@@ -351,6 +512,7 @@ export interface Player {
   castSkill: number; // 0=none, 1=Q, 3=R
   castDuration: number;
   invulnTimer: number;
+  bossReviveBlink: boolean;
   footstepAccum: number;
   moveMarkerTimer: number;
   moveMarkerPos: Vec2;
@@ -375,6 +537,18 @@ export interface Player {
   eCooldownLeft: number;
   fCooldownLeft: number;
   rCooldownLeft: number;
+
+  // Q Game-Feel & Rhythmic Feedback
+  qMuzzlePos: Vec2;
+  qMuzzleDir: Vec2;
+  qMuzzleTimer: number;
+  qBufferTimer: number;
+  qBufferTarget: Vec2;
+  waterStepAccum: number;
+  cooldownDenyQuietTimer: number;
+  prevECooldown: number;
+  prevFCooldown: number;
+  prevRCooldown: number;
 }
 
 export interface HeartPickup {
@@ -409,6 +583,8 @@ export interface DyingNpc {
   duration: number;
   skidAccum: number;
   detonated: boolean;
+  hitStopTimer: number;
+  isCollateral: boolean;
 }
 
 export interface Projectile {
@@ -501,6 +677,13 @@ export function createDefaultConfig(): ArenaConfig {
     skillshotStreakThreshold: 25,
     unitsPerKm: 4000,
     waterNpcSlowMult: 0.72,
+
+    bossTriggerHearts: 5,
+    bossReviveInvulnDuration: 1.5,
+    castigoExecuteHp: 300,
+    castigoRange: 235,
+    playerQBossDamage: 45,
+    playerRBossDamage: 180,
 
     npcBaseSpeed: 84,
     npcMaxSpeed: 144,

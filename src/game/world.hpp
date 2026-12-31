@@ -26,8 +26,19 @@ public:
 
     bool tryCastQ(Vec2 targetWorld);
     bool tryCastE(Vec2 targetWorld);
-    bool tryCastF(Vec2 targetWorld); // Instant LoL-style Flash
+    bool tryCastF(Vec2 targetWorld); // Instant LoL-style Flash (OR Castigo True-Damage Execute during Boss!)
     bool tryCastR();                 // Chaos Ultimate Explosion (30s CD + evaporates water)
+
+    // --- Boss Encounter & Castigo API ---
+    const BossState& boss() const { return m_boss; }
+    bool isBossActive() const { return m_boss.active; }
+    bool isCastigoActive() const { return m_boss.active && m_boss.state != BossAttackState::Dying; }
+    bool isPlayerInCastigoRange() const;
+    const std::vector<BossHazard>& bossHazards() const { return m_bossHazards; }
+    const std::vector<BossProjectile>& bossProjectiles() const { return m_bossProjectiles; }
+    std::uint32_t bossesDefeated() const { return m_bossesDefeated; }
+    void spawnBossNow();             // Practice/debug helper: ensures 5 hearts & summons active mode's Boss
+    void setBossHpForTesting(float hp); // Practice/debug helper: sets Boss HP directly (e.g. 300 HP Castigo test)
 
     void spawnNpcAt(Vec2 pos, float speedOverride = -1.0f);
     void triggerChaosBurst(); // Stress-test helper
@@ -106,11 +117,18 @@ public:
     bool autoSpawn() const { return m_autoSpawn; }
     void setGodMode(bool enabled) { m_godMode = enabled; }
     bool godMode() const { return m_godMode; }
+    void setSkillshotStreakForLab(std::uint32_t streak) {
+        m_skillshotStreak = streak;
+        m_bestSkillshotStreak = std::max(m_bestSkillshotStreak, streak);
+    }
+    Vec2 cameraKick() const { return m_cameraKick; }
 
 private:
     void applyDifficultyConfig(Difficulty diff);
+    void addCameraKick(Vec2 impulse);
+    bool hasNearMissEnemyAt(Vec2 origin, float threshold = 48.0f) const;
     void spawnShortCircuitArcs(Vec2 center, Vec2 impactDir, int count, float reach, float duration = 0.22f);
-    void registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain = 0.88f, bool emitDeathSfx = true, bool allowExplosiveChain = true);
+    void registerNpcKill(const Npc& npc, Vec2 impactDir, float audioGain = 0.88f, bool emitDeathSfx = true, bool allowExplosiveChain = true, bool applyHitStop = false, bool isCollateral = false);
     void applyPickupEffect(PickupKind kind, Vec2 atPos, std::uint32_t groupId);
     void updatePickupsAndBuffs(float dt);
     void refillGroupBag(GamePhase phase);
@@ -123,6 +141,19 @@ private:
     void checkHeartMilestone();
     void spawnHeartPickup();
     void triggerReviveExplosion();
+    void spawnBoss();
+    void updateBoss(float dt);
+    void updateBossClassic(float dt);
+    void updateBossElectro(float dt);
+    void updateBossHazards(float dt);
+    void updateBossProjectiles(float dt);
+    void damageBossNormal(float dmg, Vec2 hitPos, Vec2 hitDir, bool isWaterHit);
+    bool tryCastCastigo();
+    void handlePlayerBossHit(Vec2 hitDir);
+    void triggerBossSafeRevive();
+    Vec2 pickBossSafeRevivePos() const;
+    bool pointInBossHazard(Vec2 pt, const BossHazard& h, float extraPad = 0.0f) const;
+    void finishBossDeath();
     bool evaporateWaterInRadius(Vec2 center, float radius);
     void updateWater(float dt);
     void updatePlayer(float dt, const InputState& input);
@@ -147,6 +178,13 @@ private:
     std::vector<AudioCue> m_audioCues;
     std::vector<HudNotice> m_hudNotices;
     HeartPickup m_heart{};
+
+    // Mode-specific Boss encounter state
+    BossState m_boss{};
+    std::vector<BossHazard> m_bossHazards;
+    std::vector<BossProjectile> m_bossProjectiles;
+    std::uint32_t m_bossesDefeated{0};
+    bool m_requireNewHeartForNextBoss{false};
 
     // Shared Floor Floating-Orb Objectives & Kinetic Detonations (mode-agnostic!)
     std::vector<FloorPickup> m_pickups;
@@ -187,6 +225,8 @@ private:
     float m_survivalTime{0.0f};
     float m_spawnTimer{0.0f};
     float m_screenShake{0.0f};
+    Vec2 m_cameraKick{0.0f, 0.0f};
+    Vec2 m_cameraKickVel{0.0f, 0.0f};
     std::uint32_t m_nextEntityId{1};
     std::uint32_t m_seed{0x5A17D507u};
     std::uint32_t m_rngState{0x5A17D507u};

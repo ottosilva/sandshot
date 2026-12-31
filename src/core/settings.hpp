@@ -39,6 +39,9 @@ struct UserSettings {
     game::Difficulty difficulty{game::Difficulty::Medium};
     KeyBindings keys{};
     float masterVolume{0.72f};
+    float hitmarkerVolume{1.00f};
+    float ambientVolume{0.28f};
+    bool ambientEnabled{true};
     bool audioMuted{false};
     bool fullscreen{true};
     int qualityPreset{sim::kDefaultQualityPreset};
@@ -57,6 +60,9 @@ struct UserSettings {
           << "key_mute=" << static_cast<int>(keys.toggleMute) << "\n"
           << "key_restart=" << static_cast<int>(keys.restart) << "\n"
           << "volume=" << masterVolume << "\n"
+          << "hitmarker_volume=" << hitmarkerVolume << "\n"
+          << "ambient_volume=" << ambientVolume << "\n"
+          << "ambient_enabled=" << (ambientEnabled ? 1 : 0) << "\n"
           << "muted=" << (audioMuted ? 1 : 0) << "\n"
           << "fullscreen=" << (fullscreen ? 1 : 0) << "\n"
           << "quality_preset=" << qualityPreset << "\n";
@@ -91,6 +97,9 @@ struct UserSettings {
                 else if (k == "key_mute") keys.toggleMute = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "key_restart") keys.restart = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "volume") masterVolume = std::clamp(std::stof(v), 0.0f, 1.5f);
+                else if (k == "hitmarker_volume") hitmarkerVolume = std::clamp(std::stof(v), 0.0f, 1.5f);
+                else if (k == "ambient_volume") ambientVolume = std::clamp(std::stof(v), 0.0f, 1.0f);
+                else if (k == "ambient_enabled") ambientEnabled = (std::stoi(v) != 0);
                 else if (k == "muted") audioMuted = (std::stoi(v) != 0);
                 else if (k == "fullscreen") fullscreen = (std::stoi(v) != 0);
                 else if (k == "quality_preset") qualityPreset = std::clamp(std::stoi(v), 0, sim::kQualityPresetCount - 1);

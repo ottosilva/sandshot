@@ -835,8 +835,8 @@ void VulkanEngine::createSimResources(std::uint32_t simW, std::uint32_t simH, st
 
     bool createdAtlases = false;
     if (m_spriteAlbedoImg.image == VK_NULL_HANDLE) {
-        m_spriteAlbedoImg = createImage2D(1024u, 768u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-        m_spriteNormalImg = createImage2D(1024u, 768u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled);
+        m_spriteAlbedoImg = createImage2D(1024u, 1024u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        m_spriteNormalImg = createImage2D(1024u, 1024u, VK_FORMAT_R8G8B8A8_UNORM, kStorageSampled);
         createdAtlases = true;
     }
 
@@ -908,7 +908,7 @@ void VulkanEngine::bakeSpriteAtlas() {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeSpriteBake);
         sim::PushConstants pc{0, 0, 0, 0};
         vkCmdPushConstants(cmd, m_simPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        vkCmdDispatch(cmd, divCeil(1024u, 8u), divCeil(768u, 8u), 1);
+        vkCmdDispatch(cmd, divCeil(1024u, 8u), divCeil(1024u, 8u), 1);
         cmdComputeBarrier(cmd);
     });
 }

@@ -25,6 +25,8 @@ struct CliOptions {
     int qualityPreset{-1};
     bool enableValidation{false};
     bool startChaos{false};
+    bool startBoss{false};
+    bool startSoundLab{false};
     bool forceWindowed{false};
     std::string dbPathOverride;
     std::string dumpFramePath;
@@ -51,10 +53,14 @@ CliOptions parseArgs(int argc, char** argv) {
             opts.qualityPreset = std::clamp(std::atoi(argv[++i]), 0, sandshot::sim::kQualityPresetCount - 1);
         } else if (std::strcmp(argv[i], "--windowed") == 0) {
             opts.forceWindowed = true;
+        } else if (std::strcmp(argv[i], "--sound-lab") == 0) {
+            opts.startSoundLab = true;
         } else if (std::strcmp(argv[i], "--validate") == 0) {
             opts.enableValidation = true;
         } else if (std::strcmp(argv[i], "--no-validate") == 0) {
             opts.enableValidation = false;
+        } else if (std::strcmp(argv[i], "--boss") == 0) {
+            opts.startBoss = true;
         } else if (std::strcmp(argv[i], "--db") == 0 && i + 1 < argc) {
             opts.dbPathOverride = argv[++i];
         } else if (std::strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) {
@@ -135,12 +141,18 @@ int main(int argc, char** argv) {
     sandshot::audio::SoundEngine sound{};
     sound.init(cli.smokeFrames > 0);
     sound.setMasterVolume(settings.masterVolume);
+    sound.setHitmarkerVolume(settings.hitmarkerVolume);
+    sound.setAmbientVolume(settings.ambientVolume);
+    sound.setAmbientEnabled(settings.ambientEnabled);
     sound.setMuted(settings.audioMuted);
 
     if (cli.modeOverride >= 0) {
         settings.gameMode = static_cast<sandshot::game::GameMode>(cli.modeOverride);
-    } else if (cli.demoScene == "electro_flock" || cli.demoScene == "electro_short") {
+    } else if (cli.demoScene == "electro_flock" || cli.demoScene == "electro_short" ||
+               cli.demoScene == "boss_electro" || cli.demoScene == "boss_electro_exec") {
         settings.gameMode = sandshot::game::GameMode::ElectroCoop;
+    } else if (cli.demoScene == "boss_classic" || cli.demoScene == "boss_classic_exec") {
+        settings.gameMode = sandshot::game::GameMode::Classic;
     }
 
     sandshot::game::ArenaWorld world{settings.difficulty, 0u, settings.gameMode};
@@ -169,8 +181,9 @@ int main(int argc, char** argv) {
     }
 
     sandshot::ui::HudState hudState{};
-    hudState.showMainMenu = (cli.smokeFrames == 0); // start with clean menu for players; instant run in CLI benchmark
-    hudState.hasStartedOnce = (cli.smokeFrames > 0);
+    hudState.showMainMenu = (cli.smokeFrames == 0) && !cli.startBoss && !cli.startSoundLab;
+    hudState.hasStartedOnce = (cli.smokeFrames > 0) || cli.startBoss || cli.startSoundLab;
+    hudState.showSoundLab = cli.startSoundLab;
     hudState.chaosLoop = cli.startChaos;
 
     auto refreshLeaderboard = [&]() {
@@ -184,14 +197,28 @@ int main(int argc, char** argv) {
         hudState.activeAlias = scoreDb.loadLastAlias();
         refreshLeaderboard();
     }
-    if (cli.smokeFrames == 0 && hudState.activeAlias.empty()) {
+    if (cli.smokeFrames == 0 && !cli.startSoundLab && hudState.activeAlias.empty()) {
         hudState.needsInitialAlias = true;
         hudState.focusAliasInput = true;
+    }
+
+    if (cli.startSoundLab) {
+        world.setGodMode(true);
+        world.setAutoSpawn(false);
+        world.reset();
+        const auto p0 = world.player().pos;
+        world.spawnNpcAt(p0 + sandshot::game::Vec2{150.0f, 0.0f}, 0.01f);
+        world.spawnNpcAt(p0 + sandshot::game::Vec2{135.0f, -95.0f}, 0.01f);
+        world.spawnNpcAt(p0 + sandshot::game::Vec2{148.0f, -82.0f}, 0.01f);
+        world.spawnNpcAt(p0 + sandshot::game::Vec2{-155.0f, 35.0f}, 0.01f);
     }
 
     if (cli.startChaos) {
         world.setGodMode(true);
         world.tryCastR();
+    }
+    if (cli.startBoss) {
+        world.spawnBossNow();
     }
     if (!cli.demoScene.empty()) {
         if (cli.demoScene == "evap" || cli.demoScene == "refill") {
@@ -216,6 +243,30 @@ int main(int argc, char** argv) {
             world.spawnNpcAt({325.0f, 225.0f}, 0.01f);
             world.spawnNpcAt({355.0f, 320.0f}, 0.01f);
             world.spawnNpcAt({685.0f, 185.0f}, 0.01f);
+            engine.resetTerrain(world.rocks(), world.gameMode());
+        } else if (cli.demoScene == "boss_classic" || cli.demoScene == "boss_classic_exec" ||
+                   cli.demoScene == "boss_electro" || cli.demoScene == "boss_electro_exec" ||
+                   cli.demoScene == "boss_smite") {
+            const bool isElec = (cli.demoScene == "boss_electro" || cli.demoScene == "boss_electro_exec");
+            const bool isExec = (cli.demoScene == "boss_classic_exec" || cli.demoScene == "boss_electro_exec" || cli.demoScene == "boss_smite");
+            world.setAutoSpawn(false);
+            world.setGodMode(true);
+            world.setGameMode(isElec ? sandshot::game::GameMode::ElectroCoop : sandshot::game::GameMode::Classic, true);
+            world.reset(1337u);
+            world.spawnBossNow();
+            sandshot::game::InputState idle{};
+            // Advance past intro & right into Nidalee-Q spear mid-flight!
+            for (int s = 0; s < 146; ++s) {
+                world.step(1.0f / 60.0f, idle);
+            }
+            if (isExec) {
+                world.setBossHpForTesting(300.0f);
+                world.step(1.0f / 60.0f, idle);
+            }
+            if (cli.demoScene == "boss_smite") {
+                world.tryCastE(world.boss().pos);
+                world.tryCastF(world.boss().pos);
+            }
             engine.resetTerrain(world.rocks(), world.gameMode());
         } else if (cli.demoScene == "flash") {
             world.setGodMode(true);
@@ -278,7 +329,7 @@ int main(int argc, char** argv) {
 
     bool wasAlive = world.isAlive();
     bool runRecorded = false;
-    bool runUsedPractice = cli.startChaos || world.godMode() || hudState.chaosLoop;
+    bool runUsedPractice = cli.startChaos || cli.startBoss || world.godMode() || hudState.chaosLoop;
 
     auto clearRunRecordState = [&]() {
         wasAlive = true;
@@ -376,6 +427,9 @@ int main(int argc, char** argv) {
                         hudState.hasStartedOnce = true;
                     } else if (sc == SDL_SCANCODE_F1 || sc == SDL_SCANCODE_TAB) {
                         hudState.showProfilerPanel = !hudState.showProfilerPanel;
+                    } else if (sc == SDL_SCANCODE_F2) {
+                        hudState.showSoundLab = !hudState.showSoundLab;
+                        sound.play(sandshot::game::AudioCueKind::UiClick, 0.0f, 0.72f);
                     } else if (sc == settings.keys.toggleHitboxes) {
                         tuning.showHitboxes = !tuning.showHitboxes;
                     } else if (sc == SDL_SCANCODE_V) {
@@ -451,7 +505,7 @@ int main(int argc, char** argv) {
         }
 
         if (!hudState.showMainMenu) {
-            if (world.godMode() || hudState.chaosLoop) {
+            if (world.godMode() || hudState.chaosLoop || hudState.showSoundLab) {
                 runUsedPractice = true;
             }
             if (hudState.chaosLoop) {
@@ -539,14 +593,15 @@ int main(int argc, char** argv) {
         const auto audioCues = world.consumeAudioCues();
         for (const auto& cue : audioCues) {
             const float pan = (cue.pos.x / std::max(1.0f, world.config().width)) * 2.0f - 1.0f;
-            sound.play(cue.kind, pan, cue.gain);
+            sound.playCue(cue, pan);
             if (cue.kind == sandshot::game::AudioCueKind::CastQ ||
                 cue.kind == sandshot::game::AudioCueKind::CastRainQ) {
                 sCastSkill = 1u; sCastDur = 0.18f; sCastTimer = 0.18f;
             } else if (cue.kind == sandshot::game::AudioCueKind::CastR ||
-                       cue.kind == sandshot::game::AudioCueKind::CastStormR) {
+                       cue.kind == sandshot::game::AudioCueKind::CastStormR ||
+                       cue.kind == sandshot::game::AudioCueKind::CastigoSmite) {
                 sCastSkill = 3u; sCastDur = 0.38f; sCastTimer = 0.38f;
-            } else if (cue.kind == sandshot::game::AudioCueKind::CastE ||
+            } else if (cue.kind == sandshot::game::AudioCueKind::CastEDest ||
                        cue.kind == sandshot::game::AudioCueKind::CastF) {
                 sCastSkill = 0u; sCastTimer = 0.0f;
             }
@@ -654,7 +709,8 @@ int main(int argc, char** argv) {
             ge.radius = dn.radius;
             ge.animPhase = dn.animPhase;
             ge.kind = 1u;
-            ge.flags = (dn.id % 3u) | (((dn.id * 37u) & 63u) << 2u) | 512u | (deathByte << 10u);
+            ge.flags = (dn.id % 3u) | (((dn.id * 37u) & 63u) << 2u) | 512u | (deathByte << 10u)
+                     | (dn.hitStopTimer > 0.0f ? 262144u : 0u);
             gpuEntities.push_back(ge);
         }
         for (const auto& proj : world.projectiles()) {
@@ -742,6 +798,60 @@ int main(int argc, char** argv) {
             gpuEntities.push_back(ge);
         }
 
+        // Upload active Boss (kind = 10), Boss Projectiles (kind = 11), and Boss Hazards (kind = 12)!
+        if (world.isBossActive() && gpuEntities.size() < sandshot::vk::VulkanEngine::kMaxEntities) {
+            const auto& b = world.boss();
+            const std::uint32_t hitByte = static_cast<std::uint32_t>(std::clamp(std::lround(b.hitFlash * 255.0f), 0L, 255L));
+            const float deathProg = (b.state == sandshot::game::BossAttackState::Dying)
+                ? std::clamp(1.0f - (b.stateTimer / 0.95f), 0.0f, 1.0f)
+                : 0.0f;
+            const std::uint32_t deathByte = static_cast<std::uint32_t>(std::clamp(std::lround(deathProg * 255.0f), 0L, 255L));
+
+            sandshot::sim::GpuEntity be{};
+            be.pos = b.pos;
+            be.facing = b.facing;
+            be.radius = b.radius;
+            be.animPhase = b.animPhase;
+            be.kind = 10u;
+            be.flags = (static_cast<std::uint32_t>(b.kind) & 3u)
+                     | ((static_cast<std::uint32_t>(b.state) & 7u) << 2u)
+                     | (b.phase2 ? 32u : 0u)
+                     | (b.executeReady ? 64u : 0u)
+                     | ((hitByte & 255u) << 7u)
+                     | ((deathByte & 255u) << 15u);
+            gpuEntities.push_back(be);
+        }
+        for (const auto& bp : world.bossProjectiles()) {
+            if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;
+            sandshot::sim::GpuEntity pe{};
+            pe.pos = bp.pos;
+            const float vlen = std::hypot(bp.vel.x, bp.vel.y);
+            pe.facing = (vlen > 1e-4f) ? (bp.vel / vlen) : sandshot::game::Vec2{1.0f, 0.0f};
+            pe.radius = bp.radius;
+            pe.animPhase = bp.age;
+            pe.kind = 11u;
+            pe.flags = static_cast<std::uint32_t>(bp.style);
+            gpuEntities.push_back(pe);
+        }
+        for (const auto& hz : world.bossHazards()) {
+            if (gpuEntities.size() >= sandshot::vk::VulkanEngine::kMaxEntities) break;
+            sandshot::sim::GpuEntity he{};
+            he.pos = hz.pos;
+            he.facing = hz.dir;
+            he.radius = hz.radius;
+            if (hz.age < hz.telegraphDuration) {
+                he.animPhase = std::clamp(hz.age / std::max(0.01f, hz.telegraphDuration), 0.0f, 0.999f);
+            } else {
+                he.animPhase = 1.0f + std::clamp((hz.age - hz.telegraphDuration) / std::max(0.01f, hz.activeDuration), 0.0f, 1.0f);
+            }
+            const std::uint32_t lenBits = static_cast<std::uint32_t>(std::clamp(std::lround(hz.length), 0L, 4095L));
+            he.kind = 12u;
+            he.flags = (static_cast<std::uint32_t>(hz.kind) & 7u)
+                     | (hz.isElectro ? 8u : 0u)
+                     | (lenBits << 4u);
+            gpuEntities.push_back(he);
+        }
+
         gpuHitboxes.clear();
         if (tuning.showHitboxes) {
             for (const auto& hb : world.collectHitboxes()) {
@@ -777,11 +887,32 @@ int main(int argc, char** argv) {
         params.lolFlashAlpha = std::clamp(world.player().lolFlashTimer / 0.46f, 0.0f, 1.0f);
         params.fRange = world.config().fMaxRange;
         params.gameMode = static_cast<std::uint32_t>(world.gameMode());
+        params.bossActive = world.isBossActive() ? 1u : 0u;
+        params.bossPos = world.boss().pos;
+        params.bossExecuteReady = (world.isBossActive() && world.boss().executeReady) ? 1.0f : 0.0f;
+        params.castigoRange = world.config().castigoRange;
+        params.castigoBeamPos = world.boss().castigoBeamPos;
+        params.castigoBeamAlpha = std::clamp(world.boss().castigoBeamTimer / 0.95f, 0.0f, 1.0f);
+        params.castigoDenyAlpha = std::clamp(world.boss().castigoDenyFlash / 0.65f, 0.0f, 1.0f);
+        params.playerBossBlink = world.player().bossReviveBlink ? 1u : 0u;
+        params.bossHpFrac = world.isBossActive()
+            ? std::clamp(world.boss().hp / std::max(1.0f, world.boss().maxHp), 0.0f, 1.0f)
+            : 0.0f;
+        params.qMuzzlePos = world.player().qMuzzlePos;
+        params.qMuzzleDir = world.player().qMuzzleDir;
+        params.qMuzzleAlpha = std::clamp(world.player().qMuzzleTimer / 0.055f, 0.0f, 1.0f);
+        params.qStreakNorm = std::clamp(static_cast<float>(world.skillshotStreak()) /
+                                        static_cast<float>(std::max<std::uint32_t>(1u, world.config().skillshotStreakThreshold)),
+                                        0.0f, 1.0f);
+        params.qOverdrive = world.isDoubleScoreActive() ? 1u : 0u;
 
         const float shake = world.screenShake();
+        const auto kick = world.cameraKick();
+        params.screenShakeX = kick.x;
+        params.screenShakeY = kick.y;
         if (shake > 0.001f) {
-            params.screenShakeX = std::sin(static_cast<float>(simClock) * 73.0f) * shake * 5.0f;
-            params.screenShakeY = std::cos(static_cast<float>(simClock) * 89.0f) * shake * 5.0f;
+            params.screenShakeX += std::sin(static_cast<float>(simClock) * 73.0f) * shake * 4.2f;
+            params.screenShakeY += std::cos(static_cast<float>(simClock) * 89.0f) * shake * 4.2f;
         }
 
         bool refreshObstacles = world.consumeObstaclesDirty() || deferredObstacleRefresh;
@@ -793,10 +924,15 @@ int main(int argc, char** argv) {
         }
         sandshot::ui::HudActions hudActions{};
         engine.renderFrame(params, gpuEmitters, gpuEntities, gpuHitboxes, tuning, refreshObstacles, [&]() {
-            hudActions = sandshot::ui::drawGameHudAndProfiler(world, engine, tuning, settings, hudState);
+            hudActions = sandshot::ui::drawGameHudAndProfiler(world, engine, tuning, settings, sound, hudState);
         });
 
         sound.setMasterVolume(settings.masterVolume);
+        sound.setHitmarkerVolume(settings.hitmarkerVolume);
+        sound.setAmbientVolume(settings.ambientVolume);
+        sound.setAmbientEnabled(settings.ambientEnabled);
+        sound.setAmbientMode(world.gameMode());
+        sound.setAmbientActive(!hudState.showMainMenu || hudState.showSoundLab);
         sound.setMuted(settings.audioMuted);
 
         if (hudActions.settingsChanged) {
@@ -843,6 +979,13 @@ int main(int argc, char** argv) {
         if (hudActions.requestChaosBurst) {
             runUsedPractice = true;
             world.triggerChaosBurst();
+        }
+        if (hudActions.requestSpawnBossPractice) {
+            world.reset();
+            engine.resetTerrain(world.rocks(), world.gameMode());
+            clearRunRecordState();
+            runUsedPractice = true;
+            world.spawnBossNow();
         }
         if (hudActions.presetChanged) {
             engine.setQualityPreset(tuning.qualityPreset, world.rocks(), world.gameMode());

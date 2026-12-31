@@ -72,40 +72,94 @@ enum class VisualEventKind : std::uint32_t {
     PickupAttack = 23,
     PickupControl = 24,
     PickupTempo = 25,
+    BossSpawn = 26,
+    BossImpact = 27,
+    CastigoSmite = 28,
+    BossDeath = 29,
+    BossSafeRevive = 30,
 };
 
 enum class AudioCueKind : std::uint8_t {
+    // --- Q Core, Unified Impact & Streak Escalation ---
     CastQ = 0,
-    CastW = 1,
-    CastE = 2,
-    FireballImpact = 3,
-    VolleyImpact = 4,
-    NpcDeath = 5,
-    RockImpact = 6,
-    MoveClick = 7,
-    PlayerDefeated = 8,
-    CastR = 9,
-    RockBreak = 10,
-    RockSpawn = 11,
-    HeartPickup = 12,
-    ReviveExplosion = 13,
-    RicochetQ = 14,
-    HeartSpawn = 15,
-    CastF = 16,
-    WaterSteam = 17,
-    CastRainQ = 18,
-    ShortCircuitBlast = 19,
-    CastStormR = 20,
-    PickupTreasure = 21,
-    PickupAttack = 22,
-    PickupControl = 23,
-    PickupTempo = 24,
+    CastRainQ,
+    QHitmarker,
+    QCollateral,
+    FireballImpact,
+    NpcDeath,
+    DeathClimaxPop,
+    ShortCircuitBlast,
+    RicochetQ,
+    TripleQFan,
+    StreakMilestone,
+    StreakOverdriveX2,
+    StreakBroken,
+
+    // --- E, F, R & Combat Rhythm ---
+    CastEOrigin,
+    CastEDest,
+    CastF,
+    NearMissDodge,
+    CastR,
+    CastStormR,
+    WaterSteam,
+    UltWipeChoir,
+
+    // --- Cooldowns & Tactile Feedback ---
+    CooldownDeny,
+    SkillReadyE,
+    SkillReadyF,
+    SkillReadyR,
+
+    // --- Rewards, Pickups & Survival ---
+    CoinStep,
+    CoinArcJackpot,
+    PickupSpawn,
+    PickupTreasure,
+    PickupAttack,
+    PickupControl,
+    PickupTempo,
+    BuffExpire,
+    ShieldBreak,
+    HeartSpawn,
+    HeartPickup,
+    ReviveExplosion,
+
+    // --- Boss Encounters & Castigo [F] ---
+    BossSpawn,
+    BossTelegraph,
+    BossAttack,
+    BossBarrierClang,
+    CastigoSmite,
+    BossDefeated,
+
+    // --- Movement, Environment & UI ---
+    MoveClick,
+    StopBrake,
+    WaterStep,
+    PlayerDefeated,
+    UiHover,
+    UiClick,
+    ScoreTallyTick,
+    NewRecordFanfare,
+
+    Count
 };
+
+namespace AudioCueFlag {
+inline constexpr std::uint8_t OverdriveX2 = 1u << 0u;
+inline constexpr std::uint8_t RapidQ      = 1u << 1u;
+inline constexpr std::uint8_t StereoWide  = 1u << 2u;
+inline constexpr std::uint8_t ElectroMode = 1u << 3u;
+} // namespace AudioCueFlag
 
 struct AudioCue {
     AudioCueKind kind{AudioCueKind::CastQ};
     Vec2 pos{0.0f, 0.0f};
     float gain{1.0f};
+    float pitchScale{1.0f};
+    std::int16_t stepIndex{0};
+    std::uint8_t flags{0};
 };
 
 enum class HudNoticeKind : std::uint8_t {
@@ -116,6 +170,12 @@ enum class HudNoticeKind : std::uint8_t {
     HeartCollected = 4,
     ReviveTriggered = 5,
     PickupGrabbed = 6,
+    BossSpawned = 7,
+    BossPhase2 = 8,
+    BossExecuteReady = 9,
+    BossDefeated = 10,
+    BossSafeRevive = 11,
+    CastigoFeedback = 12,
 };
 
 enum class GamePhase : std::uint8_t {
@@ -322,6 +382,14 @@ struct ArenaConfig {
     float npcSpawnOffscreen{24.0f};
     float pairChance{0.14f};
     int maxActiveNpcs{12};
+
+    // Boss encounter & Castigo (Smite) tuning
+    int bossTriggerHearts{5};            // Boss spawns upon reaching 5 total Hearts
+    float bossReviveInvulnDuration{1.5f};// Safe-zone revive grants 1.5s blinking invulnerability
+    float castigoExecuteHp{300.0f};      // True-damage execute threshold for Castigo [F]
+    float castigoRange{235.0f};          // Acceptable approach range to execute with Castigo [F]
+    float playerQBossDamage{45.0f};
+    float playerRBossDamage{180.0f};
 };
 
 struct Player {
@@ -334,6 +402,7 @@ struct Player {
     float animPhase{0.0f};
     float castAnimTimer{0.0f};
     float invulnTimer{0.0f};
+    bool bossReviveBlink{false};
     float footstepAccum{0.0f};
     float moveMarkerTimer{0.0f};
     Vec2 moveMarkerPos{480.0f, 270.0f};
@@ -357,6 +426,20 @@ struct Player {
     // Glorious environmental wave animation when grabbing the Heart
     Vec2 heartGrabPos{480.0f, 270.0f};
     float heartGrabAnimTimer{0.0f};
+
+    // Q directional muzzle flash & responsive input buffering (~85 ms)
+    Vec2 qMuzzlePos{480.0f, 270.0f};
+    Vec2 qMuzzleDir{1.0f, 0.0f};
+    float qMuzzleTimer{0.0f};
+    float qBufferTimer{0.0f};
+    Vec2 qBufferTarget{480.0f, 270.0f};
+
+    // Subtle movement/cooldown tactile helpers
+    float waterStepAccum{0.0f};
+    float cooldownDenyQuietTimer{0.0f};
+    float prevECooldown{0.0f};
+    float prevFCooldown{0.0f};
+    float prevRCooldown{0.0f};
 
     float qCooldownLeft{0.0f};
     float eCooldownLeft{0.0f};
@@ -393,10 +476,12 @@ struct DyingNpc {
     Vec2 impactDir{1.0f, 0.0f};
     float radius{13.5f};
     float animPhase{0.0f};
+    float hitStopTimer{0.0f};
     float age{0.0f};
     float duration{0.25f};
     float skidAccum{0.0f};
     bool detonated{false};
+    bool isCollateral{false};
 };
 
 struct Projectile {
@@ -436,6 +521,103 @@ struct LightningArc {
     float age{0.0f};
     float duration{0.22f};
     std::uint32_t seed{0};
+};
+
+// ============================================================================
+// Mode-Specific Boss Encounters (Triggered at 5 Hearts; Executed via Castigo [F])
+// ============================================================================
+enum class BossKind : std::uint8_t {
+    None = 0,
+    SanctuaryWarlord = 1, // Mode A (Clásico): IGNIS REX · Señor del Crisol
+    VoltMechaRooster = 2, // Mode B (Cortocircuito): VOLT-REX MK.IX · Mecha-Gallo Tesla
+};
+
+inline const char* bossName(BossKind k) {
+    switch (k) {
+        case BossKind::SanctuaryWarlord: return "IGNIS REX";
+        case BossKind::VoltMechaRooster: return "VOLT-REX MK.IX";
+        default:                         return "";
+    }
+}
+
+inline const char* bossSubtitle(BossKind k) {
+    switch (k) {
+        case BossKind::SanctuaryWarlord: return "SEÑOR DEL CRISOL";
+        case BossKind::VoltMechaRooster: return "MECHA-GALLO TESLA";
+        default:                         return "";
+    }
+}
+
+enum class BossAttackState : std::uint8_t {
+    Intro = 0,
+    IdleMove = 1,
+    Telegraph = 2,
+    Executing = 3,
+    Recover = 4,
+    Dying = 5,
+};
+
+enum class BossHazardKind : std::uint8_t {
+    MeteorZone = 0, // Circular telegraph -> explosive impact (Magma Pillar / Volt Orbital Strike)
+    LineCharge = 1, // Long thin straight skillshot beam (Classic: Jhin-W style Solar Snipe)
+    TeslaBeam = 2,  // Long thin straight high-voltage rail beam (Electro: Xerath-Q style Rail Bolt)
+    AimSight = 3,   // Pure visual pre-shot sightline for Nidalee-Q style spears (never deals damage)
+};
+
+struct BossHazard {
+    std::uint32_t id{0};
+    BossHazardKind kind{BossHazardKind::MeteorZone};
+    Vec2 pos{480.0f, 270.0f};
+    Vec2 dir{1.0f, 0.0f};
+    float radius{46.0f};
+    float length{360.0f};
+    float angularVel{0.0f};
+    float age{0.0f};
+    float telegraphDuration{0.85f};
+    float activeDuration{0.35f};
+    bool impactEmitted{false};
+    bool isElectro{false};
+};
+
+struct BossProjectile {
+    std::uint32_t id{0};
+    Vec2 prevPos{0.0f, 0.0f};
+    Vec2 pos{0.0f, 0.0f};
+    Vec2 vel{0.0f, 0.0f};
+    float radius{10.5f};
+    float age{0.0f};
+    float maxLife{3.4f};
+    float curveRate{0.0f}; // rad/s curvature for sinuous Mode B plasma orbs
+    std::uint8_t style{0}; // 0=Classic Spear, 1=Classic Magma Orb, 2=Electro Plasma Orb, 3=Electro Volt Shard
+};
+
+struct BossState {
+    bool active{false};
+    BossKind kind{BossKind::None};
+    BossAttackState state{BossAttackState::IdleMove};
+    Vec2 pos{480.0f, 155.0f};
+    Vec2 vel{0.0f, 0.0f};
+    Vec2 facing{0.0f, 1.0f};
+    Vec2 dashOrigin{480.0f, 155.0f};
+    Vec2 dashTarget{480.0f, 270.0f};
+    float radius{30.0f};
+    float hp{1500.0f};
+    float maxHp{1500.0f};
+    float displayHp{1500.0f};
+    float stateTimer{0.0f};
+    float animPhase{0.0f};
+    float hitFlash{0.0f};
+    float castigoBeamTimer{0.0f};
+    Vec2 castigoBeamPos{480.0f, 155.0f};
+    float castigoDenyFlash{0.0f};
+    int patternIndex{0};
+    int subStep{0};
+    float subTimer{0.0f};
+    float beamAngle{0.0f};
+    float beamSign{1.0f};
+    bool phase2{false};
+    bool executeReady{false};
+    std::uint32_t tier{1};
 };
 
 struct VisualEvent {

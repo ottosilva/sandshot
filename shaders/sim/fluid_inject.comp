@@ -311,6 +311,28 @@ void main() {
             float edgeMix = smoothstep(0.22, 0.88, distC / max(r, 1.0));
             dye.rgb += mix(cInner, cOuter, edgeMix) * (g + ring * 0.58) * e.strength * 0.88;
             dye.a   += 1.45 * (g + ring * 0.62) * turb * e.strength;
+        } else if (e.kind == EV_BOSS_SPAWN || e.kind == EV_BOSS_IMPACT || e.kind == EV_CASTIGO_SMITE || e.kind == EV_BOSS_DEATH) {
+            float softEdge = smoothstep(r * 2.4, r * 0.35, distC);
+            float coreG = exp(-(distC * distC) / (2.0 * (r * 0.42) * (r * 0.42))) * softEdge;
+            float ring = exp(-pow((distC - r * 0.65) / max(r * 0.26, 5.0), 2.0)) * softEdge;
+            vec2 tang = vec2(-radial.y, radial.x);
+            vel += (radial * 28.0 * (coreG + ring) + tang * 14.0 * ring) * e.strength * fluidScale;
+            vec3 bCol = (e.kind == EV_CASTIGO_SMITE)
+                ? vec3(2.8, 2.35, 0.68)
+                : ((uParams.gameMode == 1u) ? vec3(0.32, 1.55, 2.85) : vec3(2.45, 0.48, 0.08));
+            dye.rgb += bCol * (coreG * 0.55 + ring * 0.45) * e.strength * 0.38;
+            float smokeScale = (uParams.gameMode == 1u) ? 0.08 : 0.48;
+            dye.a   += smokeScale * (coreG + ring * 0.45) * e.strength;
+        } else if (e.kind == EV_BOSS_SAFE_REVIVE) {
+            vec2 fc = arenaPos - e.pos;
+            float fd = length(fc);
+            if (fd < r * 1.8) {
+                float fg = exp(-(fd * fd) / (2.0 * (r * 0.38) * (r * 0.38)));
+                vec2 frad = (fd > 1e-4) ? (fc / fd) : e.dir;
+                vel += frad * 22.0 * fg * e.strength * fluidScale;
+                dye.rgb += vec3(0.35, 1.65, 2.45) * fg * 0.55;
+                dye.a   += 0.55 * fg;
+            }
         } else if (e.kind == EV_FOOTSTEP) {
             // Running feet & skidding knocked-back enemies kick loose ashes outward in a crisp local wake!
             vel += (e.dir * 8.0 + radial * 9.5) * g * e.strength * fluidScale;

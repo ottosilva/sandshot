@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/sound_engine.hpp"
 #include "core/score_db.hpp"
 #include "core/settings.hpp"
 #include "game/world.hpp"
@@ -38,6 +39,10 @@ enum class CalloutKind : int {
     HeartSpawned = 4,
     Overdrive25 = 5,
     HeartRevive = 6,
+    CastigoHint = 7,
+    BossAlert = 8,
+    BossExecute = 9,
+    BossVictory = 10,
 };
 
 struct ScorePip {
@@ -72,6 +77,7 @@ struct HudActions {
     bool requestRestart{false};
     bool requestResetTerrain{false};
     bool requestChaosBurst{false};
+    bool requestSpawnBossPractice{false};
     bool requestQuit{false};
     bool presetChanged{false};
     bool vsyncChanged{false};
@@ -91,10 +97,18 @@ struct HudState {
     bool showGameOverLeaderboard{false};
     bool hasStartedOnce{false};
     bool showProfilerPanel{false};
+    bool showSoundLab{false};
     bool chaosLoop{false};
     RebindAction rebinding{RebindAction::None};
     float fpsSmoothed{60.0f};
     float frameMsSmoothed{16.6f};
+
+    // Sound Lab interactive audition state
+    int labStreak{1};
+    int labCoinStep{0};
+    float labPan{0.0f};
+    bool labOverdrivePreview{false};
+    bool labRapidPreview{false};
 
     // Active player alias & editing state
     bool needsInitialAlias{false};
@@ -146,6 +160,8 @@ struct HudState {
     float prevDistanceKm{0.0f};
     float moveActivitySmoothed{0.0f};
     float gameOverRevealTimer{0.0f};
+    int lastTallyTickIdx{-1};
+    bool playedNewRecordFanfare{false};
     bool wasAliveLastFrame{true};
 };
 
@@ -157,6 +173,7 @@ HudActions drawGameHudAndProfiler(
     const vk::VulkanEngine& engine,
     vk::SimTuning& tuning,
     core::UserSettings& settings,
+    audio::SoundEngine& sound,
     HudState& state
 );
 

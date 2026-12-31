@@ -82,7 +82,28 @@ struct alignas(16) GpuSimParams {
     float lolFlashAlpha{0.0f};
     float fRange{210.0f};
     std::uint32_t gameMode{0}; // 0 = Classic (Waterfall Glade), 1 = ElectroCoop (High-Voltage Substation)
-    float lolFlashPad1{0.0f};
+    std::uint32_t bossActive{0};
+
+    glm::vec2 bossPos{480.0f, 155.0f};
+    float bossExecuteReady{0.0f};
+    float castigoRange{235.0f};
+
+    glm::vec2 castigoBeamPos{480.0f, 155.0f};
+    float castigoBeamAlpha{0.0f};
+    float castigoDenyAlpha{0.0f};
+
+    std::uint32_t playerBossBlink{0};
+    float bossHpFrac{0.0f};
+    float bossPad0{0.0f};
+    float bossPad1{0.0f};
+
+    glm::vec2 qMuzzlePos{480.0f, 270.0f};
+    glm::vec2 qMuzzleDir{1.0f, 0.0f};
+
+    float qMuzzleAlpha{0.0f};
+    float qStreakNorm{0.0f};
+    std::uint32_t qOverdrive{0};
+    float qVisualPad{0.0f};
 };
 static_assert(sizeof(GpuSimParams) % 16 == 0);
 
@@ -105,7 +126,7 @@ struct alignas(16) GpuEntity {
     glm::vec2 facing{1.0f, 0.0f};
     float radius{14.0f};
     float animPhase{0.0f};
-    std::uint32_t kind{0}; // 0=player, 1=npc, 2=Q_proj, 3=W_proj, 4=rock, 5=heart, 6=rain_zone, 7=lightning_arc
+    std::uint32_t kind{0}; // 0=player, 1=npc, 2=Q_proj, 3=W_proj, 4=rock, 5=heart, 6=rain_zone, 7=lightning_arc, 8=orb, 9=orb_burst, 10=boss, 11=boss_proj, 12=boss_hazard
     std::uint32_t flags{0};
 };
 static_assert(sizeof(GpuEntity) == 32);
