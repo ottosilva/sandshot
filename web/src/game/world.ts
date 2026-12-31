@@ -28,6 +28,7 @@ import {
   PickupStats,
   Player,
   Projectile,
+  QCast,
   RainZone,
   Vec2,
   VisualEvent,
@@ -271,6 +272,7 @@ export class ArenaWorld {
   private m_npcs: Npc[] = [];
   private m_dyingNpcs: DyingNpc[] = [];
   private m_projectiles: Projectile[] = [];
+  private m_qCasts: QCast[] = []; // Player Q casts with bolts still in flight
   private m_rainZones: RainZone[] = [];
   private m_lightningArcs: LightningArc[] = [];
   private m_events: VisualEvent[] = [];
@@ -511,6 +513,7 @@ export class ArenaWorld {
     this.m_npcs = [];
     this.m_dyingNpcs = [];
     this.m_projectiles = [];
+    this.m_qCasts = [];
     this.m_rainZones = [];
     this.m_lightningArcs = [];
     this.m_events = [];
@@ -1678,7 +1681,10 @@ export class ArenaWorld {
     const bounces = this.m_buffs.bounceQTimer > 0 ? 2 : 0;
     const qFlags = this.currentQFlags();
 
-    const spawnQShot = (dir: Vec2, trackStreak: boolean) => {
+    // Every bolt shares one cast id, so any of them landing keeps the streak alive.
+    const castId = this.m_nextEntityId++;
+    this.m_qCasts.push({ id: castId, boltsLeft: hasTriple ? 3 : 1, hit: false });
+    const spawnQShot = (dir: Vec2, isCenter: boolean) => {
       const proj: Projectile = {
         id: this.m_nextEntityId++,
         pos: add(this.m_player.pos, scale(dir, this.m_player.radius + this.m_config.qRadius * 0.65)),
@@ -1688,9 +1694,9 @@ export class ArenaWorld {
         distanceLeft: this.m_config.qRange,
         age: 0,
         castShadow: true,
-        fromPlayerQ: trackStreak,
+        fromPlayerQ: isCenter,
         isWaterBolt: electro,
-        countedStreak: false,
+        qCastId: castId,
         bouncesLeft: bounces,
         isBounceShot: false,
         hitNpcIds: [],
@@ -3072,7 +3078,7 @@ export class ArenaWorld {
         castShadow: i % 3 === 0,
         fromPlayerQ: false,
         isWaterBolt: false,
-        countedStreak: false,
+        qCastId: 0,
         bouncesLeft: 0,
         isBounceShot: false,
         hitNpcIds: [],
@@ -3368,6 +3374,53 @@ export class ArenaWorld {
     this.updatePickupsAndBuffs(dt);
   }
 
+  // First bolt of a player Q cast to land adds +1 to the streak; later bolts of the same cast add nothing.
+  private registerQCastHit(castId: number, pos: Vec2): void {
+    const cast = this.m_qCasts.find((c) => c.id === castId);
+    if (!cast || cast.hit) return;
+    cast.hit = true;
+
+    const wasX2 = this.isDoubleScoreActive;
+    ++this.m_skillshotStreak;
+    this.m_bestSkillshotStreak = Math.max(this.m_bestSkillshotStreak, this.m_skillshotStreak);
+    if (!wasX2 && this.isDoubleScoreActive) {
+      this.emitCue(AudioCueKind.StreakOverdriveX2, this.m_player.pos, 1.0, 1.0, this.m_skillshotStreak, AudioCueFlag.StereoWide);
+      this.m_hudNotices.push({
+        kind: HudNoticeKind.StreakX2Activated,
+        worldPos: { ...this.m_player.pos },
+        value: this.m_skillshotStreak,
+        bonus: true,
+        group: PickupGroup.Attack,
+      });
+    } else if (this.m_skillshotStreak < this.m_config.skillshotStreakThreshold && this.m_skillshotStreak % 5 === 0) {
+      this.emitCue(AudioCueKind.StreakMilestone, pos, 0.8, 1.0, Math.floor(this.m_skillshotStreak / 5), AudioCueFlag.StereoWide);
+    }
+  }
+
+  // Called once per bolt that leaves play. The streak resets only when the whole cast missed.
+  private resolveQCastBolt(castId: number, pos: Vec2): void {
+    const idx = this.m_qCasts.findIndex((c) => c.id === castId);
+    if (idx < 0) return;
+    const cast = this.m_qCasts[idx];
+    if (--cast.boltsLeft > 0) return;
+    this.m_qCasts.splice(idx, 1);
+    if (cast.hit || this.m_skillshotStreak === 0) return;
+
+    const lost = this.m_skillshotStreak;
+    const lostX2 = this.isDoubleScoreActive;
+    this.m_skillshotStreak = 0;
+    if (lost >= 3) {
+      this.emitCue(AudioCueKind.StreakBroken, pos, 0.84, 1.0, lost, lostX2 ? AudioCueFlag.OverdriveX2 : AudioCueFlag.None);
+      this.m_hudNotices.push({
+        kind: HudNoticeKind.StreakBroken,
+        worldPos: { ...pos },
+        value: lost,
+        bonus: lostX2,
+        group: PickupGroup.Attack,
+      });
+    }
+  }
+
   private updateProjectiles(dt: number): void {
     const npcKilled = new Uint8Array(this.m_npcs.length);
     const npcKillDir: Vec2[] = Array.from({ length: this.m_npcs.length }, () => ({ x: 1, y: 0 }));
@@ -3382,7 +3435,6 @@ export class ArenaWorld {
       proj.age += dt;
 
       const dir = safeNormalize(proj.vel);
-      let hitNpc = false;
       let destroy =
         proj.distanceLeft <= 0 ||
         proj.pos.x < 6 ||
@@ -3397,26 +3449,8 @@ export class ArenaWorld {
         this.m_boss.state !== BossAttackState.Dying
       ) {
         if (segmentCircleHit(proj.prevPos, proj.pos, this.m_boss.pos, proj.radius + this.m_boss.radius)) {
-          hitNpc = true;
           destroy = true;
-          if (proj.fromPlayerQ && !proj.countedStreak) {
-            proj.countedStreak = true;
-            const wasX2 = this.isDoubleScoreActive;
-            ++this.m_skillshotStreak;
-            this.m_bestSkillshotStreak = Math.max(this.m_bestSkillshotStreak, this.m_skillshotStreak);
-            if (!wasX2 && this.isDoubleScoreActive) {
-              this.emitCue(AudioCueKind.StreakOverdriveX2, this.m_player.pos, 1.0, 1.0, this.m_skillshotStreak, AudioCueFlag.StereoWide);
-              this.m_hudNotices.push({
-                kind: HudNoticeKind.StreakX2Activated,
-                worldPos: { ...this.m_player.pos },
-                value: this.m_skillshotStreak,
-                bonus: true,
-                group: PickupGroup.Attack,
-              });
-            } else if (this.m_skillshotStreak > 0 && this.m_skillshotStreak < this.m_config.skillshotStreakThreshold && this.m_skillshotStreak % 5 === 0) {
-              this.emitCue(AudioCueKind.StreakMilestone, proj.pos, 0.8, 1.0, Math.floor(this.m_skillshotStreak / 5), AudioCueFlag.StereoWide);
-            }
-          }
+          this.registerQCastHit(proj.qCastId, proj.pos);
           const atBarrier = this.m_boss.hp <= this.m_config.castigoExecuteHp + 0.5;
           this.damageBossNormal(this.m_config.playerQBossDamage, proj.pos, dir, proj.isWaterBolt);
           if (!atBarrier) {
@@ -3443,31 +3477,13 @@ export class ArenaWorld {
             npcKilled[i] = 1;
             npcKillDir[i] = dir;
             proj.hitNpcIds.push(this.m_npcs[i].id);
-            hitNpc = true;
             destroy = true;
 
             if (proj.isBounceShot) {
               ++this.m_pickupStats[PickupKind.BounceQ].bonusKills;
             }
 
-            if (proj.fromPlayerQ && !proj.countedStreak) {
-              proj.countedStreak = true;
-              const wasX2 = this.isDoubleScoreActive;
-              ++this.m_skillshotStreak;
-              this.m_bestSkillshotStreak = Math.max(this.m_bestSkillshotStreak, this.m_skillshotStreak);
-              if (!wasX2 && this.isDoubleScoreActive) {
-                this.emitCue(AudioCueKind.StreakOverdriveX2, this.m_player.pos, 1.0, 1.0, this.m_skillshotStreak, AudioCueFlag.StereoWide);
-                this.m_hudNotices.push({
-                  kind: HudNoticeKind.StreakX2Activated,
-                  worldPos: { ...this.m_player.pos },
-                  value: this.m_skillshotStreak,
-                  bonus: true,
-                  group: PickupGroup.Attack,
-                });
-              } else if (this.m_skillshotStreak > 0 && this.m_skillshotStreak < this.m_config.skillshotStreakThreshold && this.m_skillshotStreak % 5 === 0) {
-                this.emitCue(AudioCueKind.StreakMilestone, proj.pos, 0.8, 1.0, Math.floor(this.m_skillshotStreak / 5), AudioCueFlag.StereoWide);
-              }
-            }
+            this.registerQCastHit(proj.qCastId, proj.pos);
 
             const qFlags = this.currentQFlags();
             this.emitCue(AudioCueKind.QHitmarker, proj.pos, 0.92, 1.0, this.m_skillshotStreak, qFlags);
@@ -3522,7 +3538,7 @@ export class ArenaWorld {
                   castShadow: false,
                   fromPlayerQ: false,
                   isWaterBolt: proj.isWaterBolt,
-                  countedStreak: false,
+                  qCastId: 0,
                   bouncesLeft: proj.bouncesLeft - 1,
                   isBounceShot: true,
                   hitNpcIds: [...proj.hitNpcIds],
@@ -3568,29 +3584,7 @@ export class ArenaWorld {
         }
       }
 
-      const anyHit = proj.countedStreak || hitNpc;
-      if (destroy && !anyHit && proj.fromPlayerQ && this.m_skillshotStreak > 0) {
-        const lost = this.m_skillshotStreak;
-        const lostX2 = this.isDoubleScoreActive;
-        this.m_skillshotStreak = 0;
-        if (lost >= 3) {
-          this.emitCue(
-            AudioCueKind.StreakBroken,
-            proj.pos,
-            0.84,
-            1.0,
-            lost,
-            lostX2 ? AudioCueFlag.OverdriveX2 : AudioCueFlag.None
-          );
-          this.m_hudNotices.push({
-            kind: HudNoticeKind.StreakBroken,
-            worldPos: { ...proj.pos },
-            value: lost,
-            bonus: lostX2,
-            group: PickupGroup.Attack,
-          });
-        }
-      }
+      if (destroy) this.resolveQCastBolt(proj.qCastId, proj.pos);
 
       if (!destroy) {
         const trailKind = proj.isWaterBolt

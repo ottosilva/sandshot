@@ -198,6 +198,7 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_npcs.clear();
     m_dyingNpcs.clear();
     m_projectiles.clear();
+    m_qCasts.clear();
     m_rainZones.clear();
     m_lightningArcs.clear();
     m_rocks.clear();
@@ -1184,7 +1185,10 @@ bool ArenaWorld::tryCastQ(Vec2 targetWorld) {
     const int bounces    = (m_buffs.bounceQTimer > 0.0f) ? 2 : 0;
 
     // ONE shared Q emitter for BOTH Classic (Fireball) & Cortocircuito (Water Bolt) + TripleQ + BounceQ!
-    auto spawnQShot = [&](Vec2 dir, bool trackStreak) {
+    // Every bolt shares one cast id, so any of them landing keeps the streak alive.
+    const std::uint32_t castId = m_nextEntityId++;
+    m_qCasts.push_back({castId, hasTriple ? 3 : 1, false});
+    auto spawnQShot = [&](Vec2 dir, bool isCenter) {
         Projectile proj{};
         proj.id = m_nextEntityId++;
         proj.kind = SkillKind::FireballQ;
@@ -1193,7 +1197,8 @@ bool ArenaWorld::tryCastQ(Vec2 targetWorld) {
         proj.vel = dir * m_config.qSpeed;
         proj.radius = m_config.qRadius;
         proj.distanceLeft = m_config.qRange;
-        proj.fromPlayerQ = trackStreak;
+        proj.fromPlayerQ = isCenter;
+        proj.qCastId = castId;
         proj.isWaterBolt = electro;
         proj.bouncesLeft = bounces;
         m_projectiles.push_back(proj);
@@ -2749,6 +2754,46 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
     updatePickupsAndBuffs(dt);
 }
 
+// First bolt of a player Q cast to land adds +1 to the streak; later bolts of the same cast add nothing.
+void ArenaWorld::registerQCastHit(std::uint32_t castId, bool& unlockedX2, int& milestoneTier) {
+    const auto it = std::find_if(m_qCasts.begin(), m_qCasts.end(), [&](const QCast& c) { return c.id == castId; });
+    if (it == m_qCasts.end() || it->hit) return;
+    it->hit = true;
+
+    const bool wasX2 = isDoubleScoreActive();
+    ++m_skillshotStreak;
+    m_bestSkillshotStreak = std::max(m_bestSkillshotStreak, m_skillshotStreak);
+    // Reaching the threshold unlocks x2 points per kill!
+    if (!wasX2 && isDoubleScoreActive()) {
+        unlockedX2 = true;
+        m_hudNotices.push_back({HudNoticeKind::StreakX2Activated, m_player.pos, m_skillshotStreak, true, {}, {}, PickupGroup::Attack, false});
+    } else if (m_skillshotStreak < m_config.skillshotStreakThreshold && (m_skillshotStreak % 5u) == 0u) {
+        milestoneTier = static_cast<int>(m_skillshotStreak / 5u);
+    }
+}
+
+// Called once per bolt that leaves play. The streak resets only when the whole cast missed.
+void ArenaWorld::resolveQCastBolt(std::uint32_t castId, Vec2 pos) {
+    const auto it = std::find_if(m_qCasts.begin(), m_qCasts.end(), [&](const QCast& c) { return c.id == castId; });
+    if (it == m_qCasts.end() || --it->boltsLeft > 0) return;
+    const bool missed = !it->hit;
+    m_qCasts.erase(it);
+    if (!missed || m_skillshotStreak == 0u) return;
+
+    const std::uint32_t lostStreak = m_skillshotStreak;
+    const bool lostX2 = isDoubleScoreActive();
+    m_skillshotStreak = 0u;
+    if (lostStreak >= 3u) {
+        m_hudNotices.push_back({HudNoticeKind::StreakBroken, pos, lostStreak, lostX2, {}, {}, PickupGroup::Attack, false});
+        m_audioCues.push_back({
+            AudioCueKind::StreakBroken, pos,
+            lostX2 ? 0.90f : 0.62f, 1.0f,
+            static_cast<std::int16_t>(lostStreak),
+            static_cast<std::uint8_t>(lostX2 ? AudioCueFlag::OverdriveX2 : 0u)
+        });
+    }
+}
+
 void ArenaWorld::updateProjectiles(float dt) {
     std::vector<bool> npcKilled(m_npcs.size(), false);
     std::vector<bool> npcHitStop(m_npcs.size(), false);
@@ -2767,7 +2812,6 @@ void ArenaWorld::updateProjectiles(float dt) {
         proj.age += dt;
 
         const Vec2 dir = safeNormalize(proj.vel);
-        bool hitNpc = false;
         bool destroy = (proj.distanceLeft <= 0.0f) ||
                        proj.pos.x < 6.0f || proj.pos.x > m_config.width - 6.0f ||
                        proj.pos.y < 6.0f || proj.pos.y > m_config.height - 6.0f;
@@ -2776,22 +2820,10 @@ void ArenaWorld::updateProjectiles(float dt) {
             // Check swept collision against active Boss!
             if (m_boss.active && m_boss.state != BossAttackState::Dying &&
                 segmentCircleHit(proj.prevPos, proj.pos, m_boss.pos, proj.radius + m_boss.radius)) {
-                hitNpc = true;
                 destroy = true;
                 bool unlockedX2Now = false;
                 int hitMilestoneTier = 0;
-                if (proj.fromPlayerQ && !proj.countedStreak) {
-                    proj.countedStreak = true;
-                    const bool wasX2 = isDoubleScoreActive();
-                    ++m_skillshotStreak;
-                    m_bestSkillshotStreak = std::max(m_bestSkillshotStreak, m_skillshotStreak);
-                    if (!wasX2 && isDoubleScoreActive()) {
-                        unlockedX2Now = true;
-                        m_hudNotices.push_back({HudNoticeKind::StreakX2Activated, m_player.pos, m_skillshotStreak, true, {}, {}, PickupGroup::Attack, false});
-                    } else if (m_skillshotStreak > 0u && m_skillshotStreak < m_config.skillshotStreakThreshold && (m_skillshotStreak % 5u) == 0u) {
-                        hitMilestoneTier = static_cast<int>(m_skillshotStreak / 5u);
-                    }
-                }
+                registerQCastHit(proj.qCastId, unlockedX2Now, hitMilestoneTier);
                 const float bossDmg = (proj.fromPlayerQ || !proj.isBounceShot)
                     ? (proj.fromPlayerQ ? m_config.playerQBossDamage : (m_config.playerQBossDamage * 0.50f))
                     : (m_config.playerQBossDamage * 0.50f);
@@ -2828,7 +2860,6 @@ void ArenaWorld::updateProjectiles(float dt) {
                     npcHitStop[i] = true;
                     npcKillDir[i] = dir;
                     proj.hitNpcIds.push_back(m_npcs[i].id);
-                    hitNpc = true;
                     destroy = true;
 
                     if (proj.isBounceShot) {
@@ -2838,18 +2869,7 @@ void ArenaWorld::updateProjectiles(float dt) {
                     // Consecutive Q skillshot hit streak! Reaching 25 unlocks x2 points per kill!
                     bool unlockedX2Now = false;
                     int hitMilestoneTier = 0;
-                    if (proj.fromPlayerQ && !proj.countedStreak) {
-                        proj.countedStreak = true;
-                        const bool wasX2 = isDoubleScoreActive();
-                        ++m_skillshotStreak;
-                        m_bestSkillshotStreak = std::max(m_bestSkillshotStreak, m_skillshotStreak);
-                        if (!wasX2 && isDoubleScoreActive()) {
-                            unlockedX2Now = true;
-                            m_hudNotices.push_back({HudNoticeKind::StreakX2Activated, m_player.pos, m_skillshotStreak, true, {}, {}, PickupGroup::Attack, false});
-                        } else if (m_skillshotStreak > 0u && m_skillshotStreak < m_config.skillshotStreakThreshold && (m_skillshotStreak % 5u) == 0u) {
-                            hitMilestoneTier = static_cast<int>(m_skillshotStreak / 5u);
-                        }
-                    }
+                    registerQCastHit(proj.qCastId, unlockedX2Now, hitMilestoneTier);
 
                     // Exact same 1-to-2 target splash radius (qSplashRadius = 26u) across both modes!
                     std::vector<std::size_t> splashHits;
@@ -2941,22 +2961,7 @@ void ArenaWorld::updateProjectiles(float dt) {
             }
         }
 
-        // Missed a player Q skillshot -> reset consecutive streak back to 0!
-        const bool anyHit = proj.countedStreak || hitNpc;
-        if (destroy && !anyHit && proj.fromPlayerQ && m_skillshotStreak > 0u) {
-            const std::uint32_t lostStreak = m_skillshotStreak;
-            const bool lostX2 = isDoubleScoreActive();
-            m_skillshotStreak = 0u;
-            if (lostStreak >= 3u) {
-                m_hudNotices.push_back({HudNoticeKind::StreakBroken, proj.pos, lostStreak, lostX2, {}, {}, PickupGroup::Attack, false});
-                m_audioCues.push_back({
-                    AudioCueKind::StreakBroken, proj.pos,
-                    lostX2 ? 0.90f : 0.62f, 1.0f,
-                    static_cast<std::int16_t>(lostStreak),
-                    static_cast<std::uint8_t>(lostX2 ? AudioCueFlag::OverdriveX2 : 0u)
-                });
-            }
-        }
+        if (destroy) resolveQCastBolt(proj.qCastId, proj.pos);
 
         if (!destroy) {
             const VisualEventKind trailKind = proj.isWaterBolt

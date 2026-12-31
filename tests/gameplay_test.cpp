@@ -1,6 +1,7 @@
 #include "game/world.hpp"
 
 #include <cmath>
+#include <initializer_list>
 #include <iostream>
 #include <glm/geometric.hpp>
 
@@ -222,6 +223,46 @@ void testSkillshotStreakX2AndMissReset() {
     check(w.tryCastQ(w.player().pos + Vec2{120.0f, 0.0f}), "Post-miss Q hits");
     for (int s = 0; s < 36; ++s) w.step(1.0f / 60.0f, idle);
     check(w.skillshotStreak() == 1u && w.score() == 29u, "Kill after streak reset counts for +1 point");
+}
+
+// With TripleQ any of the 3 bolts keeps the streak: +1 per cast, reset only when all 3 miss.
+void testTripleQStreakCountsAnyBolt(GameMode mode) {
+    // Side bolts fly at +-0.22 rad; at 200u that is ~44u off the aim line.
+    const Vec2 center{200.0f, 0.0f};
+    const Vec2 left{200.0f * std::cos(0.22f), -200.0f * std::sin(0.22f)};
+    const Vec2 right{left.x, -left.y};
+
+    ArenaWorld w(Difficulty::Medium, 777u, mode);
+    w.setAutoSpawn(false);
+    w.setAutoPickups(false);
+    w.setGodMode(true);
+    w.reset(777u);
+
+    auto cast = [&](std::initializer_list<Vec2> targets) {
+        w.spawnPickup(PickupKind::TripleQ, true);
+        for (const Vec2& t : targets) w.spawnNpcAt(w.player().pos + t, 0.01f);
+        check(w.tryCastQ(w.player().pos + center), "TripleQ cast succeeds");
+        for (int s = 0; s < 90; ++s) w.step(1.0f / 60.0f, InputState{});
+        check(w.npcs().empty(), "TripleQ bolts kill every target in their path");
+    };
+
+    cast({center});
+    check(w.skillshotStreak() == 1u, "TripleQ center-only hit adds +1");
+    cast({left});
+    check(w.skillshotStreak() == 2u, "TripleQ left-only hit adds +1 and keeps the streak");
+    cast({right});
+    check(w.skillshotStreak() == 3u, "TripleQ right-only hit adds +1 and keeps the streak");
+    cast({left, center, right});
+    check(w.skillshotStreak() == 4u, "TripleQ landing all 3 bolts still adds only +1");
+
+    w.consumeHudNotices();
+    cast({});
+    check(w.skillshotStreak() == 0u, "TripleQ missing all 3 bolts resets the streak");
+    int broken = 0;
+    for (const auto& n : w.consumeHudNotices()) {
+        if (n.kind == HudNoticeKind::StreakBroken) ++broken;
+    }
+    check(broken == 1, "TripleQ full miss emits StreakBroken exactly once");
 }
 
 void testDistanceKmAndProratedFinalScore() {
@@ -881,6 +922,8 @@ int main() {
     testFInstantFlashAndEUnchanged();
     testHeartEvery100AndReviveWithoutBuffs();
     testSkillshotStreakX2AndMissReset();
+    testTripleQStreakCountsAnyBolt(GameMode::Classic);
+    testTripleQStreakCountsAnyBolt(GameMode::ElectroCoop);
     testDistanceKmAndProratedFinalScore();
     testWaterSlowEvaporationAndWaterfallRefill();
     testGentlerLateGameCadence();

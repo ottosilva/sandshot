@@ -253,7 +253,7 @@ inline constexpr std::array<PickupMeta, 10> kPickupCatalog = {{
     {PickupKind::GoldJackpot,    PickupGroup::Treasure, 30u, "TESORO +30", "Estrella de Tesoro",     "+30 puntos extra y +15 al progreso de Vida Extra al instante."},
     {PickupKind::BounceQ,        PickupGroup::Attack,   12u, "Q REBOTE",   "Q con Rebote (10s)",     "+12 pts · Cada Q rebota al enemigo mas cercano (hasta 2 rebotes)."},
     {PickupKind::RapidQ,         PickupGroup::Attack,   12u, "FRENESI Q",  "Frenesi de Q (8s)",      "+12 pts · Cooldown de Q a la mitad (0.25s) durante 8s."},
-    {PickupKind::TripleQ,        PickupGroup::Attack,   15u, "TRIPLE Q",   "Triple Q Abanico (8s)",  "+15 pts · Cada Q dispara 3 proyectiles en abanico (laterales no rompen racha)."},
+    {PickupKind::TripleQ,        PickupGroup::Attack,   15u, "TRIPLE Q",   "Triple Q Abanico (8s)",  "+15 pts · Cada Q dispara 3 proyectiles en abanico (la racha sigue si acierta cualquiera)."},
     {PickupKind::ExplosiveKills, PickupGroup::Attack,   15u, "EXPLOSIVO",  "Bajas Explosivas (10s)", "+15 pts · Cada baja detona en area (r82u) matando cercanos, sin danarte."},
     {PickupKind::SlowMinions,    PickupGroup::Control,  15u, "ESCARCHA",   "Escarcha (Lentos 8s)",   "+15 pts · Todos los enemigos van 45% mas lentos durante 8s."},
     {PickupKind::ArcaneShield,   PickupGroup::Control,  15u, "ESCUDO",     "Escudo Arcano",          "+15 pts · Absorbe 1 impacto letal y despeja enemigos cercanos."},
@@ -494,12 +494,19 @@ struct Projectile {
     float distanceLeft{600.0f};
     float age{0.0f};
     bool castShadow{true};
-    bool fromPlayerQ{false};
+    bool fromPlayerQ{false}; // Aimed (center) bolt of a player Q
     bool isWaterBolt{false};
-    bool countedStreak{false};
+    std::uint32_t qCastId{0}; // Player Q cast this bolt belongs to (0 = R / bounce, never affects the streak)
     int bouncesLeft{0};
     bool isBounceShot{false};
     std::vector<std::uint32_t> hitNpcIds;
+};
+
+// One player Q press (1 bolt, or 3 with TripleQ). The streak is judged per cast, not per bolt.
+struct QCast {
+    std::uint32_t id{0};
+    int boltsLeft{1};
+    bool hit{false};
 };
 
 // Mode B (ElectroCoop): Active Q Rain Downpour zone drenching & short-circuiting groups of robot chickens

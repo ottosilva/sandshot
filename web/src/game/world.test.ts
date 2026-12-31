@@ -96,6 +96,43 @@ describe("ArenaWorld (web 1:1 parity)", () => {
     expect(w.consumeHudNotices().some((n) => n.kind === HudNoticeKind.StreakBroken)).toBe(true);
   });
 
+  for (const mode of [GameMode.Classic, GameMode.ElectroCoop]) {
+    it(`keeps the Q streak when any TripleQ bolt lands (mode ${mode})`, () => {
+      // Side bolts fly at +-0.22 rad; at 200u that is ~44u off the aim line.
+      const center = { x: 200, y: 0 };
+      const left = { x: 200 * Math.cos(0.22), y: -200 * Math.sin(0.22) };
+      const right = { x: left.x, y: -left.y };
+
+      const w = new ArenaWorld(Difficulty.Medium, 777, mode);
+      w.setAutoSpawn(false);
+      w.setAutoPickups(false);
+      w.setGodMode(true);
+      w.reset(777);
+
+      const cast = (targets: { x: number; y: number }[]) => {
+        w.spawnPickup(PickupKind.TripleQ, true);
+        for (const t of targets) w.spawnNpcAt({ x: w.player.pos.x + t.x, y: w.player.pos.y + t.y }, 0.01);
+        expect(w.tryCastQ({ x: w.player.pos.x + center.x, y: w.player.pos.y })).toBe(true);
+        for (let s = 0; s < 90; ++s) w.step(1 / 60, makeIdleInput());
+        expect(w.npcs.length).toBe(0);
+      };
+
+      cast([center]);
+      expect(w.skillshotStreak).toBe(1);
+      cast([left]);
+      expect(w.skillshotStreak).toBe(2);
+      cast([right]);
+      expect(w.skillshotStreak).toBe(3);
+      cast([left, center, right]); // one cast = +1, even if all 3 land
+      expect(w.skillshotStreak).toBe(4);
+
+      w.consumeHudNotices();
+      cast([]);
+      expect(w.skillshotStreak).toBe(0);
+      expect(w.consumeHudNotices().filter((n) => n.kind === HudNoticeKind.StreakBroken).length).toBe(1);
+    });
+  }
+
   it("spawns Heart every 100 kills, slows NPCs in wet water, evaporates on R, and prorates final score by km", () => {
     const w = new ArenaWorld(Difficulty.Medium, 314);
     w.setAutoSpawn(false);

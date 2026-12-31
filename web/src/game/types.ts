@@ -353,7 +353,7 @@ export const kPickupCatalog: readonly PickupMeta[] = [
     basePoints: 15,
     shortTag: "TRIPLE Q",
     name: "Triple Q Abanico (8s)",
-    desc: "+15 pts · Cada Q dispara 3 proyectiles en abanico (laterales no rompen racha).",
+    desc: "+15 pts · Cada Q dispara 3 proyectiles en abanico (la racha sigue si acierta cualquiera).",
   },
   {
     kind: PickupKind.ExplosiveKills,
@@ -598,10 +598,17 @@ export interface Projectile {
   castShadow: boolean;
   fromPlayerQ: boolean;
   isWaterBolt: boolean;
-  countedStreak: boolean;
+  qCastId: number; // Player Q cast this bolt belongs to (0 = R / bounce, never affects the streak)
   bouncesLeft: number;
   isBounceShot: boolean;
   hitNpcIds: number[];
+}
+
+// One player Q press (1 bolt, or 3 with TripleQ). The streak is judged per cast, not per bolt.
+export interface QCast {
+  id: number;
+  boltsLeft: number;
+  hit: boolean;
 }
 
 export interface RainZone {

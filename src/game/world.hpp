@@ -157,6 +157,8 @@ private:
     bool evaporateWaterInRadius(Vec2 center, float radius);
     void updateWater(float dt);
     void updatePlayer(float dt, const InputState& input);
+    void registerQCastHit(std::uint32_t castId, bool& unlockedX2, int& milestoneTier);
+    void resolveQCastBolt(std::uint32_t castId, Vec2 pos);
     void updateProjectiles(float dt);
     void updateNpcs(float dt);
     void spawnWaveNpc();
@@ -171,6 +173,7 @@ private:
     std::vector<Npc> m_npcs;
     std::vector<DyingNpc> m_dyingNpcs;
     std::vector<Projectile> m_projectiles;
+    std::vector<QCast> m_qCasts; // Player Q casts with bolts still in flight
     std::vector<RainZone> m_rainZones;
     std::vector<LightningArc> m_lightningArcs;
     std::vector<RockObstacle> m_rocks; // Intentionally empty (destructible rocks removed)
