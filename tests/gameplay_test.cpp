@@ -832,11 +832,13 @@ void testDifficultyLevelsAreOrdered() {
         check(b.config().minSpawnInterval < a.config().minSpawnInterval, "Harder level spawns faster");
         check(b.config().npcMaxSpeed > a.config().npcMaxSpeed, "Harder level has faster enemies");
         check(b.config().maxActiveNpcs > a.config().maxActiveNpcs, "Harder level allows more enemies");
-        check(b.config().bossMaxHp > a.config().bossMaxHp, "Harder level has a tougher Boss");
+        check(b.config().bossMaxHp >= a.config().bossMaxHp, "Harder level never has a weaker Boss");
+        check(b.config().bossPaceMult > a.config().bossPaceMult, "Harder level has a faster Boss");
     }
     // Above ~2 enemies/s spawns outpace the 0.50s Q cooldown and the level becomes a wall.
-    const ArenaWorld top(Difficulty::Hardcore, 1u);
-    check((1.0f + top.config().pairChance) / top.config().minSpawnInterval <= 2.01f, "Hardcore stays beatable with Q");
+    // Only Hardcore (the original Hard) is meant to go past that line.
+    const ArenaWorld hard(Difficulty::Hard, 1u);
+    check((1.0f + hard.config().pairChance) / hard.config().minSpawnInterval < 2.0f, "Hard stays beatable with Q");
 }
 
 void testDopamineAudioAndQFeel() {

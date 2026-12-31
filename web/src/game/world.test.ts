@@ -399,7 +399,7 @@ describe("ArenaWorld (web 1:1 parity)", () => {
     expect(w.totalHearts).toBe(1);
   });
 
-  it("orders the four difficulty levels and keeps Hardcore beatable with Q", () => {
+  it("orders the four difficulty levels and keeps Hard beatable with Q", () => {
     const cfgs = [Difficulty.Easy, Difficulty.Medium, Difficulty.Hard, Difficulty.Hardcore].map(
       (d) => new ArenaWorld(d, 1).config
     );
@@ -407,9 +407,10 @@ describe("ArenaWorld (web 1:1 parity)", () => {
       expect(cfgs[i].minSpawnInterval).toBeLessThan(cfgs[i - 1].minSpawnInterval);
       expect(cfgs[i].npcMaxSpeed).toBeGreaterThan(cfgs[i - 1].npcMaxSpeed);
       expect(cfgs[i].maxActiveNpcs).toBeGreaterThan(cfgs[i - 1].maxActiveNpcs);
-      expect(cfgs[i].bossMaxHp).toBeGreaterThan(cfgs[i - 1].bossMaxHp);
+      expect(cfgs[i].bossMaxHp).toBeGreaterThanOrEqual(cfgs[i - 1].bossMaxHp);
+      expect(cfgs[i].bossPaceMult).toBeGreaterThan(cfgs[i - 1].bossPaceMult);
     }
-    expect((1 + cfgs[3].pairChance) / cfgs[3].minSpawnInterval).toBeLessThanOrEqual(2.01);
+    expect((1 + cfgs[2].pairChance) / cfgs[2].minSpawnInterval).toBeLessThan(2);
   });
 
   it("delivers unified single-event Q impact+kill, pentatonic hitmarker, 85ms Q buffer, near-miss E, R cap, and separated shield/spawn cues", () => {

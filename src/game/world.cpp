@@ -136,7 +136,8 @@ void ArenaWorld::applyDifficultyConfig(Difficulty diff) {
     m_difficulty = diff;
     // Mode A and Mode B share the exact same balanced skillshot kiting pacing!
     // Tuned with bot runs against live leaderboard times. A steady player clears ~2 enemies/s (Q cooldown 0.50s),
-    // so 1/minSpawnInterval * (1 + pairChance) is the late-game pressure: Easy ~1.0/s, Medium ~1.5/s, Hard ~1.7/s, Hardcore ~2.0/s.
+    // so 1/minSpawnInterval * (1 + pairChance) is the late-game pressure: Easy ~1.0/s, Medium ~1.5/s, Hard ~1.7/s, Hardcore ~2.2/s.
+    // Hardcore is the original Hard on purpose: late spawns outpace Q alone, so E/F/R and pickups are required.
     switch (diff) {
         case Difficulty::Easy:
             m_config.playerSpeed       = 240.0f;
@@ -179,16 +180,16 @@ void ArenaWorld::applyDifficultyConfig(Difficulty diff) {
             break;
         case Difficulty::Hardcore:
             m_config.playerSpeed       = 225.0f;
-            m_config.npcBaseSpeed      = 99.0f;
-            m_config.npcMaxSpeed       = 166.0f;
-            m_config.baseSpawnInterval = 1.52f;
-            m_config.minSpawnInterval  = 0.60f;
-            m_config.npcMinSpawnDist   = 362.0f;
-            m_config.maxActiveNpcs     = 16;
-            m_config.pairChance        = 0.20f;
-            m_config.spawnRampMult     = 1.22f;
-            m_config.bossMaxHp         = 2100.0f;
-            m_config.bossPaceMult      = 1.18f;
+            m_config.npcBaseSpeed      = 104.0f;
+            m_config.npcMaxSpeed       = 172.0f;
+            m_config.baseSpawnInterval = 1.45f;
+            m_config.minSpawnInterval  = 0.56f;
+            m_config.npcMinSpawnDist   = 355.0f;
+            m_config.maxActiveNpcs     = 17;
+            m_config.pairChance        = 0.22f;
+            m_config.spawnRampMult     = 1.25f;
+            m_config.bossMaxHp         = 1800.0f;
+            m_config.bossPaceMult      = 1.10f;
             break;
     }
 }

@@ -512,16 +512,16 @@ export class ArenaWorld {
         break;
       case Difficulty.Hardcore:
         this.m_config.playerSpeed = 225;
-        this.m_config.npcBaseSpeed = 99;
-        this.m_config.npcMaxSpeed = 166;
-        this.m_config.baseSpawnInterval = 1.52;
-        this.m_config.minSpawnInterval = 0.6;
-        this.m_config.npcMinSpawnDist = 362;
-        this.m_config.maxActiveNpcs = 16;
-        this.m_config.pairChance = 0.2;
-        this.m_config.spawnRampMult = 1.22;
-        this.m_config.bossMaxHp = 2100;
-        this.m_config.bossPaceMult = 1.18;
+        this.m_config.npcBaseSpeed = 104;
+        this.m_config.npcMaxSpeed = 172;
+        this.m_config.baseSpawnInterval = 1.45;
+        this.m_config.minSpawnInterval = 0.56;
+        this.m_config.npcMinSpawnDist = 355;
+        this.m_config.maxActiveNpcs = 17;
+        this.m_config.pairChance = 0.22;
+        this.m_config.spawnRampMult = 1.25;
+        this.m_config.bossMaxHp = 1800;
+        this.m_config.bossPaceMult = 1.1;
         break;
     }
   }
