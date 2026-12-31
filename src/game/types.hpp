@@ -27,13 +27,17 @@ enum class Difficulty : std::uint8_t {
     Easy = 0,
     Medium = 1,
     Hard = 2,
+    Hardcore = 3,
 };
+
+inline constexpr int kDifficultyCount = 4;
 
 inline const char* difficultyLabel(Difficulty d) {
     switch (d) {
         case Difficulty::Easy:   return "Facil";
         case Difficulty::Medium: return "Medio";
         case Difficulty::Hard:   return "Dificil";
+        case Difficulty::Hardcore: return "Hardcore";
     }
     return "Medio";
 }
@@ -382,9 +386,13 @@ struct ArenaConfig {
     float npcSpawnOffscreen{24.0f};
     float pairChance{0.14f};
     int maxActiveNpcs{12};
+    float spawnRampMult{1.0f};           // How fast the cadence closes in on minSpawnInterval
 
     // Boss encounter & Castigo (Smite) tuning
-    int bossTriggerHearts{5};            // Boss spawns upon reaching 5 total Hearts
+    int bossTriggerHearts{5};            // Boss spawns upon reaching 5 total Hearts...
+    std::uint32_t bossTriggerKills{600}; // ...or at this many kills, so every run reaches its finale
+    float bossMaxHp{1500.0f};
+    float bossPaceMult{1.0f};            // Boss movement & attack tempo
     float bossReviveInvulnDuration{1.5f};// Safe-zone revive grants 1.5s blinking invulnerability
     float castigoExecuteHp{300.0f};      // True-damage execute threshold for Castigo [F]
     float castigoRange{235.0f};          // Acceptable approach range to execute with Castigo [F]

@@ -56,7 +56,7 @@ Todos los controles son **remapeables desde el menú** (`ESC → CONTROLES Y AJU
 | **`W`** | **Abanico** de 5 proyectiles en cono | Múltiples estelas paralelas ideales para limpiar grupos de lanceros. |
 | **`E`** | **Destello (*Flash*)** hacia el cursor | Teletransporte instantáneo con *i-frames*, anillo de choque dorado y sombra residual. |
 | **`R`** | **Caos Ultimate** (explosión masiva, **30s CD**) | Detonación radial gigante que barre NPCs, rompe rocas cercanas, libera 12 bolas de fuego radiales y levanta una tormenta de chispas + audio sísmico. |
-| **`ESC`** | Menú de juego (Dificultad, Controles, Audio, Salir) | Permite elegir **Fácil / Medio / Difícil**, remapear teclas y salir limpiamente. |
+| **`ESC`** | Menú de juego (Dificultad, Controles, Audio, Salir) | Permite elegir **Fácil / Medio / Difícil / Hardcore**, remapear teclas y salir limpiamente. |
 | **`F1` / `Tab`** | **Vulkan GPU Profiler** en vivo | Muestra tiempos exactos en ms por *pass* GPU, cambio de resolución en vivo, hitboxes (`H`), debug fluido (`V`) y VSync. |
 | **`F11` / `M`** | Pantalla completa / Mutear audio | Alterna modo pantalla o silencio al instante. |
 
@@ -69,6 +69,7 @@ Todos los controles son **remapeables desde el menú** (`ESC → CONTROLES Y AJU
   - **`E` (Flash):** te vuelve **invulnerable durante 4 segundos** (con escudo visual y barra de cuenta regresiva).
   - **`R` (Caos):** el cooldown baja de **30s a 15s**.
 - **Rocas voxel destructibles:** cada piedra aguanta `2 / 3 / 4` golpes según dificultad (Fácil / Medio / Difícil), muestra grietas incandescentes al recibir daño y explota en escombros voxel actualizando las sombras SDF en GPU sin tirones. Cuando se rompen **todas** las piedras, emergen 5 nuevas en posiciones aleatorias.
+- **Jefe final y victoria:** el jefe del escenario aparece al juntar **5 corazones** o al llegar a **600 bajas**. Rematarlo con **Castigo `[F]`** gana la partida y la termina.
 - **Spawns iniciales pseudoaleatorios y cadencia progresiva:** en cada partida los NPCs entran desde bordes distintos alejados del jugador con dificultad creciente.
 - **Legibilidad en combate:** los vórtices de humo Navier-Stokes fluyen detrás de los personajes erguidos en 2.5D para que el humo de un poder errado nunca tape a los enemigos.
 

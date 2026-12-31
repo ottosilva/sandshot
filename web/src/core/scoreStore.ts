@@ -1,4 +1,4 @@
-import { Difficulty, GameMode } from "../game/types";
+import { DIFFICULTY_COUNT, Difficulty, GameMode } from "../game/types";
 
 export interface ScoreEntry {
   id: string;
@@ -106,7 +106,7 @@ export class ScoreStore {
   async topScores(difficultyFilter = -1, limit = 10, modeFilter = -1): Promise<ScoreEntry[]> {
     try {
       const q = new URLSearchParams({ limit: String(limit) });
-      if (difficultyFilter >= 0 && difficultyFilter <= 2) q.set("difficulty", String(difficultyFilter));
+      if (difficultyFilter >= 0 && difficultyFilter < DIFFICULTY_COUNT) q.set("difficulty", String(difficultyFilter));
       if (modeFilter === 0 || modeFilter === 1) q.set("mode", String(modeFilter));
       const res = await fetch(`/api/scores?${q.toString()}`, { cache: "no-store" });
       if (res.ok) {
@@ -121,7 +121,7 @@ export class ScoreStore {
     }
     this.sharedMode = false;
     let filtered = sortScores(this.readLocal());
-    if (difficultyFilter >= 0 && difficultyFilter <= 2) {
+    if (difficultyFilter >= 0 && difficultyFilter < DIFFICULTY_COUNT) {
       filtered = filtered.filter((r) => r.difficulty === difficultyFilter);
     }
     if (modeFilter === 0 || modeFilter === 1) {

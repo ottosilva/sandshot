@@ -115,6 +115,7 @@ export function formatDuration(seconds: number): string {
 function diffColor(d: Difficulty): string {
   if (d === Difficulty.Easy) return "#5ce08a";
   if (d === Difficulty.Hard) return "#f25454";
+  if (d === Difficulty.Hardcore) return "#c77dff";
   return "#f2b438";
 }
 

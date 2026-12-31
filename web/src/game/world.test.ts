@@ -365,14 +365,51 @@ describe("ArenaWorld (web 1:1 parity)", () => {
     expect(w.boss.hp).toBe(0);
     expect(w.boss.state).toBe(BossAttackState.Dying);
 
-    // Finish dying animation -> boss cleared, [F] reverts to Flash!
+    // Finish dying animation -> boss cleared and the run ends in victory!
+    expect(w.isRunOver).toBe(false);
     for (let i = 0; i < 140; ++i) w.step(1 / 120, makeIdleInput());
     expect(w.isBossActive).toBe(false);
     expect(w.isCastigoActive).toBe(false);
     expect(w.bossesDefeated).toBe(1);
+    expect(w.isVictory).toBe(true);
+    expect(w.isRunOver).toBe(true);
+    expect(w.isAlive).toBe(true);
+    const wonAt = w.survivalTime;
+    for (let i = 0; i < 60; ++i) w.step(1 / 120, makeIdleInput());
+    expect(w.survivalTime).toBe(wonAt);
+
+    w.reset(4242);
+    expect(w.isRunOver).toBe(false);
     const beforeFlash = { ...w.player.pos };
     expect(w.tryCastF({ x: beforeFlash.x + 150, y: beforeFlash.y })).toBe(true);
     expect(Math.hypot(w.player.pos.x - beforeFlash.x, w.player.pos.y - beforeFlash.y)).toBeGreaterThan(80);
+  });
+
+  it("brings the Boss at the kill limit even with a single Heart", () => {
+    const w = new ArenaWorld(Difficulty.Medium, 7070);
+    w.setAutoPickups(false);
+    w.setGodMode(true);
+    w.reset(7070);
+    w.config.bossTriggerKills = 20;
+    for (let i = 0; i < 20; ++i) w.spawnNpcAt({ x: w.player.pos.x + 60, y: w.player.pos.y }, 5);
+    expect(w.isBossActive).toBe(false);
+    w.tryCastR();
+    w.step(1 / 60, makeIdleInput());
+    expect(w.isBossActive).toBe(true);
+    expect(w.totalHearts).toBe(1);
+  });
+
+  it("orders the four difficulty levels and keeps Hardcore beatable with Q", () => {
+    const cfgs = [Difficulty.Easy, Difficulty.Medium, Difficulty.Hard, Difficulty.Hardcore].map(
+      (d) => new ArenaWorld(d, 1).config
+    );
+    for (let i = 1; i < cfgs.length; ++i) {
+      expect(cfgs[i].minSpawnInterval).toBeLessThan(cfgs[i - 1].minSpawnInterval);
+      expect(cfgs[i].npcMaxSpeed).toBeGreaterThan(cfgs[i - 1].npcMaxSpeed);
+      expect(cfgs[i].maxActiveNpcs).toBeGreaterThan(cfgs[i - 1].maxActiveNpcs);
+      expect(cfgs[i].bossMaxHp).toBeGreaterThan(cfgs[i - 1].bossMaxHp);
+    }
+    expect((1 + cfgs[3].pairChance) / cfgs[3].minSpawnInterval).toBeLessThanOrEqual(2.01);
   });
 
   it("delivers unified single-event Q impact+kill, pentatonic hitmarker, 85ms Q buffer, near-miss E, R cap, and separated shield/spawn cues", () => {

@@ -27,6 +27,7 @@ export interface ModalRenderState {
   hasStartedOnce: boolean;
   menuScreen: MenuScreen;
   gameOver: boolean;
+  victory: boolean;
   showGameOverLeaderboard: boolean;
   activeAlias: string;
   recentAliases: string[];
@@ -54,6 +55,7 @@ function escapeHtml(s: string): string {
 function diffClass(d: Difficulty): string {
   if (d === Difficulty.Easy) return "diff-easy";
   if (d === Difficulty.Hard) return "diff-hard";
+  if (d === Difficulty.Hardcore) return "diff-hardcore";
   return "diff-med";
 }
 
@@ -96,6 +98,7 @@ export class ModalManager {
       started: st.hasStartedOnce,
       scr: st.menuScreen,
       go: st.gameOver,
+      vic: st.victory,
       golb: st.showGameOverLeaderboard,
       al: st.activeAlias,
       rec: st.recentAliases,
@@ -315,10 +318,11 @@ export class ModalManager {
             : "Subestación · Agua Q · Jefe (5 ♥): Volt-Rex Mk.IX (Agujas Tesla, Descargas y Riel)"}
         </div>
         <div class="muted-center">DIFICULTAD</div>
-        <div class="btn-row-3">
+        <div class="btn-row-4">
           <button type="button" class="btn diff-btn ${d === Difficulty.Easy ? "active-easy" : ""}" data-diff="0">FÁCIL</button>
           <button type="button" class="btn diff-btn ${d === Difficulty.Medium ? "active-med" : ""}" data-diff="1">MEDIO</button>
           <button type="button" class="btn diff-btn ${d === Difficulty.Hard ? "active-hard" : ""}" data-diff="2">DIFÍCIL</button>
+          <button type="button" class="btn diff-btn ${d === Difficulty.Hardcore ? "active-hardcore" : ""}" data-diff="3">HARDCORE</button>
         </div>
         <div class="stack-gap">
           <button type="button" class="btn btn-primary btn-lg" id="btn-play">${st.hasStartedOnce ? "REANUDAR" : "JUGAR"}</button>
@@ -329,7 +333,7 @@ export class ModalManager {
             <button type="button" class="btn btn-subtle" id="btn-fullscreen">PANTALLA COMPLETA</button>
           </div>
         </div>
-        <div class="footer-hint">WASD o Click der.: Mover · Q/E/F/R · 100 bajas = Corazón · 5 Corazones = Jefe ([F] Castigo)</div>
+        <div class="footer-hint">WASD o Click der.: Mover · Q/E/F/R · 100 bajas = Corazón · 5 Corazones o 600 bajas = Jefe final · Remátalo con [F] y ganás</div>
       </div>
     `;
     this.bindInlineAlias(st);
@@ -512,11 +516,12 @@ export class ModalManager {
           <button type="button" class="btn btn-sm ${lmf === 0 ? "active-classic" : "btn-subtle"}" data-lmf="0">CLÁSICO</button>
           <button type="button" class="btn btn-sm ${lmf === 1 ? "active-electro" : "btn-subtle"}" data-lmf="1">CORTOCIRCUITO</button>
         </div>
-        <div class="btn-row-4">
+        <div class="btn-row-5">
           <button type="button" class="btn btn-sm ${lf === -1 ? "btn-primary" : "btn-subtle"}" data-lf="-1">TODAS</button>
           <button type="button" class="btn btn-sm ${lf === 0 ? "active-easy" : "btn-subtle"}" data-lf="0">FÁCIL</button>
           <button type="button" class="btn btn-sm ${lf === 1 ? "active-med" : "btn-subtle"}" data-lf="1">MEDIO</button>
           <button type="button" class="btn btn-sm ${lf === 2 ? "active-hard" : "btn-subtle"}" data-lf="2">DIFÍCIL</button>
+          <button type="button" class="btn btn-sm ${lf === 3 ? "active-hardcore" : "btn-subtle"}" data-lf="3">HARDCORE</button>
         </div>
         <div class="divider"></div>
         ${rowsHtml}
@@ -557,7 +562,7 @@ export class ModalManager {
     this.root.innerHTML = `
       <div class="sanctuary-modal modal-xl gameover-modal">
         <div class="modal-top-bar"></div>
-        <h2 class="go-title">PARTIDA TERMINADA</h2>
+        <h2 class="go-title ${st.victory ? "victory" : ""}">${st.victory ? "¡VICTORIA! · JEFE DERROTADO" : "PARTIDA TERMINADA"}</h2>
         <div class="go-meta">
           <span class="gold-text">${escapeHtml(st.activeAlias || "Jugador")}</span> ·
           <span class="${st.gameMode === GameMode.ElectroCoop ? "teal-text" : "gold-text"}">${gameModeLabel(st.gameMode)}</span> ·

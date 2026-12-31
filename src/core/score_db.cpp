@@ -270,7 +270,7 @@ std::int64_t ScoreDb::recordRun(
     }
     const double clampedTime = std::max(0.0, static_cast<double>(survivalTime));
     const double clampedKm = std::max(0.0, static_cast<double>(distanceKm));
-    const int diffInt = std::clamp(static_cast<int>(difficulty), 0, 2);
+    const int diffInt = std::clamp(static_cast<int>(difficulty), 0, game::kDifficultyCount - 1);
     const int modeInt = std::clamp(static_cast<int>(gameMode), 0, 1);
 
     constexpr const char* kSql =
@@ -334,7 +334,7 @@ std::vector<ScoreEntry> ScoreDb::topScores(int limit, int difficultyFilter, int 
     std::vector<ScoreEntry> rows;
     if (!m_db || limit <= 0) return rows;
 
-    const int normDiff = (difficultyFilter >= 0 && difficultyFilter <= 2) ? difficultyFilter : -1;
+    const int normDiff = (difficultyFilter >= 0 && difficultyFilter < game::kDifficultyCount) ? difficultyFilter : -1;
     const int normMode = (gameModeFilter >= 0 && gameModeFilter <= 1) ? gameModeFilter : -1;
     constexpr const char* kSql =
         "SELECT id, alias, score, survival_time, difficulty, rocks_broken, kills, best_streak, distance_km, game_mode, created_at "
@@ -361,7 +361,7 @@ std::vector<ScoreEntry> ScoreDb::topScores(int limit, int difficultyFilter, int 
         entry.alias = columnText(guard.stmt, 1);
         entry.score = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(guard.stmt, 2)));
         entry.survivalTime = static_cast<float>(std::max(0.0, sqlite3_column_double(guard.stmt, 3)));
-        entry.difficulty = static_cast<game::Difficulty>(std::clamp(sqlite3_column_int(guard.stmt, 4), 0, 2));
+        entry.difficulty = static_cast<game::Difficulty>(std::clamp(sqlite3_column_int(guard.stmt, 4), 0, game::kDifficultyCount - 1));
         entry.rocksBroken = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(guard.stmt, 5)));
         entry.kills = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(guard.stmt, 6)));
         entry.bestStreak = static_cast<std::uint32_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(guard.stmt, 7)));
@@ -377,7 +377,7 @@ std::vector<ScoreEntry> ScoreDb::topScores(int limit, int difficultyFilter, int 
 std::uint32_t ScoreDb::bestScore(int difficultyFilter, std::string_view alias, int gameModeFilter) const {
     if (!m_db) return 0;
 
-    const int normDiff = (difficultyFilter >= 0 && difficultyFilter <= 2) ? difficultyFilter : -1;
+    const int normDiff = (difficultyFilter >= 0 && difficultyFilter < game::kDifficultyCount) ? difficultyFilter : -1;
     const int normMode = (gameModeFilter >= 0 && gameModeFilter <= 1) ? gameModeFilter : -1;
     const std::string cleanAlias = sanitizeAlias(alias);
     const bool filterAlias = !cleanAlias.empty();
@@ -406,7 +406,7 @@ std::uint32_t ScoreDb::bestScore(int difficultyFilter, std::string_view alias, i
 int ScoreDb::rankOfRun(std::int64_t runId, int difficultyFilter, int gameModeFilter) const {
     if (!m_db || runId <= 0) return 0;
 
-    const int normalizedFilter = (difficultyFilter >= 0 && difficultyFilter <= 2) ? difficultyFilter : -1;
+    const int normalizedFilter = (difficultyFilter >= 0 && difficultyFilter < game::kDifficultyCount) ? difficultyFilter : -1;
     const int normalizedMode = (gameModeFilter >= 0 && gameModeFilter <= 1) ? gameModeFilter : -1;
     constexpr const char* kSql =
         "SELECT ("

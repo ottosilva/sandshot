@@ -21,7 +21,10 @@ export const enum Difficulty {
   Easy = 0,
   Medium = 1,
   Hard = 2,
+  Hardcore = 3,
 }
+
+export const DIFFICULTY_COUNT = 4;
 
 export function difficultyLabel(d: Difficulty): string {
   switch (d) {
@@ -31,6 +34,8 @@ export function difficultyLabel(d: Difficulty): string {
       return "Medio";
     case Difficulty.Hard:
       return "Difícil";
+    case Difficulty.Hardcore:
+      return "Hardcore";
   }
 }
 
@@ -483,6 +488,9 @@ export interface ArenaConfig {
 
   // Boss encounters & Castigo [F] Execute
   bossTriggerHearts: number;
+  bossTriggerKills: number; // Boss also arrives at this many kills, so every run reaches its finale
+  bossMaxHp: number;
+  bossPaceMult: number; // Boss movement & attack tempo
   bossReviveInvulnDuration: number;
   castigoExecuteHp: number;
   castigoRange: number;
@@ -498,6 +506,7 @@ export interface ArenaConfig {
   npcSpawnOffscreen: number;
   pairChance: number;
   maxActiveNpcs: number;
+  spawnRampMult: number; // How fast the cadence closes in on minSpawnInterval
 }
 
 export interface Player {
@@ -686,6 +695,9 @@ export function createDefaultConfig(): ArenaConfig {
     waterNpcSlowMult: 0.72,
 
     bossTriggerHearts: 5,
+    bossTriggerKills: 600,
+    bossMaxHp: 1500,
+    bossPaceMult: 1,
     bossReviveInvulnDuration: 1.5,
     castigoExecuteHp: 300,
     castigoRange: 235,
@@ -701,5 +713,6 @@ export function createDefaultConfig(): ArenaConfig {
     npcSpawnOffscreen: 24,
     pairChance: 0.14,
     maxActiveNpcs: 12,
+    spawnRampMult: 1,
   };
 }

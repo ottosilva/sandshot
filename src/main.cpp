@@ -321,18 +321,18 @@ int main(int argc, char** argv) {
                 hudState.lastRunWasPractice = false;
                 hudState.lastRunWasNewBest = true;
                 hudState.lastSavedRunRank = 1;
-                hudState.wasAliveLastFrame = false;
+                hudState.wasRunningLastFrame = false;
                 hudState.gameOverRevealTimer = 1.0f;
             }
         }
     }
 
-    bool wasAlive = world.isAlive();
+    bool wasRunning = !world.isRunOver();
     bool runRecorded = false;
     bool runUsedPractice = cli.startChaos || cli.startBoss || world.godMode() || hudState.chaosLoop;
 
     auto clearRunRecordState = [&]() {
-        wasAlive = true;
+        wasRunning = true;
         runRecorded = false;
         runUsedPractice = world.godMode() || hudState.chaosLoop;
         hudState.lastSavedRunId = 0;
@@ -404,7 +404,7 @@ int main(int argc, char** argv) {
                             hudState.aliasError.clear();
                         } else if (hudState.showMainMenu && hudState.menuScreen != sandshot::ui::MenuScreen::Main) {
                             hudState.menuScreen = sandshot::ui::MenuScreen::Main;
-                        } else if (!hudState.showMainMenu && !world.isAlive() && hudState.showGameOverLeaderboard) {
+                        } else if (!hudState.showMainMenu && world.isRunOver() && hudState.showGameOverLeaderboard) {
                             hudState.showGameOverLeaderboard = false;
                         } else {
                             hudState.showMainMenu = !hudState.showMainMenu;
@@ -445,7 +445,7 @@ int main(int argc, char** argv) {
                         if (sc == settings.keys.castR)    frameInput.castR = true;
                         if (sc == settings.keys.stopMove) frameInput.stopMove = true;
                         if (sc == settings.keys.restart ||
-                            (!world.isAlive() && !hudState.showGameOverLeaderboard && sc == SDL_SCANCODE_SPACE)) {
+                            (world.isRunOver() && !hudState.showGameOverLeaderboard && sc == SDL_SCANCODE_SPACE)) {
                             frameInput.restart = true;
                         }
                     }
@@ -544,7 +544,7 @@ int main(int argc, char** argv) {
                 world.step(0.0001f, frameInput);
             }
 
-            if (wasAlive && !world.isAlive() && !runRecorded) {
+            if (wasRunning && world.isRunOver() && !runRecorded) {
                 runRecorded = true;
                 hudState.showGameOverLeaderboard = false;
                 hudState.editingAlias = false;
@@ -573,7 +573,7 @@ int main(int argc, char** argv) {
                     refreshLeaderboard();
                 }
             }
-            wasAlive = world.isAlive();
+            wasRunning = !world.isRunOver();
 
             for (const auto& notice : world.consumeHudNotices()) {
                 sandshot::ui::pushHudNotice(hudState, notice);

@@ -89,7 +89,7 @@ async function bootstrap(): Promise<void> {
   let lastSavedRunRank = 0;
   let lastSavedRunIsRecord = false;
   let runScoreRecorded = false;
-  let wasAlive = true;
+  let wasRunning = true;
 
   const refreshLeaderboard = async () => {
     topScores = await scoreStore.topScores(leaderboardFilter, 10, leaderboardModeFilter);
@@ -108,7 +108,7 @@ async function bootstrap(): Promise<void> {
     lastSavedRunRank = 0;
     lastSavedRunIsRecord = false;
     showGameOverLeaderboard = false;
-    wasAlive = true;
+    wasRunning = true;
     modals.resetAliasEdit();
   };
 
@@ -326,6 +326,14 @@ async function bootstrap(): Promise<void> {
         engine.renderFrame(world, world.consumeEvents(), { x: 640, y: 260 }, 1 / 60, false);
         for (const n of world.consumeHudNotices()) hud.pushNotice(n);
       }
+    } else if (demoMode === "victory") {
+      world.setGodMode(true);
+      world.spawnBossNow();
+      world.setBossHpForTesting(300);
+      world.player.pos = { x: world.boss.pos.x - 150, y: world.boss.pos.y };
+      world.tryCastF(world.boss.pos);
+      for (let s = 0; s < 240 && !world.isRunOver; ++s) world.step(1 / 120, noopIn());
+      runScoreRecorded = true;
     } else if (demoMode === "gameover") {
       for (let k = 0; k < 28; ++k) {
         world.spawnNpcAt({ x: 540, y: 270 });
@@ -337,7 +345,7 @@ async function bootstrap(): Promise<void> {
         }
       }
       world.spawnNpcAt({ x: world.player.pos.x + 8, y: world.player.pos.y });
-      for (let s = 0; s < 40 && world.isAlive; ++s) world.step(1 / 120, noopIn());
+      for (let s = 0; s < 40 && !world.isRunOver; ++s) world.step(1 / 120, noopIn());
       runScoreRecorded = true;
       lastSavedRunRank = 1;
       lastSavedRunIsRecord = true;
@@ -377,7 +385,7 @@ async function bootstrap(): Promise<void> {
   window.addEventListener("pointerdown", (e) => {
     sound.unlock();
     cursorClient = { x: e.clientX, y: e.clientY };
-    if (showMainMenu || !world.isAlive) return;
+    if (showMainMenu || world.isRunOver) return;
     if (e.button === 2) {
       rightClickHeld = true;
       rightClickPressed = true;
@@ -437,7 +445,7 @@ async function bootstrap(): Promise<void> {
 
     if (showMainMenu) return;
 
-    if (!world.isAlive && e.code === "Space" && !e.repeat) {
+    if (world.isRunOver && e.code === "Space" && !e.repeat) {
       e.preventDefault();
       resetRunState();
       return;
@@ -517,7 +525,7 @@ async function bootstrap(): Promise<void> {
     }
 
     // Record prorated final score automatically when a live run ends
-    if (wasAlive && !world.isAlive && !runScoreRecorded) {
+    if (wasRunning && world.isRunOver && !runScoreRecorded) {
       runScoreRecorded = true;
       const bd = world.computeFinalScore();
       const prevBest = world.bestScore;
@@ -553,11 +561,11 @@ async function bootstrap(): Promise<void> {
           await refreshLeaderboard();
         });
     }
-    wasAlive = world.isAlive;
+    wasRunning = !world.isRunOver;
 
     // Keep procedural ambient bed synchronized with active gameplay & mode
     sound.setAmbientMode(world.gameMode);
-    sound.setAmbientActive(!showMainMenu && world.isAlive);
+    sound.setAmbientActive(!showMainMenu && !world.isRunOver);
 
     // Render WebGL2 HD-2D scene
     engine.renderFrame(world, frameEvents, cursorWorld, rawDt, paused);
@@ -578,7 +586,8 @@ async function bootstrap(): Promise<void> {
       needsInitialAlias,
       hasStartedOnce,
       menuScreen,
-      gameOver: !world.isAlive,
+      gameOver: world.isRunOver,
+      victory: world.isVictory,
       showGameOverLeaderboard,
       activeAlias,
       recentAliases: scoreStore.recentAliases(),
@@ -596,7 +605,7 @@ async function bootstrap(): Promise<void> {
       difficulty: world.difficulty,
       gameMode: world.gameMode,
       bestScore: world.bestScore,
-      breakdown: !world.isAlive ? world.computeFinalScore() : null,
+      breakdown: world.isRunOver ? world.computeFinalScore() : null,
     });
 
     requestAnimationFrame(frame);

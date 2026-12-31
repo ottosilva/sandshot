@@ -259,11 +259,13 @@ body,
 .active-easy { background: #269150 !important; color: #fff !important; border-color: #79f0a7 !important; }
 .active-med  { background: #d48819 !important; color: #fff !important; border-color: #ffe08a !important; }
 .active-hard { background: #c42c2c !important; color: #fff !important; border-color: #ff8e8e !important; }
+.active-hardcore { background: #7a2fb8 !important; color: #fff !important; border-color: #d9a6ff !important; }
 
 .stack-gap { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .btn-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .btn-row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .btn-row-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.btn-row-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .btn-row-3.compact { gap: 5px; }
 .btn-row-3.compact .btn { padding: 6px 8px; font-size: 12px; }
 
@@ -372,6 +374,7 @@ body,
 .diff-easy { color: #5ce08a; font-weight: 700; }
 .diff-med  { color: #f2b438; font-weight: 700; }
 .diff-hard { color: #ff665c; font-weight: 700; }
+.diff-hardcore { color: #c77dff; font-weight: 700; }
 .gold-text { color: #ffe48f; font-weight: 700; }
 .teal-text { color: #8cf4fa; }
 .green-text { color: #69f09f; }
@@ -388,6 +391,7 @@ body,
   letter-spacing: 0.06em;
   color: #ff6b6b;
 }
+.go-title.victory { color: #ffd24a; }
 .go-meta {
   text-align: center;
   font-size: 13px;

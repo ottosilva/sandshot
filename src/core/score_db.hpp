@@ -65,7 +65,7 @@ public:
     bool updateRunAlias(std::int64_t runId, std::string_view newAlias);
 
     // Returns Top N scores sorted by score DESC, survival_time DESC, id ASC.
-    // difficultyFilter < 0 queries across all difficulties; 0=Easy, 1=Medium, 2=Hard.
+    // difficultyFilter < 0 queries across all difficulties; 0=Easy, 1=Medium, 2=Hard, 3=Hardcore.
     // gameModeFilter < 0 queries across all modes; 0=Classic, 1=ElectroCoop.
     std::vector<ScoreEntry> topScores(int limit = 10, int difficultyFilter = -1, int gameModeFilter = -1) const;
 

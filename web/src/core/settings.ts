@@ -1,4 +1,4 @@
-import { Difficulty, GameMode } from "../game/types";
+import { DIFFICULTY_COUNT, Difficulty, GameMode } from "../game/types";
 
 export interface KeyBindings {
   castQ: string;
@@ -68,7 +68,7 @@ export function loadSettings(): UserSettings {
     if (typeof p.gameMode === "number" && (p.gameMode === 0 || p.gameMode === 1)) {
       base.gameMode = p.gameMode as GameMode;
     }
-    if (typeof p.difficulty === "number" && p.difficulty >= 0 && p.difficulty <= 2) {
+    if (typeof p.difficulty === "number" && p.difficulty >= 0 && p.difficulty < DIFFICULTY_COUNT) {
       base.difficulty = p.difficulty as Difficulty;
     }
     if (typeof p.volume === "number") base.volume = Math.max(0, Math.min(1.3, p.volume));

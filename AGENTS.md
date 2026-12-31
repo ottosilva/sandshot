@@ -25,7 +25,7 @@ Para desinstalar accesos del escritorio: `./scripts/install.sh --uninstall`.
 ## Pilares de diseño y reglas técnicas
 
 1. **Híbrido estricto CPU gameplay + GPU simulación:**
-   - **CPU (`src/game/`, fixed timestep 120 Hz):** estado autoritativo de jugador, NPCs, proyectiles (`Q`, `W`), Flash (`E`), Caos Ultimate (`R`, 30s CD), `S` Stop, rocas destructibles + respawn aleatorio cuando se rompen todas, dificultades (`Easy`/`Medium`/`Hard`) y colisiones.
+   - **CPU (`src/game/`, fixed timestep 120 Hz):** estado autoritativo de jugador, NPCs, proyectiles (`Q`, `W`), Flash (`E`), Caos Ultimate (`R`, 30s CD), `S` Stop, rocas destructibles + respawn aleatorio cuando se rompen todas, dificultades (`Easy`/`Medium`/`Hard`/`Hardcore`), jefe final (5 corazones o 600 bajas; matarlo termina la partida en victoria) y colisiones.
    - **GPU (`shaders/` + `src/vk/`):** simulación pixel-sand `R32_UINT` (Margolus 2×2, 1 thread por bloque), Navier-Stokes 2D (`rg16f`/`rgba16f`/`r32f`), JFA obstacle SDF en vivo (`uObstacleSdf ↔ uJfaScratch`, nunca toca `uDye`), partículas 2.5D con `imageAtomicMax`, cámara perspectiva 2.5D (~50°) + raymarch voxel escalonado + personajes 2.5D erguidos + bloom HDR half-res + ACES.
 2. **Legibilidad de combate:**
    - Los vórtices de humo Navier-Stokes deben componerse **detrás** de los personajes 2.5D para no tapar enemigos cercanos.

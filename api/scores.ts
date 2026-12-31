@@ -28,6 +28,14 @@ function sanitizeAlias(raw: unknown): string {
     .slice(0, 20);
 }
 
+const MAX_DIFFICULTY = 3; // 0=Easy, 1=Medium, 2=Hard, 3=Hardcore
+
+// 0 (Easy) is a valid value, so only missing or non-numeric input falls back to Medium.
+function parseDifficulty(raw: unknown): number {
+  const n = raw === null || raw === undefined || raw === "" ? NaN : Number(raw);
+  return Number.isFinite(n) ? Math.max(0, Math.min(MAX_DIFFICULTY, Math.round(n))) : 1;
+}
+
 function sortScores(rows: ScoreRecord[]): ScoreRecord[] {
   return [...rows].sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
@@ -114,7 +122,7 @@ function mapPgRow(r: Record<string, unknown>): ScoreRecord {
     alias: String(r.alias ?? "Jugador"),
     score: Number(r.score) || 0,
     survivalTime: Number(r.survival_time) || 0,
-    difficulty: Number(r.difficulty) || 1,
+    difficulty: parseDifficulty(r.difficulty),
     gameMode: Number(r.game_mode) === 1 ? 1 : 0,
     kills: Number(r.kills) || 0,
     bestStreak: Number(r.best_streak) || 0,
@@ -136,7 +144,7 @@ async function handleNeon(connStr: string, req: any, res: any): Promise<void> {
 
     const where: string[] = [];
     const params: (string | number)[] = [];
-    if (diff >= 0 && diff <= 2) {
+    if (diff >= 0 && diff <= MAX_DIFFICULTY) {
       params.push(diff);
       where.push(`difficulty = $${params.length}`);
     }
@@ -171,7 +179,7 @@ async function handleNeon(connStr: string, req: any, res: any): Promise<void> {
     const alias = sanitizeAlias(body.alias) || "Jugador";
     const score = Math.max(0, Math.min(1000000, Math.round(Number(body.score) || 0)));
     const survivalTime = Math.max(0, Math.min(86400, Number(body.survivalTime) || 0));
-    const difficulty = Math.max(0, Math.min(2, Math.round(Number(body.difficulty) || 1)));
+    const difficulty = parseDifficulty(body.difficulty);
     const gameMode = Number(body.gameMode) === 1 ? 1 : 0;
     const kills = Math.max(0, Math.min(100000, Math.round(Number(body.kills) || 0)));
     const bestStreak = Math.max(0, Math.min(10000, Math.round(Number(body.bestStreak) || 0)));
@@ -299,7 +307,7 @@ async function handleRedis(cfg: { url: string; token: string }, req: any, res: a
     const gameMode = modeParam !== undefined ? Number(modeParam) : -1;
     const limit = Math.max(1, Math.min(50, Number(req.query?.limit ?? 10) || 10));
     let filtered = sortScores(await readAllRedisScores(cfg));
-    if (diff >= 0 && diff <= 2) filtered = filtered.filter((r) => r.difficulty === diff);
+    if (diff >= 0 && diff <= MAX_DIFFICULTY) filtered = filtered.filter((r) => r.difficulty === diff);
     if (gameMode === 0 || gameMode === 1) filtered = filtered.filter((r) => (r.gameMode === 1 ? 1 : 0) === gameMode);
     res.status(200).json({
       mode: "shared",
@@ -315,7 +323,7 @@ async function handleRedis(cfg: { url: string; token: string }, req: any, res: a
     const alias = sanitizeAlias(body.alias) || "Jugador";
     const score = Math.max(0, Math.min(1000000, Math.round(Number(body.score) || 0)));
     const survivalTime = Math.max(0, Math.min(86400, Number(body.survivalTime) || 0));
-    const difficulty = Math.max(0, Math.min(2, Math.round(Number(body.difficulty) || 1)));
+    const difficulty = parseDifficulty(body.difficulty);
     const gameMode = Number(body.gameMode) === 1 ? 1 : 0;
     const kills = Math.max(0, Math.min(100000, Math.round(Number(body.kills) || 0)));
     const bestStreak = Math.max(0, Math.min(10000, Math.round(Number(body.bestStreak) || 0)));

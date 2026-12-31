@@ -109,6 +109,12 @@ int main() {
         CHECK(db.rankOfRun(idTop, static_cast<int>(Difficulty::Hard)) == 1);
         CHECK(db.rankOfRun(idTop, static_cast<int>(Difficulty::Easy)) == 0);
 
+        // Hardcore keeps its own level instead of being folded into Hard
+        const auto hardcoreId = db.recordRun("Otto", 8, 70.0f, Difficulty::Hardcore, 0);
+        const auto hardcoreTop = db.topScores(10, static_cast<int>(Difficulty::Hardcore));
+        CHECK(hardcoreTop.size() == 1u && hardcoreTop[0].id == hardcoreId);
+        CHECK(hardcoreTop[0].difficulty == Difficulty::Hardcore);
+
         // Verify reassigning alias on a finished run + switching active player
         CHECK(db.saveLastAlias("Sofia"));
         CHECK(db.loadLastAlias() == "Sofia");

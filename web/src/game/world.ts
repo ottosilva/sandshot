@@ -316,9 +316,9 @@ export class ArenaWorld {
   private m_bossHazards: BossHazard[] = [];
   private m_bossProjectiles: BossProjectile[] = [];
   private m_bossesDefeated = 0;
-  private m_requireNewHeartForNextBoss = false;
 
   private m_alive = true;
+  private m_victory = false;
   private m_extraLives = 0;
   private m_pendingHeartSpawns = 0;
   private m_kills = 0;
@@ -365,6 +365,8 @@ export class ArenaWorld {
   get pickupStats(): readonly PickupStats[] { return this.m_pickupStats; }
   get coinsCollected(): number { return this.m_coinsCollected; }
   get isAlive(): boolean { return this.m_alive; }
+  get isVictory(): boolean { return this.m_victory; } // Boss executed: the run is won
+  get isRunOver(): boolean { return !this.m_alive || this.m_victory; } // Defeat or victory: simulation stops
   get extraLives(): number { return this.m_extraLives; }
   get totalHearts(): number { return this.m_alive ? 1 + this.m_extraLives : 0; }
   get kills(): number { return this.m_kills; }
@@ -409,7 +411,6 @@ export class ArenaWorld {
     if (this.totalHearts < this.m_config.bossTriggerHearts) {
       this.m_extraLives = Math.max(this.m_extraLives, this.m_config.bossTriggerHearts - 1);
     }
-    this.m_requireNewHeartForNextBoss = false;
     if (!this.m_boss.active) {
       this.spawnBoss();
     }
@@ -468,6 +469,7 @@ export class ArenaWorld {
 
   private applyDifficultyConfig(diff: Difficulty): void {
     this.m_difficulty = diff;
+    // Keep in sync with ArenaWorld::applyDifficultyConfig in src/game/world.cpp
     switch (diff) {
       case Difficulty.Easy:
         this.m_config.playerSpeed = 240;
@@ -478,26 +480,48 @@ export class ArenaWorld {
         this.m_config.npcMinSpawnDist = 410;
         this.m_config.maxActiveNpcs = 9;
         this.m_config.pairChance = 0.08;
+        this.m_config.spawnRampMult = 0.65;
+        this.m_config.bossMaxHp = 1200;
+        this.m_config.bossPaceMult = 0.88;
         break;
       case Difficulty.Medium:
         this.m_config.playerSpeed = 225;
-        this.m_config.npcBaseSpeed = 84;
-        this.m_config.npcMaxSpeed = 144;
-        this.m_config.baseSpawnInterval = 1.95;
-        this.m_config.minSpawnInterval = 0.82;
+        this.m_config.npcBaseSpeed = 86;
+        this.m_config.npcMaxSpeed = 147;
+        this.m_config.baseSpawnInterval = 1.9;
+        this.m_config.minSpawnInterval = 0.79;
         this.m_config.npcMinSpawnDist = 385;
-        this.m_config.maxActiveNpcs = 12;
-        this.m_config.pairChance = 0.14;
+        this.m_config.maxActiveNpcs = 13;
+        this.m_config.pairChance = 0.15;
+        this.m_config.spawnRampMult = 1.05;
+        this.m_config.bossMaxHp = 1500;
+        this.m_config.bossPaceMult = 1;
         break;
       case Difficulty.Hard:
         this.m_config.playerSpeed = 225;
-        this.m_config.npcBaseSpeed = 104;
-        this.m_config.npcMaxSpeed = 172;
-        this.m_config.baseSpawnInterval = 1.45;
-        this.m_config.minSpawnInterval = 0.56;
-        this.m_config.npcMinSpawnDist = 355;
-        this.m_config.maxActiveNpcs = 17;
-        this.m_config.pairChance = 0.22;
+        this.m_config.npcBaseSpeed = 94;
+        this.m_config.npcMaxSpeed = 158;
+        this.m_config.baseSpawnInterval = 1.7;
+        this.m_config.minSpawnInterval = 0.67;
+        this.m_config.npcMinSpawnDist = 370;
+        this.m_config.maxActiveNpcs = 15;
+        this.m_config.pairChance = 0.17;
+        this.m_config.spawnRampMult = 1.15;
+        this.m_config.bossMaxHp = 1800;
+        this.m_config.bossPaceMult = 1.08;
+        break;
+      case Difficulty.Hardcore:
+        this.m_config.playerSpeed = 225;
+        this.m_config.npcBaseSpeed = 99;
+        this.m_config.npcMaxSpeed = 166;
+        this.m_config.baseSpawnInterval = 1.52;
+        this.m_config.minSpawnInterval = 0.6;
+        this.m_config.npcMinSpawnDist = 362;
+        this.m_config.maxActiveNpcs = 16;
+        this.m_config.pairChance = 0.2;
+        this.m_config.spawnRampMult = 1.22;
+        this.m_config.bossMaxHp = 2100;
+        this.m_config.bossPaceMult = 1.18;
         break;
     }
   }
@@ -540,9 +564,9 @@ export class ArenaWorld {
     this.m_bossHazards = [];
     this.m_bossProjectiles = [];
     this.m_bossesDefeated = 0;
-    this.m_requireNewHeartForNextBoss = false;
 
     this.m_alive = true;
+    this.m_victory = false;
     this.m_extraLives = 0;
     this.m_pendingHeartSpawns = 0;
     this.m_kills = 0;
@@ -599,8 +623,7 @@ export class ArenaWorld {
   }
 
   currentSpawnInterval(): number {
-    const rampMult = this.m_difficulty === Difficulty.Hard ? 1.25 : this.m_difficulty === Difficulty.Easy ? 0.65 : 1.0;
-    const rawProg = (this.m_survivalTime * 0.0065 + this.m_score * 0.0055) * rampMult;
+    const rawProg = (this.m_survivalTime * 0.0065 + this.m_score * 0.0055) * this.m_config.spawnRampMult;
     const diff = Math.log1p(rawProg * 1.45) * 1.15;
     return Math.max(this.m_config.minSpawnInterval, this.m_config.baseSpawnInterval / (1 + diff));
   }
@@ -1805,10 +1828,7 @@ export class ArenaWorld {
     this.m_boss.tier = this.m_bossesDefeated + 1;
     this.m_boss.radius = 30;
 
-    let baseHp = 1500;
-    if (this.m_difficulty === Difficulty.Easy) baseHp = 1200;
-    else if (this.m_difficulty === Difficulty.Hard) baseHp = 1800;
-    this.m_boss.maxHp = baseHp + this.m_bossesDefeated * 300;
+    this.m_boss.maxHp = this.m_config.bossMaxHp;
     this.m_boss.hp = this.m_boss.maxHp;
     this.m_boss.displayHp = this.m_boss.maxHp;
 
@@ -2058,16 +2078,13 @@ export class ArenaWorld {
     this.m_screenShake = Math.max(this.m_screenShake, 1.05);
 
     ++this.m_bossesDefeated;
-    this.m_requireNewHeartForNextBoss = true;
     this.m_boss.active = false;
     this.m_boss.kind = BossKind.None;
     this.m_bossHazards = [];
     this.m_bossProjectiles = [];
 
-    this.m_player.fCooldownLeft = 0;
-    this.m_spawnTimer = 2.1;
-    this.m_autoPickupTimer = 3.5;
-    this.checkHeartMilestone();
+    // Executing the Boss is the goal of the run: it ends here, in victory.
+    this.m_victory = true;
   }
 
   private pointInBossHazard(pt: Vec2, h: BossHazard, extraPad: number): boolean {
@@ -2234,7 +2251,7 @@ export class ArenaWorld {
 
   private updateBossClassic(dt: number): void {
     const p2 = this.m_boss.phase2;
-    const diffMult = this.m_difficulty === Difficulty.Hard ? 1.1 : this.m_difficulty === Difficulty.Easy ? 0.88 : 1.0;
+    const diffMult = this.m_config.bossPaceMult;
 
     const repositionMidRange = (speedScale: number) => {
       const toP = sub(this.m_player.pos, this.m_boss.pos);
@@ -2502,7 +2519,7 @@ export class ArenaWorld {
 
   private updateBossElectro(dt: number): void {
     const p2 = this.m_boss.phase2;
-    const diffMult = this.m_difficulty === Difficulty.Hard ? 1.1 : this.m_difficulty === Difficulty.Easy ? 0.88 : 1.0;
+    const diffMult = this.m_config.bossPaceMult;
 
     const strafeMidRange = (speedScale: number) => {
       const toP = sub(this.m_player.pos, this.m_boss.pos);
@@ -3340,7 +3357,6 @@ export class ArenaWorld {
       if (lenSq(sub(p.pos, this.m_heart.pos)) <= grabR * grabR) {
         this.m_heart.active = false;
         ++this.m_extraLives;
-        this.m_requireNewHeartForNextBoss = false;
         p.heartGrabPos = { ...this.m_heart.pos };
         p.heartGrabAnimTimer = 1.3;
         this.m_screenShake = Math.max(this.m_screenShake, 0.24);
@@ -3363,8 +3379,7 @@ export class ArenaWorld {
         this.checkHeartMilestone();
         if (
           this.totalHearts >= this.m_config.bossTriggerHearts &&
-          !this.m_boss.active &&
-          !this.m_requireNewHeartForNextBoss
+          !this.m_boss.active
         ) {
           this.spawnBoss();
         }
@@ -3729,7 +3744,7 @@ export class ArenaWorld {
       this.reset();
       return;
     }
-    if (!this.m_alive) return;
+    if (this.isRunOver) return;
 
     this.m_survivalTime += dt;
     if (!this.isElectroCoop) {
@@ -3743,7 +3758,11 @@ export class ArenaWorld {
     this.updateBoss(dt);
     this.updateNpcs(dt);
 
-    if (this.m_alive && this.m_autoSpawn && !this.m_boss.active) {
+    if (this.m_alive && this.m_autoSpawn && !this.m_boss.active && !this.m_victory) {
+      if (this.m_kills >= this.m_config.bossTriggerKills) {
+        this.spawnBoss();
+        return;
+      }
       this.m_spawnTimer -= dt;
       if (this.m_spawnTimer <= 0) {
         this.spawnWaveNpc();

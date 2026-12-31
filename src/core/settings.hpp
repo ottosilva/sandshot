@@ -79,7 +79,7 @@ struct UserSettings {
             const std::string v = line.substr(eq + 1);
             try {
                 if (k == "game_mode") gameMode = static_cast<game::GameMode>(std::clamp(std::stoi(v), 0, 1));
-                else if (k == "difficulty") difficulty = static_cast<game::Difficulty>(std::clamp(std::stoi(v), 0, 2));
+                else if (k == "difficulty") difficulty = static_cast<game::Difficulty>(std::clamp(std::stoi(v), 0, game::kDifficultyCount - 1));
                 else if (k == "key_q") keys.castQ = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "key_e") keys.castE = static_cast<SDL_Scancode>(std::stoi(v));
                 else if (k == "key_f") keys.castF = static_cast<SDL_Scancode>(std::stoi(v));

@@ -386,8 +386,7 @@ void testGentlerLateGameCadence() {
     for (int i = 0; i < 60 * 120; ++i) { // 120 seconds
         w.step(1.0f / 60.0f, idle);
     }
-    check(w.currentSpawnInterval() >= 0.80f, "Late-game Medium spawn interval never drops below 0.82s floor");
-    check(w.config().maxActiveNpcs == 12, "Medium max active NPC cap is reduced to 12");
+    check(w.currentSpawnInterval() >= w.config().minSpawnInterval - 0.001f, "Late-game Medium spawn interval never drops below its floor");
 }
 
 void testElectroCoopRainShortCircuitAndIdenticalEF() {
@@ -794,12 +793,50 @@ void testCastigoReplacesFAndExecutesLast300Hp() {
     }
     check(sawSmiteEv && sawSmiteSfx, "Castigo emits CastigoSmite visual & audio cues");
 
-    // Wait out 0.95s death animation -> Boss clears and F reverts cleanly to Flash!
+    check(!w.isRunOver(), "Run keeps going while the Boss death animation plays");
+    // Wait out 0.95s death animation -> Boss clears and the run ends in victory!
     for (int s = 0; s < 75; ++s) w.step(1.0f / 60.0f, idle);
     check(!w.isBossActive() && w.bossesDefeated() == 1u, "Boss finishes death and increments bossesDefeated");
+    check(w.isVictory() && w.isRunOver() && w.isAlive(), "Executing the Boss wins the run with the player alive");
+
+    const float wonAt = w.survivalTime();
+    for (int s = 0; s < 60; ++s) w.step(1.0f / 60.0f, idle);
+    check(w.survivalTime() == wonAt, "Simulation and clock stop after victory");
+
+    w.reset(5050u);
+    check(!w.isVictory() && !w.isRunOver(), "Reset clears the victory");
     const Vec2 beforeFlash = w.player().pos;
-    check(w.tryCastF(beforeFlash + Vec2{250.0f, 0.0f}), "F reverts to Instant Flash after Boss is defeated");
-    check(glm::length(w.player().pos - beforeFlash) > 100.0f, "F blinks player normally again after Boss fight");
+    check(w.tryCastF(beforeFlash + Vec2{250.0f, 0.0f}), "F is Instant Flash again in the next run");
+    check(glm::length(w.player().pos - beforeFlash) > 100.0f, "F blinks the player normally in the next run");
+}
+
+// Runs always reach their finale: the Boss also arrives by kills, without needing 5 Hearts.
+void testBossArrivesAtKillLimit() {
+    ArenaWorld w(Difficulty::Medium, 7070u);
+    w.setAutoPickups(false);
+    w.setGodMode(true);
+    w.reset(7070u);
+    w.configMut().bossTriggerKills = 20u;
+    for (int i = 0; i < 20; ++i) w.spawnNpcAt(w.player().pos + Vec2{60.0f, 0.0f}, 5.0f);
+    check(!w.isBossActive(), "No Boss before the kill limit");
+    w.tryCastR();
+    w.step(1.0f / 60.0f, InputState{});
+    check(w.isBossActive() && w.totalHearts() == 1, "Boss arrives at the kill limit with a single Heart");
+}
+
+void testDifficultyLevelsAreOrdered() {
+    const Difficulty levels[] = {Difficulty::Easy, Difficulty::Medium, Difficulty::Hard, Difficulty::Hardcore};
+    for (int i = 1; i < kDifficultyCount; ++i) {
+        const ArenaWorld a(levels[i - 1], 1u);
+        const ArenaWorld b(levels[i], 1u);
+        check(b.config().minSpawnInterval < a.config().minSpawnInterval, "Harder level spawns faster");
+        check(b.config().npcMaxSpeed > a.config().npcMaxSpeed, "Harder level has faster enemies");
+        check(b.config().maxActiveNpcs > a.config().maxActiveNpcs, "Harder level allows more enemies");
+        check(b.config().bossMaxHp > a.config().bossMaxHp, "Harder level has a tougher Boss");
+    }
+    // Above ~2 enemies/s spawns outpace the 0.50s Q cooldown and the level becomes a wall.
+    const ArenaWorld top(Difficulty::Hardcore, 1u);
+    check((1.0f + top.config().pairChance) / top.config().minSpawnInterval <= 2.01f, "Hardcore stays beatable with Q");
 }
 
 void testDopamineAudioAndQFeel() {
@@ -934,6 +971,8 @@ int main() {
     testTwoBossesHaveDistinctMechanics();
     testBossSafeZoneReviveAndBlinkingInvuln();
     testCastigoReplacesFAndExecutesLast300Hp();
+    testBossArrivesAtKillLimit();
+    testDifficultyLevelsAreOrdered();
     testDopamineAudioAndQFeel();
 
     if (gFailures == 0) {

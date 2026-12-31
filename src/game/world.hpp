@@ -84,6 +84,8 @@ public:
     const HeartPickup& heartPickup() const { return m_heart; }
 
     bool isAlive() const { return m_alive; }
+    bool isVictory() const { return m_victory; }              // Boss executed: the run is won
+    bool isRunOver() const { return !m_alive || m_victory; }  // Defeat or victory: simulation stops
     bool isAwakened() const { return false; } // Kept for interface simplicity; Q/E no longer gain Awakened buffs
     int extraLives() const { return m_extraLives; }
     int totalHearts() const { return m_alive ? (1 + m_extraLives) : 0; }
@@ -187,7 +189,6 @@ private:
     std::vector<BossHazard> m_bossHazards;
     std::vector<BossProjectile> m_bossProjectiles;
     std::uint32_t m_bossesDefeated{0};
-    bool m_requireNewHeartForNextBoss{false};
 
     // Shared Floor Floating-Orb Objectives & Kinetic Detonations (mode-agnostic!)
     std::vector<FloorPickup> m_pickups;
@@ -212,6 +213,7 @@ private:
     std::array<float, kWaterStations> m_waterHeat{};
 
     bool m_alive{true};
+    bool m_victory{false};
     int m_extraLives{0};
     int m_pendingHeartSpawns{0};
     std::uint32_t m_kills{0};

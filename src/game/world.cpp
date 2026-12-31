@@ -135,6 +135,8 @@ void ArenaWorld::setGameMode(GameMode mode, bool resetNow) {
 void ArenaWorld::applyDifficultyConfig(Difficulty diff) {
     m_difficulty = diff;
     // Mode A and Mode B share the exact same balanced skillshot kiting pacing!
+    // Tuned with bot runs against live leaderboard times. A steady player clears ~2 enemies/s (Q cooldown 0.50s),
+    // so 1/minSpawnInterval * (1 + pairChance) is the late-game pressure: Easy ~1.0/s, Medium ~1.5/s, Hard ~1.7/s, Hardcore ~2.0/s.
     switch (diff) {
         case Difficulty::Easy:
             m_config.playerSpeed       = 240.0f;
@@ -145,26 +147,48 @@ void ArenaWorld::applyDifficultyConfig(Difficulty diff) {
             m_config.npcMinSpawnDist   = 410.0f;
             m_config.maxActiveNpcs     = 9;
             m_config.pairChance        = 0.08f;
+            m_config.spawnRampMult     = 0.65f;
+            m_config.bossMaxHp         = 1200.0f;
+            m_config.bossPaceMult      = 0.88f;
             break;
         case Difficulty::Medium:
             m_config.playerSpeed       = 225.0f;
-            m_config.npcBaseSpeed      = 84.0f;
-            m_config.npcMaxSpeed       = 144.0f;
-            m_config.baseSpawnInterval = 1.95f;
-            m_config.minSpawnInterval  = 0.82f;
+            m_config.npcBaseSpeed      = 86.0f;
+            m_config.npcMaxSpeed       = 147.0f;
+            m_config.baseSpawnInterval = 1.90f;
+            m_config.minSpawnInterval  = 0.79f;
             m_config.npcMinSpawnDist   = 385.0f;
-            m_config.maxActiveNpcs     = 12;
-            m_config.pairChance        = 0.14f;
+            m_config.maxActiveNpcs     = 13;
+            m_config.pairChance        = 0.15f;
+            m_config.spawnRampMult     = 1.05f;
+            m_config.bossMaxHp         = 1500.0f;
+            m_config.bossPaceMult      = 1.00f;
             break;
         case Difficulty::Hard:
             m_config.playerSpeed       = 225.0f;
-            m_config.npcBaseSpeed      = 104.0f;
-            m_config.npcMaxSpeed       = 172.0f;
-            m_config.baseSpawnInterval = 1.45f;
-            m_config.minSpawnInterval  = 0.56f;
-            m_config.npcMinSpawnDist   = 355.0f;
-            m_config.maxActiveNpcs     = 17;
-            m_config.pairChance        = 0.22f;
+            m_config.npcBaseSpeed      = 94.0f;
+            m_config.npcMaxSpeed       = 158.0f;
+            m_config.baseSpawnInterval = 1.70f;
+            m_config.minSpawnInterval  = 0.67f;
+            m_config.npcMinSpawnDist   = 370.0f;
+            m_config.maxActiveNpcs     = 15;
+            m_config.pairChance        = 0.17f;
+            m_config.spawnRampMult     = 1.15f;
+            m_config.bossMaxHp         = 1800.0f;
+            m_config.bossPaceMult      = 1.08f;
+            break;
+        case Difficulty::Hardcore:
+            m_config.playerSpeed       = 225.0f;
+            m_config.npcBaseSpeed      = 99.0f;
+            m_config.npcMaxSpeed       = 166.0f;
+            m_config.baseSpawnInterval = 1.52f;
+            m_config.minSpawnInterval  = 0.60f;
+            m_config.npcMinSpawnDist   = 362.0f;
+            m_config.maxActiveNpcs     = 16;
+            m_config.pairChance        = 0.20f;
+            m_config.spawnRampMult     = 1.22f;
+            m_config.bossMaxHp         = 2100.0f;
+            m_config.bossPaceMult      = 1.18f;
             break;
     }
 }
@@ -209,7 +233,6 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_bossHazards.clear();
     m_bossProjectiles.clear();
     m_bossesDefeated = 0u;
-    m_requireNewHeartForNextBoss = false;
     m_waterFill.fill(isElectroCoop() ? 0.0f : 1.0f);
     m_waterHeat.fill(0.0f);
 
@@ -224,6 +247,7 @@ void ArenaWorld::reset(std::uint32_t newSeed) {
     m_obstaclesDirty = false; // caller runs resetTerrain()
 
     m_alive = true;
+    m_victory = false;
     m_extraLives = 0;
     m_pendingHeartSpawns = 0;
     m_kills = 0;
@@ -273,9 +297,8 @@ float ArenaWorld::nextRandFloat() {
 }
 
 float ArenaWorld::currentSpawnInterval() const {
-    const float rampMult = (m_difficulty == Difficulty::Hard) ? 1.25f : (m_difficulty == Difficulty::Easy ? 0.65f : 1.0f);
     // Logarithmic late-game saturation so high-score runs stay intense and playable instead of an impossible wall
-    const float rawProg = (m_survivalTime * 0.0065f + static_cast<float>(m_score) * 0.0055f) * rampMult;
+    const float rawProg = (m_survivalTime * 0.0065f + static_cast<float>(m_score) * 0.0055f) * m_config.spawnRampMult;
     const float difficulty = std::log1p(rawProg * 1.45f) * 1.15f;
     return std::max(m_config.minSpawnInterval, m_config.baseSpawnInterval / (1.0f + difficulty));
 }
@@ -1285,7 +1308,6 @@ void ArenaWorld::spawnBossNow() {
     if (totalHearts() < m_config.bossTriggerHearts) {
         m_extraLives = std::max(m_extraLives, m_config.bossTriggerHearts - 1);
     }
-    m_requireNewHeartForNextBoss = false;
     if (!m_boss.active) {
         spawnBoss();
     }
@@ -1324,10 +1346,7 @@ void ArenaWorld::spawnBoss() {
     m_boss.tier = m_bossesDefeated + 1u;
     m_boss.radius = 30.0f;
 
-    float baseHp = 1500.0f;
-    if (m_difficulty == Difficulty::Easy) baseHp = 1200.0f;
-    else if (m_difficulty == Difficulty::Hard) baseHp = 1800.0f;
-    m_boss.maxHp = baseHp + static_cast<float>(m_bossesDefeated) * 300.0f;
+    m_boss.maxHp = m_config.bossMaxHp;
     m_boss.hp = m_boss.maxHp;
     m_boss.displayHp = m_boss.maxHp;
 
@@ -1495,17 +1514,13 @@ void ArenaWorld::finishBossDeath() {
     m_screenShake = std::max(m_screenShake, 1.05f);
 
     ++m_bossesDefeated;
-    m_requireNewHeartForNextBoss = true;
     m_boss.active = false;
     m_boss.kind = BossKind::None;
     m_bossHazards.clear();
     m_bossProjectiles.clear();
 
-    // Restore F back to Instant Flash cleanly off cooldown!
-    m_player.fCooldownLeft = 0.0f;
-    m_spawnTimer = 2.10f;
-    m_autoPickupTimer = 3.5f;
-    checkHeartMilestone();
+    // Executing the Boss is the goal of the run: it ends here, in victory.
+    m_victory = true;
 }
 
 bool ArenaWorld::pointInBossHazard(Vec2 pt, const BossHazard& h, float extraPad) const {
@@ -1641,7 +1656,7 @@ void ArenaWorld::updateBossClassic(float dt) {
     //   Pattern 1: Pilares del Crisol (Brand-W / Karthus-Q style: 1 telegraphed ground circle at a time, sequential!)
     //   Pattern 2: Estocada Solar (Jhin-W style: 1 long thin telegraphed fire line, fair dodge window!)
     const bool p2 = m_boss.phase2;
-    const float diffMult = (m_difficulty == Difficulty::Hard) ? 1.10f : (m_difficulty == Difficulty::Easy ? 0.88f : 1.0f);
+    const float diffMult = m_config.bossPaceMult;
 
     // Keep comfortable midrange spacing (~260u) so the player always has clean room to sidestep!
     auto repositionMidRange = [&](float speedScale) {
@@ -1899,7 +1914,7 @@ void ArenaWorld::updateBossElectro(float dt) {
     //   Pattern 1: Descarga Orbital Tesla (Xerath-W style: 1 telegraphed electric circle at a time, sequential!)
     //   Pattern 2: Cañón de Riel (Xerath-Q style: 1 straight high-voltage rail bolt after clear telegraph!)
     const bool p2 = m_boss.phase2;
-    const float diffMult = (m_difficulty == Difficulty::Hard) ? 1.10f : (m_difficulty == Difficulty::Easy ? 0.88f : 1.0f);
+    const float diffMult = m_config.bossPaceMult;
 
     auto strafeMidRange = [&](float speedScale) {
         const Vec2 toP = m_player.pos - m_boss.pos;
@@ -2736,7 +2751,6 @@ void ArenaWorld::updatePlayer(float dt, const InputState& input) {
         if (glm::dot(dh, dh) <= grabR * grabR) {
             m_heart.active = false;
             ++m_extraLives;
-            m_requireNewHeartForNextBoss = false;
             m_player.heartGrabPos = m_heart.pos;
             m_player.heartGrabAnimTimer = 1.30f;
             m_screenShake = std::max(m_screenShake, 0.24f);
@@ -3080,7 +3094,7 @@ void ArenaWorld::step(float dt, const InputState& input) {
         return;
     }
 
-    if (!m_alive) {
+    if (isRunOver()) {
         return;
     }
 
@@ -3096,7 +3110,11 @@ void ArenaWorld::step(float dt, const InputState& input) {
     updateBoss(dt);
     updateNpcs(dt);
 
-    if (m_alive && m_autoSpawn && !m_boss.active) {
+    if (m_alive && m_autoSpawn && !m_boss.active && !m_victory) {
+        if (m_kills >= m_config.bossTriggerKills) {
+            spawnBoss();
+            return;
+        }
         m_spawnTimer -= dt;
         if (m_spawnTimer <= 0.0f) {
             spawnWaveNpc();

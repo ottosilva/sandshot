@@ -95,6 +95,7 @@ ImU32 difficultyColorU32(game::Difficulty d) {
         case game::Difficulty::Easy:   return IM_COL32(92, 224, 138, 255);
         case game::Difficulty::Medium: return IM_COL32(242, 180, 56, 255);
         case game::Difficulty::Hard:   return IM_COL32(242, 84, 84, 255);
+        case game::Difficulty::Hardcore: return IM_COL32(199, 125, 255, 255);
     }
     return kGoldAntique;
 }
@@ -861,7 +862,7 @@ bool drawLeaderboardContent(HudState& state, HudActions& actions, ImFont* titleF
     modeFilterBtn("B · CORTOCIRCUITO##lm_1",  1, ImVec4(0.10f, 0.56f, 0.78f, 1.0f));
     ImGui::Spacing();
 
-    const float filterW = (ImGui::GetContentRegionAvail().x - 18.0f) / 4.0f;
+    const float filterW = (ImGui::GetContentRegionAvail().x - 24.0f) / 5.0f;
     auto filterBtn = [&](const char* label, int filterVal, ImVec4 activeCol) {
         const bool selected = (state.leaderboardFilter == filterVal);
         if (selected) {
@@ -889,6 +890,8 @@ bool drawLeaderboardContent(HudState& state, HudActions& actions, ImFont* titleF
     filterBtn("MEDIO##lf_1",      1, ImVec4(0.84f, 0.54f, 0.10f, 1.0f));
     ImGui::SameLine(0.0f, 6.0f);
     filterBtn("DIFÍCIL##lf_2",    2, ImVec4(0.78f, 0.18f, 0.18f, 1.0f));
+    ImGui::SameLine(0.0f, 6.0f);
+    filterBtn("HARDCORE##lf_3",   3, ImVec4(0.48f, 0.18f, 0.72f, 1.0f));
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -948,6 +951,8 @@ bool drawLeaderboardContent(HudState& state, HudActions& actions, ImFont* titleF
                     diffCol = ImVec4(0.38f, 0.86f, 0.54f, 1.0f);
                 } else if (entry.difficulty == game::Difficulty::Hard) {
                     diffCol = ImVec4(0.98f, 0.40f, 0.36f, 1.0f);
+                } else if (entry.difficulty == game::Difficulty::Hardcore) {
+                    diffCol = ImVec4(0.78f, 0.49f, 1.00f, 1.0f);
                 }
                 if (state.leaderboardModeFilter < 0) {
                     const char* mTag = (entry.gameMode == game::GameMode::ElectroCoop) ? " [B]" : " [A]";
@@ -1050,7 +1055,7 @@ void resetHudRunAnimations(HudState& state) {
     state.gameOverRevealTimer = 0.0f;
     state.lastTallyTickIdx = -1;
     state.playedNewRecordFanfare = false;
-    state.wasAliveLastFrame = true;
+    state.wasRunningLastFrame = true;
 }
 
 void pushHudNotice(HudState& state, const game::HudNotice& notice) {
@@ -1494,12 +1499,12 @@ HudActions drawGameHudAndProfiler(
         state.moveActivitySmoothed += (instAct - state.moveActivitySmoothed) * std::min(1.0f, uiDt * 9.0f);
 
         // Game Over reveal timer (Balatro-style ascending score tally ticks + New Record fanfare!)
-        if (state.wasAliveLastFrame && !world.isAlive()) {
+        if (state.wasRunningLastFrame && world.isRunOver()) {
             state.gameOverRevealTimer = 0.0f;
             state.lastTallyTickIdx = -1;
             state.playedNewRecordFanfare = false;
         }
-        if (!world.isAlive()) {
+        if (world.isRunOver()) {
             const float prevReveal = state.gameOverRevealTimer;
             state.gameOverRevealTimer = std::min(2.0f, state.gameOverRevealTimer + uiDt);
             if (!state.showMainMenu && state.lastRunBreakdown.finalScore > 0u) {
@@ -1515,7 +1520,7 @@ HudActions drawGameHudAndProfiler(
                 }
             }
         }
-        state.wasAliveLastFrame = world.isAlive();
+        state.wasRunningLastFrame = !world.isRunOver();
     }
 
     // --- 1. Frameless Floating Gameplay HUD (melts directly over the glade terrain — zero boxes/frames!) ---
@@ -2265,7 +2270,7 @@ HudActions drawGameHudAndProfiler(
         bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(5, 10, 16, 118));
 
         ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.50f}, ImGuiCond_Always, {0.5f, 0.5f});
-        float winW = 410.0f;
+        float winW = 446.0f;
         if (!state.needsInitialAlias) {
             if (state.menuScreen == MenuScreen::Settings) winW = 476.0f;
             else if (state.menuScreen == MenuScreen::Leaderboard) winW = 560.0f;
@@ -2386,15 +2391,15 @@ HudActions drawGameHudAndProfiler(
                 modeBtn("B · CORTOCIRCUITO", game::GameMode::ElectroCoop, ImVec4(0.10f, 0.54f, 0.78f, 1.0f), ImVec4(0.16f, 0.66f, 0.90f, 1.0f));
 
                 if (settings.gameMode == game::GameMode::ElectroCoop) {
-                    drawCenteredText(uiFont, 12.5f, "Subestación · Pollos Robot · Agua Q · Jefe (5 ♥): Volt-Rex Mk.IX", ImVec4(0.45f, 0.88f, 1.00f, 0.92f));
+                    drawCenteredText(uiFont, 12.5f, "Subestación · Pollos Robot · Agua Q · Jefe (5 corazones): Volt-Rex Mk.IX", ImVec4(0.45f, 0.88f, 1.00f, 0.92f));
                 } else {
-                    drawCenteredText(uiFont, 12.5f, "Santuario · Lanceros · Fuego Q · Jefe (5 ♥): Ignis Rex", ImVec4(0.94f, 0.78f, 0.44f, 0.86f));
+                    drawCenteredText(uiFont, 12.5f, "Santuario · Lanceros · Fuego Q · Jefe (5 corazones): Ignis Rex", ImVec4(0.94f, 0.78f, 0.44f, 0.86f));
                 }
 
                 ImGui::Spacing();
                 drawCenteredText(uiFont, 14.0f, "DIFICULTAD", ImVec4(0.76f, 0.82f, 0.88f, 0.88f));
                 ImGui::Spacing();
-                const float btnW = (ImGui::GetContentRegionAvail().x - 16.0f) / 3.0f;
+                const float btnW = (ImGui::GetContentRegionAvail().x - 24.0f) / 4.0f;
                 auto diffBtn = [&](const char* name, game::Difficulty d, ImVec4 activeCol, ImVec4 hoverCol) {
                     const bool sel = (settings.difficulty == d);
                     if (sel) {
@@ -2421,6 +2426,8 @@ HudActions drawGameHudAndProfiler(
                 diffBtn("MEDIO",   game::Difficulty::Medium, ImVec4(0.84f, 0.54f, 0.10f, 1.0f), ImVec4(0.94f, 0.64f, 0.16f, 1.0f));
                 ImGui::SameLine(0.0f, 8.0f);
                 diffBtn("DIFÍCIL", game::Difficulty::Hard,   ImVec4(0.78f, 0.18f, 0.18f, 1.0f), ImVec4(0.90f, 0.24f, 0.24f, 1.0f));
+                ImGui::SameLine(0.0f, 8.0f);
+                diffBtn("HARDCORE", game::Difficulty::Hardcore, ImVec4(0.48f, 0.18f, 0.72f, 1.0f), ImVec4(0.58f, 0.26f, 0.84f, 1.0f));
 
                 ImGui::Spacing();
                 ImGui::Spacing();
@@ -2616,7 +2623,7 @@ HudActions drawGameHudAndProfiler(
     }
 
     // --- 3. Game Over Statistics & Prorated Final Score Modal ---
-    if (!world.isAlive() && !state.showMainMenu) {
+    if (world.isRunOver() && !state.showMainMenu) {
         bgDl->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(8, 6, 14, 145));
         ImGui::SetNextWindowPos({disp.x * 0.5f, disp.y * 0.49f}, ImGuiCond_Always, {0.5f, 0.5f});
         const float goWinW = state.showGameOverLeaderboard ? 560.0f : 504.0f;
@@ -2642,7 +2649,11 @@ HudActions drawGameHudAndProfiler(
                     : world.computeFinalScore();
 
                 // 1. Header + Filigree Rule
-                drawCenteredText(titleFont, 30.0f, "DERROTADO", ImVec4(0.95f, 0.28f, 0.28f, 1.0f));
+                if (world.isVictory()) {
+                    drawCenteredText(titleFont, 30.0f, "¡VICTORIA!", ImVec4(1.00f, 0.84f, 0.32f, 1.0f));
+                } else {
+                    drawCenteredText(titleFont, 30.0f, "DERROTADO", ImVec4(0.95f, 0.28f, 0.28f, 1.0f));
+                }
                 {
                     const ImVec2 cp = ImGui::GetCursorScreenPos();
                     const float availW = ImGui::GetContentRegionAvail().x;

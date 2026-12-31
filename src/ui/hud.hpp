@@ -127,7 +127,7 @@ struct HudState {
     game::FinalScoreBreakdown lastRunBreakdown{};
 
     // Cached SQLite Top 10 leaderboard & recent players
-    int leaderboardFilter{-1}; // -1=All, 0=Easy, 1=Medium, 2=Hard
+    int leaderboardFilter{-1}; // -1=All, 0=Easy, 1=Medium, 2=Hard, 3=Hardcore
     int leaderboardModeFilter{-1}; // -1=All, 0=Classic, 1=ElectroCoop
     std::vector<core::ScoreEntry> topScores;
     std::vector<std::string> recentAliases;
@@ -162,7 +162,7 @@ struct HudState {
     float gameOverRevealTimer{0.0f};
     int lastTallyTickIdx{-1};
     bool playedNewRecordFanfare{false};
-    bool wasAliveLastFrame{true};
+    bool wasRunningLastFrame{true};
 };
 
 void resetHudRunAnimations(HudState& state);
