@@ -1,18 +1,18 @@
-# Build directories
+# Build & Blood toolchain cache directories
 build/
 out/
-cmake-build-*/
+.blood/
 _deps/
 .deps-cache/
 .ccache/
 
-# Local cloned open-source reference repos (not part of Sandshot git history)
+# Local cloned open-source reference repos (not part of git history)
 references/
 
 # Compiled shaders
 *.spv
 
-# C++ objects & binaries
+# Native objects & binaries
 *.o
 *.obj
 *.a
@@ -20,7 +20,7 @@ references/
 *.dylib
 *.exe
 
-# IDE / editors / clangd
+# IDE / editors
 .cache/
 .vscode/
 .idea/

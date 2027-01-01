@@ -1,0 +1,159 @@
+namespace sandshot
+
+pub const EV_NONE: u32 = 0u32
+pub const EV_QUIT: u32 = 1u32
+pub const EV_RESIZED: u32 = 2u32
+pub const EV_KEY_DOWN: u32 = 3u32
+pub const EV_MOUSE_DOWN: u32 = 4u32
+pub const EV_MOUSE_UP: u32 = 5u32
+pub const EV_WHEEL: u32 = 6u32
+pub const EV_TEXT_INPUT: u32 = 7u32
+
+pub const MOUSE_BTN_LEFT: i32 = 1i32
+pub const MOUSE_BTN_MIDDLE: i32 = 2i32
+pub const MOUSE_BTN_RIGHT: i32 = 3i32
+pub const MOUSE_RMASK: u32 = 4u32
+pub const MOUSE_LMASK: u32 = 1u32
+
+@repr(C) @derive(Copy)
+pub struct SandEvent {
+    pub kind: u32 = 0u32
+    pub scancode: i32 = 0i32
+    pub repeat: i32 = 0i32
+    pub button: i32 = 0i32
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub wheel_y: f32 = 0.0
+    pub text_len: u32 = 0u32
+    pub text: [u8; 16] = [0u8; 16]
+}
+
+@repr(C) @derive(Copy)
+pub struct SandGlyph {
+    pub u0: f32 = 0.0
+    pub v0: f32 = 0.0
+    pub u1: f32 = 0.0
+    pub v1: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub xoff: f32 = 0.0
+    pub yoff: f32 = 0.0
+    pub xadvance: f32 = 0.0
+    pub valid: u32 = 0u32
+}
+
+@repr(C) @derive(Copy)
+pub struct UiVertex {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub u: f32 = 0.0
+    pub v: f32 = 0.0
+    pub rgba: u32 = 0u32
+    pub mode: u32 = 0u32
+}
+
+pub extern service Platform {
+    // SDL3 window, events, clock, audio stream
+    fn sdl_init(audio_frames: i32) -> i32 = "sand_sdl_init"
+    fn sdl_quit() = "sand_sdl_quit"
+    fn sdl_create_window(title: std.ffi.CStr, w: i32, h: i32, resizable: i32, fullscreen: i32) -> u64 = "sand_sdl_create_window"
+    fn sdl_destroy_window(win_h: u64) = "sand_sdl_destroy_window"
+    fn sdl_set_fullscreen(win_h: u64, enabled: i32) = "sand_sdl_set_fullscreen"
+    fn sdl_get_window_size(win_h: u64, mut out_w: i32, mut out_h: i32) = "sand_sdl_get_window_size"
+    fn sdl_get_window_pixel_size(win_h: u64, mut out_w: i32, mut out_h: i32) = "sand_sdl_get_window_pixel_size"
+    fn sdl_start_text_input(win_h: u64) = "sand_sdl_start_text_input"
+    fn sdl_stop_text_input(win_h: u64) = "sand_sdl_stop_text_input"
+    fn sdl_poll_event(mut out: SandEvent) -> i32 = "sand_sdl_poll_event"
+    fn sdl_get_mouse_state(mut out_x: f32, mut out_y: f32) -> u32 = "sand_sdl_get_mouse_state"
+    fn sdl_is_key_down(scancode: i32) -> i32 = "sand_sdl_is_key_down"
+    fn sdl_perf_counter() -> u64 = "sand_sdl_perf_counter"
+    fn sdl_perf_freq() -> u64 = "sand_sdl_perf_freq"
+    fn sdl_delay_ns(ns: u64) = "sand_sdl_delay_ns"
+    fn sdl_audio_open(sample_rate: i32) -> u64 = "sand_sdl_audio_open"
+    fn sdl_audio_close(stream_h: u64) = "sand_sdl_audio_close"
+    fn sdl_audio_queued_bytes(stream_h: u64) -> i32 = "sand_sdl_audio_queued_bytes"
+    fn sdl_audio_put(stream_h: u64, @ptr samples: [f32], float_count: i32) -> i32 = "sand_sdl_audio_put"
+
+    // FreeType2 dual-tier font atlas baker
+    fn ft_bake_dual_atlas(
+        ui_font: std.ffi.CStr,
+        ui_px: u32,
+        title_font: std.ffi.CStr,
+        title_px: u32,
+        atlas_w: u32,
+        atlas_h: u32,
+        @ptr mut out_pixels: [u8],
+        @ptr mut out_ui_glyphs: [SandGlyph],
+        @ptr mut out_title_glyphs: [SandGlyph]
+    ) -> i32 = "sand_ft_bake_dual_atlas"
+
+    // Vulkan 1.3 primitives
+    fn vk_create(win_h: u64, enable_validation: i32) -> u64 = "sand_vk_create"
+    fn vk_destroy(ctx_h: u64) = "sand_vk_destroy"
+    fn vk_load_compute_pipe(ctx_h: u64, slot: u32, @ptr spv_bytes: [u8], byte_len: u64) -> i32 = "sand_vk_load_compute_pipe"
+    fn vk_init_ui_pipeline(
+        ctx_h: u64,
+        @ptr vert_spv: [u8],
+        vert_len: u64,
+        @ptr frag_spv: [u8],
+        frag_len: u64,
+        @ptr atlas_pixels: [u8],
+        atlas_w: u32,
+        atlas_h: u32
+    ) -> i32 = "sand_vk_init_ui_pipeline"
+    fn vk_ensure_particle_capacity(ctx_h: u64, required_particles: u32) = "sand_vk_ensure_particle_capacity"
+    fn vk_recreate_sim_resources(ctx_h: u64, sim_w: u32, sim_h: u32, fluid_w: u32, fluid_h: u32, particle_cap: u32) = "sand_vk_recreate_sim_resources"
+    fn vk_recreate_swapchain(ctx_h: u64, vsync: i32) -> i32 = "sand_vk_recreate_swapchain"
+    fn vk_wait_idle(ctx_h: u64) = "sand_vk_wait_idle"
+    fn vk_get_swapchain_extent(ctx_h: u64, mut out_w: u32, mut out_h: u32) = "sand_vk_get_swapchain_extent"
+    fn vk_validation_errors(ctx_h: u64) -> u32 = "sand_vk_validation_errors"
+    fn vk_timestamp_period_ns(ctx_h: u64) -> f32 = "sand_vk_timestamp_period_ns"
+    fn vk_get_gpu_name(ctx_h: u64, @ptr mut out_buf: [u8], cap: u32) -> u32 = "sand_vk_get_gpu_name"
+
+    fn vk_upload_frame_data(
+        ctx_h: u64,
+        frame_idx: u32,
+        params: sandshot_sim.GpuSimParams,
+        params_bytes: u64,
+        @ptr emitters: [sandshot_sim.GpuEmitter],
+        emitters_bytes: u64,
+        @ptr entities: [sandshot_sim.GpuEntity],
+        entities_bytes: u64,
+        @ptr hitboxes: [sandshot_sim.GpuHitbox],
+        hitboxes_bytes: u64,
+        @ptr ui_verts: [UiVertex],
+        ui_verts_bytes: u64
+    ) = "sand_vk_upload_frame_data"
+
+    fn vk_imm_begin(ctx_h: u64) -> u64 = "sand_vk_imm_begin"
+    fn vk_imm_end(ctx_h: u64) = "sand_vk_imm_end"
+    fn vk_cmd_clear_sim_state(ctx_h: u64, cmd_h: u64) = "sand_vk_cmd_clear_sim_state"
+    fn vk_cmd_clear_particle_overlay(ctx_h: u64, cmd_h: u64) = "sand_vk_cmd_clear_particle_overlay"
+    fn vk_cmd_compute_barrier(cmd_h: u64) = "sand_vk_cmd_compute_barrier"
+    fn vk_cmd_dispatch(ctx_h: u64, cmd_h: u64, pipe_slot: u32, p0: u32, p1: u32, p2: u32, p3: u32, gx: u32, gy: u32, gz: u32) = "sand_vk_cmd_dispatch"
+    fn vk_cmd_timestamp(ctx_h: u64, cmd_h: u64, frame_idx: u32, query_idx: u32, stage_kind: i32) = "sand_vk_cmd_timestamp"
+    fn vk_begin_frame(ctx_h: u64, frame_idx: u32, mut out_swap_idx: u32, mut out_cmd: u64, @ptr mut out_timestamps: [u64]) -> i32 = "sand_vk_begin_frame"
+    fn vk_end_frame_blit_ui_present(
+        ctx_h: u64,
+        frame_idx: u32,
+        swap_idx: u32,
+        vp_x: i32,
+        vp_y: i32,
+        vp_w: i32,
+        vp_h: i32,
+        sim_w: u32,
+        sim_h: u32,
+        ui_vert_count: u32,
+        ui_logical_w: f32,
+        ui_logical_h: f32
+    ) -> i32 = "sand_vk_end_frame_blit_ui_present"
+    fn vk_readback_image_rgba(
+        ctx_h: u64,
+        which: i32,
+        @ptr mut out_rgba: [u8],
+        max_bytes: u32,
+        mut out_w: u32,
+        mut out_h: u32,
+        mut out_bgra: i32
+    ) -> i32 = "sand_vk_readback_image_rgba"
+}

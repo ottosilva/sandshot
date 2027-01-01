@@ -1,0 +1,548 @@
+namespace sandshot_core
+
+pub const MAX_ALIAS_CHARS: u64 = 20
+pub const MAX_ALIAS_BYTES: u64 = 44
+
+pub struct ScoreEntry {
+    pub id: i64 = 0i64
+    pub alias: str = ""
+    pub score: u32 = 0u32
+    pub survival_time: f32 = 0.0
+    pub difficulty: sandshot_game.Difficulty = sandshot_game.Difficulty.Medium
+    pub game_mode: sandshot_game.GameMode = sandshot_game.GameMode.Classic
+    pub rocks_broken: u32 = 0u32
+    pub kills: u32 = 0u32
+    pub best_streak: u32 = 0u32
+    pub distance_km: f32 = 0.0
+    pub created_at: str = ""
+}
+
+pub linear struct ScoreDb {
+    priv db: Option<bsqlite.Database>
+    pub path: str
+}
+
+/// Trims whitespace, collapses spaces, strips control characters, and caps on a UTF-8 boundary.
+pub fn sanitize_alias(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(if raw.len() < MAX_ALIAS_BYTES { raw.len() } else { MAX_ALIAS_BYTES })
+    let char_count: u64 = 0
+    let pending_space = false
+    let i: u64 = 0
+    let n = raw.len()
+
+    while i < n && char_count < MAX_ALIAS_CHARS {
+        let b = raw.byte(i)
+        if b < 0x20u8 || b == 0x7Fu8 || b == ' ' {
+            if !out.is_empty() {
+                pending_space = true
+            }
+            i += 1
+            continue
+        }
+
+        let seq_len: u64 = if (b & 0x80u8) == 0x00u8 {
+            1
+        } else if (b & 0xE0u8) == 0xC0u8 {
+            2
+        } else if (b & 0xF0u8) == 0xE0u8 {
+            3
+        } else if (b & 0xF8u8) == 0xF0u8 {
+            4
+        } else {
+            i += 1
+            continue
+        }
+
+        if i + seq_len > n {
+            break
+        }
+        let valid_utf8 = true
+        for k in 1u64..seq_len {
+            let cont = raw.byte(i + k)
+            if (cont & 0xC0u8) != 0x80u8 {
+                valid_utf8 = false
+                break
+            }
+        }
+        if !valid_utf8 {
+            i += 1
+            continue
+        }
+
+        let extra_space: u64 = if pending_space { 1 } else { 0 }
+        if char_count + extra_space + 1 > MAX_ALIAS_CHARS {
+            break
+        }
+        if out.len() + extra_space + seq_len > MAX_ALIAS_BYTES {
+            break
+        }
+
+        if pending_space {
+            out.push_byte(' ')
+            char_count += 1
+            pending_space = false
+        }
+        for k in 0u64..seq_len {
+            out.push_byte(raw.byte(i + k))
+        }
+        char_count += 1
+        i += seq_len
+    }
+
+    out.to_str() catch { _ => "" }
+}
+
+priv fn val_to_i64(v: bsqlite.OwnedVal) -> i64 {
+    match v {
+        .Int(n) => n
+        .Real(f) => f.to_i64()
+        _ => 0i64
+    }
+}
+
+priv fn val_to_f64(v: bsqlite.OwnedVal) -> f64 {
+    match v {
+        .Real(f) => f
+        .Int(n) => n.to_f64()
+        _ => 0.0
+    }
+}
+
+priv fn val_to_str(v: bsqlite.OwnedVal) -> str {
+    match v {
+        .Text(bytes) => std.text.from_utf8_slice(bytes) catch { _ => "" }
+        _ => ""
+    }
+}
+
+priv fn text_param(s: str) -> bsqlite.OwnedVal {
+    bsqlite.OwnedVal.Text(std.bytes.of_str(s))
+}
+
+priv fn init_schema(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let schema = """
+CREATE TABLE IF NOT EXISTS high_scores (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alias TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    survival_time REAL NOT NULL,
+    difficulty INTEGER NOT NULL,
+    rocks_broken INTEGER NOT NULL DEFAULT 0,
+    kills INTEGER NOT NULL DEFAULT 0,
+    best_streak INTEGER NOT NULL DEFAULT 0,
+    distance_km REAL NOT NULL DEFAULT 0.0,
+    game_mode INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_high_scores_rank
+    ON high_scores (score DESC, survival_time DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_high_scores_diff_rank
+    ON high_scores (difficulty, score DESC, survival_time DESC, id ASC);
+CREATE TABLE IF NOT EXISTS app_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS players (
+    alias TEXT PRIMARY KEY,
+    last_used_seq INTEGER NOT NULL
+);
+"""
+    if (try db.exec(schema)) is .Err(_) {
+        return false
+    }
+
+    ensure_column(mut db, "kills", "ALTER TABLE high_scores ADD COLUMN kills INTEGER NOT NULL DEFAULT 0;")
+    ensure_column(mut db, "best_streak", "ALTER TABLE high_scores ADD COLUMN best_streak INTEGER NOT NULL DEFAULT 0;")
+    ensure_column(mut db, "distance_km", "ALTER TABLE high_scores ADD COLUMN distance_km REAL NOT NULL DEFAULT 0.0;")
+    ensure_column(mut db, "game_mode", "ALTER TABLE high_scores ADD COLUMN game_mode INTEGER NOT NULL DEFAULT 0;")
+    true
+}
+
+priv fn ensure_column(mut db: bsqlite.Database, col_name: str, alter_sql: str) needs { std.sys.Fs } {
+    if (try db.query("PRAGMA table_info(high_scores);")) is .Ok(rs) {
+        let exists = false
+        for r in 0u64..rs.len() {
+            if rs.cell(r, 1) is .Some(v) {
+                if val_to_str(v) == col_name {
+                    exists = true
+                    break
+                }
+            }
+        }
+        if !exists {
+            let _ = try db.exec(alter_sql)
+        }
+    }
+}
+
+priv fn touch_player(mut db: bsqlite.Database, clean_alias: str) needs { std.sys.Fs } {
+    if clean_alias.is_empty() { return }
+    let next_seq: i64 = 1i64
+    if (try db.query("SELECT COALESCE(MAX(last_used_seq), 0) FROM players;")) is .Ok(rs) {
+        if rs.cell(0, 0) is .Some(v) {
+            next_seq = val_to_i64(v) + 1i64
+        }
+    }
+    let params: Vec<bsqlite.OwnedVal> = [text_param(clean_alias), bsqlite.OwnedVal.Int(next_seq)]
+    let _ = try db.exec_params("INSERT OR REPLACE INTO players (alias, last_used_seq) VALUES (?1, ?2);", params)
+}
+
+priv fn restore_db(mut slot: Option<bsqlite.Database>, move d: bsqlite.Database) needs { std.sys.Fs } {
+    match move std.mem.replace(mut slot, .Some(move d)) {
+        .Some(old) => bsqlite.Database.close(move old)
+        .None => {}
+    }
+}
+
+pub fn ScoreDb.empty() -> ScoreDb {
+    ScoreDb { db: .None, path: "" }
+}
+
+pub fn ScoreDb.open(path: str) -> ScoreDb needs { std.sys.Fs, std.sys.Clock } {
+    let opened = try bsqlite.Database.open_rw(path)
+    match move opened {
+        .Ok(d0) => {
+            let d = move d0
+            let wall = std.sys.Clock.wall()
+            d.set_clock_wall_ns(wall.ns)
+            d.set_busy_timeout(std.time.millis(3000))
+            if !init_schema(mut d) {
+                bsqlite.Database.close(move d)
+                return ScoreDb { db: .None, path: path.clone() }
+            }
+            ScoreDb { db: .Some(move d), path: path.clone() }
+        }
+        .Err(_) => ScoreDb { db: .None, path: path.clone() }
+    }
+}
+
+pub fn ScoreDb.close(move s: ScoreDb) needs { std.sys.Fs } {
+    let ScoreDb { db, .. } = move s
+    match move db {
+        .Some(d) => bsqlite.Database.close(move d)
+        .None => {}
+    }
+}
+
+pub fn ScoreDb.is_open(s: ScoreDb) -> bool {
+    s.db.is_some()
+}
+
+pub fn ScoreDb.load_last_alias(mut s: ScoreDb) -> str needs { std.sys.Fs } {
+    let prev = std.mem.replace(mut s.db, .None)
+    match move prev {
+        .None => ""
+        .Some(d0) => {
+            let d = move d0
+            let out: str = ""
+            if (try d.query("SELECT value FROM app_state WHERE key = 'last_alias';")) is .Ok(rs) {
+                if rs.cell(0, 0) is .Some(v) {
+                    out = sanitize_alias(val_to_str(v))
+                }
+            }
+            restore_db(mut s.db, move d)
+            out
+        }
+    }
+}
+
+pub fn ScoreDb.save_last_alias(mut s: ScoreDb, alias: str) -> bool needs { std.sys.Fs } {
+    let clean = sanitize_alias(alias)
+    if clean.is_empty() { return false }
+    let prev = std.mem.replace(mut s.db, .None)
+    match move prev {
+        .None => false
+        .Some(d0) => {
+            let d = move d0
+            let params: Vec<bsqlite.OwnedVal> = [text_param(clean)]
+            let ok = (try d.exec_params("INSERT OR REPLACE INTO app_state (key, value) VALUES ('last_alias', ?1);", params)).is_ok()
+            if ok {
+                touch_player(mut d, clean)
+            }
+            restore_db(mut s.db, move d)
+            ok
+        }
+    }
+}
+
+pub fn ScoreDb.record_run(
+    mut s: ScoreDb,
+    alias: str,
+    score: u32,
+    survival_time: f32,
+    difficulty: sandshot_game.Difficulty,
+    rocks_broken: u32,
+    kills: u32,
+    best_streak: u32,
+    distance_km: f32,
+    game_mode: sandshot_game.GameMode
+) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    let clean0 = sanitize_alias(alias)
+    let clean = if clean0.is_empty() { "Jugador" } else { clean0 }
+    let clamped_time = std.f64.max(0.0, survival_time.to_f64())
+    let clamped_km = std.f64.max(0.0, distance_km.to_f64())
+    let diff_int = difficulty.to_i32().to_i64()
+    let mode_int = game_mode.to_u32().to_i64()
+
+    let prev = std.mem.replace(mut s.db, .None)
+    match move prev {
+        .None => 0i64
+        .Some(d0) => {
+            let d = move d0
+            let wall = std.sys.Clock.wall()
+            d.set_clock_wall_ns(wall.ns)
+            let params: Vec<bsqlite.OwnedVal> = [
+                text_param(clean),
+                bsqlite.OwnedVal.Int(score.to_i64()),
+                bsqlite.OwnedVal.Real(clamped_time),
+                bsqlite.OwnedVal.Int(diff_int),
+                bsqlite.OwnedVal.Int(rocks_broken.to_i64()),
+                bsqlite.OwnedVal.Int(kills.to_i64()),
+                bsqlite.OwnedVal.Int(best_streak.to_i64()),
+                bsqlite.OwnedVal.Real(clamped_km),
+                bsqlite.OwnedVal.Int(mode_int),
+            ]
+            let sql = "INSERT INTO high_scores (alias, score, survival_time, difficulty, rocks_broken, kills, best_streak, distance_km, game_mode) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);"
+            let row_id: i64 = if (try d.exec_params(sql, params)).is_ok() {
+                let rid = d.last_insert_rowid()
+                touch_player(mut d, clean)
+                rid
+            } else {
+                0i64
+            }
+            restore_db(mut s.db, move d)
+            row_id
+        }
+    }
+}
+
+pub fn ScoreDb.update_run_alias(mut s: ScoreDb, run_id: i64, new_alias: str) -> bool needs { std.sys.Fs } {
+    if run_id <= 0i64 { return false }
+    let clean = sanitize_alias(new_alias)
+    if clean.is_empty() { return false }
+
+    let prev = std.mem.replace(mut s.db, .None)
+    match move prev {
+        .None => false
+        .Some(d0) => {
+            let d = move d0
+            let params: Vec<bsqlite.OwnedVal> = [text_param(clean), bsqlite.OwnedVal.Int(run_id)]
+            let updated = match (try d.exec_params("UPDATE high_scores SET alias = ?1 WHERE id = ?2;", params)) {
+                .Ok(changed) => {
+                    if changed > 0i64 {
+                        touch_player(mut d, clean)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .Err(_) => false
+            }
+            restore_db(mut s.db, move d)
+            updated
+        }
+    }
+}
+
+pub fn ScoreDb.top_scores(mut s: ScoreDb, limit: i32, difficulty_filter: i32, game_mode_filter: i32) -> Vec<ScoreEntry> needs { std.sys.Fs } {
+    if limit <= 0i32 { return [] }
+    let norm_diff: i64 = if difficulty_filter >= 0i32 && difficulty_filter < sandshot_game.DIFFICULTY_COUNT {
+        difficulty_filter.to_i64()
+    } else {
+        -1i64
+    }
+    let norm_mode: i64 = if game_mode_filter >= 0i32 && game_mode_filter <= 1i32 {
+        game_mode_filter.to_i64()
+    } else {
+        -1i64
+    }
+
+    let prev = std.mem.replace(mut s.db, .None)
+    match move prev {
+        .None => []
+        .Some(d0) => {
+            let d = move d0
+            let rows: Vec<ScoreEntry> = Vec.with_capacity(limit.to_u64())
+            let sql = "SELECT id, alias, score, survival_time, difficulty, rocks_broken, kills, best_streak, distance_km, game_mode, created_at FROM high_scores WHERE (?1 < 0 OR difficulty = ?1) AND (?2 < 0 OR game_mode = ?2) ORDER BY score DESC, survival_time DESC, id ASC LIMIT ?3;"
+            let params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.Int(norm_diff),
+                bsqlite.OwnedVal.Int(norm_mode),
+                bsqlite.OwnedVal.Int(limit.to_i64()),
+            ]
+            if (try d.query_params(sql, params)) is .Ok(rs) {
+                for r in 0u64..rs.len() {
+                    let id = if rs.cell(r, 0) is .Some(v) { val_to_i64(v) } else { 0i64 }
+                    let alias = if rs.cell(r, 1) is .Some(v) { val_to_str(v) } else { "" }
+                    let sc0 = if rs.cell(r, 2) is .Some(v) { val_to_i64(v) } else { 0i64 }
+                    let surv = if rs.cell(r, 3) is .Some(v) { std.f64.max(0.0, val_to_f64(v)).to_f32() } else { 0.0 }
+                    let diff_v = if rs.cell(r, 4) is .Some(v) { val_to_i64(v).to_i32() } else { 1i32 }
+                    let rocks0 = if rs.cell(r, 5) is .Some(v) { val_to_i64(v) } else { 0i64 }
+                    let kills0 = if rs.cell(r, 6) is .Some(v) { val_to_i64(v) } else { 0i64 }
+                    let streak0 = if rs.cell(r, 7) is .Some(v) { val_to_i64(v) } else { 0i64 }
+                    let dist = if rs.cell(r, 8) is .Some(v) { std.f64.max(0.0, val_to_f64(v)).to_f32() } else { 0.0 }
+                    let mode_v = if rs.cell(r, 9) is .Some(v) { val_to_i64(v).to_i32() } else { 0i32 }
+                    let created_at = if rs.cell(r, 10) is .Some(v) { val_to_str(v) } else { "" }
+
+                    rows.push(ScoreEntry {
+                        id
+                        alias
+                        score: if sc0 > 0i64 { sc0.to_u32() } else { 0u32 }
+                        survival_time: surv
+                        difficulty: sandshot_game.difficulty_from_i32(diff_v)
+                        game_mode: sandshot_game.game_mode_from_i32(mode_v)
+                        rocks_broken: if rocks0 > 0i64 { rocks0.to_u32() } else { 0u32 }
+                        kills: if kills0 > 0i64 { kills0.to_u32() } else { 0u32 }
+                        best_streak: if streak0 > 0i64 { streak0.to_u32() } else { 0u32 }
+                        distance_km: dist
+                        created_at
+                    })
+                }
+            }
+            restore_db(mut s.db, move d)
+            rows
+        }
+    }
+}
+
+pub fn ScoreDb.best_score(mut s: ScoreDb, difficulty_filter: i32, alias: str, game_mode_filter: i32) -> u32 needs { std.sys.Fs } {
+    let norm_diff: i64 = if difficulty_filter >= 0i32 && difficulty_filter < sandshot_game.DIFFICULTY_COUNT {
+        difficulty_filter.to_i64()
+    } else {
+        -1i64
+    }
+    let norm_mode: i64 = if game_mode_filter >= 0i32 && game_mode_filter <= 1i32 {
+        game_mode_filter.to_i64()
+    } else {
+        -1i64
+    }
+    let clean_alias = sanitize_alias(alias)
+    let filter_alias = !clean_alias.is_empty()
+
+    let prev = std.mem.replace(mut s.db, .None)
+    match move prev {
+        .None => 0u32
+        .Some(d0) => {
+            let d = move d0
+            let best: u32 = 0u32
+            if filter_alias {
+                let sql = "SELECT COALESCE(MAX(score), 0) FROM high_scores WHERE (?1 < 0 OR difficulty = ?1) AND (?2 < 0 OR game_mode = ?2) AND alias = ?3;"
+                let params: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.Int(norm_diff),
+                    bsqlite.OwnedVal.Int(norm_mode),
+                    text_param(clean_alias),
+                ]
+                if (try d.query_params(sql, params)) is .Ok(rs) {
+                    if rs.cell(0, 0) is .Some(v) {
+                        let n = val_to_i64(v)
+                        if n > 0i64 { best = n.to_u32() }
+                    }
+                }
+            } else {
+                let sql = "SELECT COALESCE(MAX(score), 0) FROM high_scores WHERE (?1 < 0 OR difficulty = ?1) AND (?2 < 0 OR game_mode = ?2);"
+                let params: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.Int(norm_diff),
+                    bsqlite.OwnedVal.Int(norm_mode),
+                ]
+                if (try d.query_params(sql, params)) is .Ok(rs) {
+                    if rs.cell(0, 0) is .Some(v) {
+                        let n = val_to_i64(v)
+                        if n > 0i64 { best = n.to_u32() }
+                    }
+                }
+            }
+            restore_db(mut s.db, move d)
+            best
+        }
+    }
+}
+
+pub fn ScoreDb.rank_of_run(mut s: ScoreDb, run_id: i64, difficulty_filter: i32, game_mode_filter: i32) -> i32 needs { std.sys.Fs } {
+    if run_id <= 0i64 { return 0i32 }
+    let norm_diff: i64 = if difficulty_filter >= 0i32 && difficulty_filter < sandshot_game.DIFFICULTY_COUNT {
+        difficulty_filter.to_i64()
+    } else {
+        -1i64
+    }
+    let norm_mode: i64 = if game_mode_filter >= 0i32 && game_mode_filter <= 1i32 {
+        game_mode_filter.to_i64()
+    } else {
+        -1i64
+    }
+
+    let prev = std.mem.replace(mut s.db, .None)
+    match move prev {
+        .None => 0i32
+        .Some(d0) => {
+            let d = move d0
+            let rank: i32 = 0i32
+            let target_sql = "SELECT score, survival_time FROM high_scores WHERE id = ?1 AND (?2 < 0 OR difficulty = ?2) AND (?3 < 0 OR game_mode = ?3);"
+            let t_params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.Int(run_id),
+                bsqlite.OwnedVal.Int(norm_diff),
+                bsqlite.OwnedVal.Int(norm_mode),
+            ]
+            if (try d.query_params(target_sql, t_params)) is .Ok(trs) {
+                if !trs.is_empty() {
+                    let t_score = if trs.cell(0, 0) is .Some(v) { val_to_i64(v) } else { 0i64 }
+                    let t_surv = if trs.cell(0, 1) is .Some(v) { val_to_f64(v) } else { 0.0 }
+                    let count_sql = "SELECT COUNT(*) FROM high_scores WHERE (?1 < 0 OR difficulty = ?1) AND (?2 < 0 OR game_mode = ?2) AND (score > ?3 OR (score = ?3 AND survival_time > ?4) OR (score = ?3 AND survival_time = ?4 AND id < ?5));"
+                    let c_params: Vec<bsqlite.OwnedVal> = [
+                        bsqlite.OwnedVal.Int(norm_diff),
+                        bsqlite.OwnedVal.Int(norm_mode),
+                        bsqlite.OwnedVal.Int(t_score),
+                        bsqlite.OwnedVal.Real(t_surv),
+                        bsqlite.OwnedVal.Int(run_id),
+                    ]
+                    if (try d.query_params(count_sql, c_params)) is .Ok(crs) {
+                        if crs.cell(0, 0) is .Some(v) {
+                            rank = (1i64 + val_to_i64(v)).to_i32()
+                        }
+                    }
+                }
+            }
+            restore_db(mut s.db, move d)
+            rank
+        }
+    }
+}
+
+pub fn ScoreDb.recent_aliases(mut s: ScoreDb, limit: i32) -> Vec<str> needs { std.sys.Fs } {
+    if limit <= 0i32 { return [] }
+    let prev = std.mem.replace(mut s.db, .None)
+    match move prev {
+        .None => []
+        .Some(d0) => {
+            let d = move d0
+            let out: Vec<str> = Vec.with_capacity(limit.to_u64())
+            let seen: Set<str> = Set.new()
+            let p_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(limit.to_i64())]
+            if (try d.query_params("SELECT alias FROM players ORDER BY last_used_seq DESC, alias ASC LIMIT ?1;", p_params)) is .Ok(rs) {
+                for r in 0u64..rs.len() {
+                    if rs.cell(r, 0) is .Some(v) {
+                        let a = sanitize_alias(val_to_str(v))
+                        if !a.is_empty() && !seen.contains(a) {
+                            seen.insert(a.clone())
+                            out.push(move a)
+                        }
+                    }
+                }
+            }
+            if out.len().to_i32() < limit {
+                if (try d.query("SELECT DISTINCT alias FROM high_scores ORDER BY alias ASC;")) is .Ok(rs) {
+                    for r in 0u64..rs.len() {
+                        if out.len().to_i32() >= limit { break }
+                        if rs.cell(r, 0) is .Some(v) {
+                            let a = sanitize_alias(val_to_str(v))
+                            if !a.is_empty() && !seen.contains(a) {
+                                seen.insert(a.clone())
+                                out.push(move a)
+                            }
+                        }
+                    }
+                }
+            }
+            restore_db(mut s.db, move d)
+            out
+        }
+    }
+}

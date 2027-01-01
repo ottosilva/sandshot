@@ -1,0 +1,10 @@
+Workspace {
+    members: [
+        "packages/game",
+        "packages/game_wasm",
+        "packages/sim",
+        "packages/core",
+        "packages/audio",
+        "packages/app",
+    ]
+}

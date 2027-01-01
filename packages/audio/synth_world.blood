@@ -1,0 +1,789 @@
+namespace sandshot_audio
+
+// ============================================================================
+// 26..37. REWARDS: COINS PENTATONIC ARC, PICKUPS, SHIELD BREAK, HEART, REVIVE
+// ============================================================================
+pub fn synth_coin_step(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.24)
+    let base: f32 = audio.sfx.HARMONIC_D5.to_f32()
+    let ph1_l: f32 = 0.0
+    let ph1_r: f32 = 0.0
+    let ph2: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        ph1_l += TWO_PI_F32 * (base * 2.0 * 0.998) / sr
+        ph1_r += TWO_PI_F32 * (base * 2.0 * 1.002) / sr
+        ph2 += TWO_PI_F32 * (base * 3.0) / sr
+        let env = std.f32.min(1.0, t / 0.0018) * std.f32.exp(-t * 16.5)
+        let clink = std.f32.sin(ph2 * 1.85) * std.f32.exp(-t * 95.0) * 0.30
+        buf[i * 2] = soft_sat((std.f32.sin(ph1_l) * 0.72 + std.f32.sin(ph2) * 0.28) * env + clink, 1.16)
+        buf[i * 2 + 1] = soft_sat((std.f32.sin(ph1_r) * 0.72 + std.f32.sin(ph2 + 0.3) * 0.28) * env + clink * 0.9, 1.16)
+    }
+    apply_tail_fade(mut buf, sr, 5.0)
+    normalize_stereo_peak(mut buf, 0.76)
+    buf
+}
+
+pub fn synth_coin_arc_jackpot(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.62)
+    let freqs: [f32; 5] = [1174.66, 1479.98, 1760.00, 2349.32, 2959.96]
+    let delays: [f32; 5] = [0.000, 0.032, 0.064, 0.098, 0.135]
+    let ph_l: [f32; 5] = [0.0; 5]
+    let ph_r: [f32; 5] = [0.0; 5]
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let s_l: f32 = 0.0
+        let s_r: f32 = 0.0
+        for k in 0u64..5u64 {
+            let lt = t - delays[k]
+            if lt < 0.0 { continue }
+            ph_l[k] += TWO_PI_F32 * (freqs[k] * 0.997) / sr
+            ph_r[k] += TWO_PI_F32 * (freqs[k] * 1.003) / sr
+            let dec: f32 = if k >= 3 { 5.2 } else { 9.0 }
+            let env = std.f32.min(1.0, lt / 0.002) * std.f32.exp(-lt * dec)
+            let odd_f = (k % 2).to_f32()
+            let pan_l = 0.75 + 0.50 * odd_f
+            let pan_r = 1.25 - 0.50 * odd_f
+            s_l += (std.f32.sin(ph_l[k]) + 0.28 * std.f32.sin(ph_l[k] * 2.0)) * env * 0.30 * pan_l
+            s_r += (std.f32.sin(ph_r[k]) + 0.28 * std.f32.sin(ph_r[k] * 2.0)) * env * 0.30 * pan_r
+        }
+        buf[i * 2] = soft_sat(s_l, 1.22)
+        buf[i * 2 + 1] = soft_sat(s_r, 1.22)
+    }
+    apply_tail_fade(mut buf, sr, 8.0)
+    normalize_stereo_peak(mut buf, 0.88)
+    buf
+}
+
+pub fn synth_pickup_spawn(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.18)
+    let rng = NoiseGen { state: 0x4455u32 }
+    let filt = SvfFilter {}
+    let ph: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let f = 520.0 + 540.0 * (1.0 - std.f32.exp(-t * 16.0))
+        ph += TWO_PI_F32 * f / sr
+        let env = std.f32.min(1.0, t / 0.015) * std.f32.exp(-t * 18.0)
+        let fl = filt.step(rng.next(), 2400.0, 2.0, sr)
+        let s = (std.f32.sin(ph) * 0.58 + fl.1 * 0.26) * env
+        buf[i * 2] = s
+        buf[i * 2 + 1] = s
+    }
+    apply_tail_fade(mut buf, sr, 5.0)
+    normalize_stereo_peak(mut buf, 0.44)
+    buf
+}
+
+pub fn synth_pickup_treasure(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.56)
+    let freqs: [f32; 4] = [1046.5, 1318.5, 1568.0, 2093.0]
+    let delays: [f32; 4] = [0.00, 0.042, 0.084, 0.130]
+    let ph_l: [f32; 4] = [0.0; 4]
+    let ph_r: [f32; 4] = [0.0; 4]
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let s_l: f32 = 0.0
+        let s_r: f32 = 0.0
+        for k in 0u64..4u64 {
+            let lt = t - delays[k]
+            if lt < 0.0 { continue }
+            ph_l[k] += TWO_PI_F32 * (freqs[k] * 0.9975) / sr
+            ph_r[k] += TWO_PI_F32 * (freqs[k] * 1.0025) / sr
+            let dec: f32 = if k == 3 { 5.8 } else { 9.2 }
+            let env = std.f32.min(1.0, lt / 0.0025) * std.f32.exp(-lt * dec)
+            s_l += (std.f32.sin(ph_l[k]) + 0.30 * std.f32.sin(ph_l[k] * 2.0)) * env * 0.34
+            s_r += (std.f32.sin(ph_r[k]) + 0.30 * std.f32.sin(ph_r[k] * 2.0)) * env * 0.34
+        }
+        buf[i * 2] = soft_sat(s_l, 1.22)
+        buf[i * 2 + 1] = soft_sat(s_r, 1.22)
+    }
+    apply_tail_fade(mut buf, sr, 8.0)
+    normalize_stereo_peak(mut buf, 0.86)
+    buf
+}
+
+pub fn synth_pickup_attack(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.50)
+    let rng_l = NoiseGen { state: 0xA419u32 }
+    let rng_r = NoiseGen { state: 0xA519u32 }
+    let filt_l = SvfFilter {}
+    let filt_r = SvfFilter {}
+    let ph_sub: f32 = 0.0
+    let ph1_l: f32 = 0.0
+    let ph1_r: f32 = 0.0
+    let ph2: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        ph_sub += TWO_PI_F32 * (68.0 + 185.0 * std.f32.exp(-t * 24.0)) / sr
+        let sub = std.f32.sin(ph_sub) * std.f32.exp(-t * 11.0) * 0.82
+
+        let f1 = 440.0 + 440.0 * (1.0 - std.f32.exp(-t * 14.0))
+        ph1_l += TWO_PI_F32 * (f1 * 0.9965) / sr
+        ph1_r += TWO_PI_F32 * (f1 * 1.0035) / sr
+        ph2 += TWO_PI_F32 * (f1 * 1.498) / sr
+        let chord_env = std.f32.min(1.0, t / 0.004) * std.f32.exp(-t * 6.8)
+        let c_l = (std.f32.sin(ph1_l) * 0.55 + std.f32.sin(ph2) * 0.42 + 0.22 * std.f32.sin(ph1_l * 2.0)) * chord_env
+        let c_r = (std.f32.sin(ph1_r) * 0.55 + std.f32.sin(ph2 + 0.35) * 0.42 + 0.22 * std.f32.sin(ph1_r * 2.0)) * chord_env
+
+        let fl = filt_l.step(rng_l.next(), 2400.0 * std.f32.exp(-t * 7.0) + 650.0, 1.8, sr)
+        let fr = filt_r.step(rng_r.next(), 2600.0 * std.f32.exp(-t * 7.0) + 650.0, 1.8, sr)
+        let sp_env = std.f32.exp(-t * 12.0) * 0.52
+        buf[i * 2] = soft_sat(sub + c_l * 0.85 + (fl.1 * 0.45 + fl.2 * 0.35) * sp_env, 1.32)
+        buf[i * 2 + 1] = soft_sat(sub + c_r * 0.85 + (fr.1 * 0.45 + fr.2 * 0.35) * sp_env, 1.32)
+    }
+    apply_tail_fade(mut buf, sr, 8.0)
+    normalize_stereo_peak(mut buf, 0.88)
+    buf
+}
+
+pub fn synth_pickup_control(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.58)
+    let rng_l = NoiseGen { state: 0xC020u32 }
+    let rng_r = NoiseGen { state: 0xC120u32 }
+    let filt_l = SvfFilter {}
+    let filt_r = SvfFilter {}
+    let freqs: [f32; 3] = [1174.66, 1760.0, 2349.32]
+    let ph_l: [f32; 3] = [0.0; 3]
+    let ph_r: [f32; 3] = [0.0; 3]
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let b_l: f32 = 0.0
+        let b_r: f32 = 0.0
+        for k in 0u64..3u64 {
+            let lt = t - k.to_f32() * 0.032
+            if lt < 0.0 { continue }
+            ph_l[k] += TWO_PI_F32 * (freqs[k] * 0.997) / sr
+            ph_r[k] += TWO_PI_F32 * (freqs[k] * 1.003) / sr
+            let env = std.f32.min(1.0, lt / 0.004) * std.f32.exp(-lt * (5.2 + k.to_f32() * 1.4))
+            b_l += (std.f32.sin(ph_l[k]) + 0.25 * std.f32.sin(ph_l[k] * 2.756)) * env * 0.38
+            b_r += (std.f32.sin(ph_r[k]) + 0.25 * std.f32.sin(ph_r[k] * 2.756)) * env * 0.38
+        }
+        let fl = filt_l.step(rng_l.next(), 3600.0 + 1200.0 * std.f32.exp(-t * 6.0), 2.2, sr)
+        let fr = filt_r.step(rng_r.next(), 3800.0 + 1100.0 * std.f32.exp(-t * 6.0), 2.2, sr)
+        let fr_env = std.f32.min(1.0, t / 0.015) * std.f32.exp(-t * 8.0) * 0.38
+        buf[i * 2] = soft_sat(b_l + fl.2 * fr_env, 1.18)
+        buf[i * 2 + 1] = soft_sat(b_r + fr.2 * fr_env, 1.18)
+    }
+    apply_tail_fade(mut buf, sr, 8.0)
+    normalize_stereo_peak(mut buf, 0.84)
+    buf
+}
+
+pub fn synth_pickup_tempo(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.56)
+    let rng_l = NoiseGen { state: 0xE721u32 }
+    let rng_r = NoiseGen { state: 0xE821u32 }
+    let filt_l = SvfFilter {}
+    let filt_r = SvfFilter {}
+    let freqs: [f32; 4] = [783.99, 987.77, 1174.66, 1567.98]
+    let ph_l: [f32; 4] = [0.0; 4]
+    let ph_r: [f32; 4] = [0.0; 4]
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let a_l: f32 = 0.0
+        let a_r: f32 = 0.0
+        for k in 0u64..4u64 {
+            let lt = t - k.to_f32() * 0.036
+            if lt < 0.0 { continue }
+            ph_l[k] += TWO_PI_F32 * (freqs[k] * 0.9975) / sr
+            ph_r[k] += TWO_PI_F32 * (freqs[k] * 1.0025) / sr
+            let dec: f32 = if k == 3 { 5.6 } else { 10.5 }
+            let env = std.f32.min(1.0, lt / 0.003) * std.f32.exp(-lt * dec)
+            a_l += (std.f32.sin(ph_l[k]) + 0.30 * std.f32.sin(ph_l[k] * 2.0)) * env * 0.36
+            a_r += (std.f32.sin(ph_r[k]) + 0.30 * std.f32.sin(ph_r[k] * 2.0)) * env * 0.36
+        }
+        let cut = 900.0 + 3200.0 * (1.0 - std.f32.exp(-t * 9.0))
+        let fl = filt_l.step(rng_l.next(), cut, 2.0, sr)
+        let fr = filt_r.step(rng_r.next(), cut * 1.05, 2.0, sr)
+        let sw_env = std.f32.min(1.0, t / 0.01) * std.f32.exp(-t * 7.5) * 0.52
+        buf[i * 2] = soft_sat(a_l + fl.1 * sw_env, 1.24)
+        buf[i * 2 + 1] = soft_sat(a_r + fr.1 * sw_env, 1.24)
+    }
+    apply_tail_fade(mut buf, sr, 8.0)
+    normalize_stereo_peak(mut buf, 0.86)
+    buf
+}
+
+pub fn synth_buff_expire(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.20)
+    let notes: [f32; 2] = [739.99, 587.33]
+    let del: [f32; 2] = [0.0, 0.055]
+    let ph: [f32; 2] = [0.0; 2]
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let s: f32 = 0.0
+        for k in 0u64..2u64 {
+            let lt = t - del[k]
+            if lt < 0.0 { continue }
+            ph[k] += TWO_PI_F32 * notes[k] / sr
+            s += std.f32.sin(ph[k]) * std.f32.min(1.0, lt / 0.004) * std.f32.exp(-lt * 18.0) * 0.5
+        }
+        buf[i * 2] = s
+        buf[i * 2 + 1] = s
+    }
+    apply_tail_fade(mut buf, sr, 5.0)
+    normalize_stereo_peak(mut buf, 0.36)
+    buf
+}
+
+pub fn synth_shield_break(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.44)
+    let rng_l = NoiseGen { state: 0x0005_81E1u32 }
+    let rng_r = NoiseGen { state: 0x0005_82E2u32 }
+    let filt_gl = SvfFilter {}
+    let filt_gr = SvfFilter {}
+    let filt_body = SvfFilter {}
+    let ph_sub: f32 = 0.0
+    let shard_freqs: [f32; 6] = [1680.0, 2245.0, 2910.0, 3520.0, 4190.0, 5120.0]
+    let shard_delay: [f32; 6] = [0.000, 0.006, 0.015, 0.022, 0.034, 0.048]
+    let s_ph: [f32; 6] = [0.0; 6]
+
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let n_l = rng_l.next()
+        let n_r = rng_r.next()
+
+        ph_sub += TWO_PI_F32 * (58.0 + 135.0 * std.f32.exp(-t * 28.0)) / sr
+        let body = std.f32.sin(ph_sub) * std.f32.exp(-t * 14.0) * 0.92
+
+        let glass_l: f32 = 0.0
+        let glass_r: f32 = 0.0
+        for k in 0u64..6u64 {
+            let lt = t - shard_delay[k]
+            if lt < 0.0 { continue }
+            s_ph[k] += TWO_PI_F32 * shard_freqs[k] / sr
+            let env = std.f32.min(1.0, lt / 0.0012) * std.f32.exp(-lt * (14.0 + k.to_f32() * 2.2))
+            let w_l: f32 = 0.24 * (if (k % 2) == 0 { 1.15 } else { 0.72 })
+            let w_r: f32 = 0.24 * (if (k % 2) == 0 { 0.72 } else { 1.15 })
+            let tone = std.f32.sin(s_ph[k]) + 0.35 * std.f32.sin(s_ph[k] * 1.414)
+            glass_l += tone * env * w_l
+            glass_r += tone * env * w_r
+        }
+
+        let gl = filt_gl.step(n_l, 3800.0 + 2200.0 * std.f32.exp(-t * 18.0), 2.4, sr)
+        let gr = filt_gr.step(n_r, 4100.0 + 2000.0 * std.f32.exp(-t * 18.0), 2.4, sr)
+        let fb = filt_body.step(n_l, 420.0 + 680.0 * std.f32.exp(-t * 16.0), 1.3, sr)
+
+        let crack_l = (gl.1 * 0.75 + gl.2 * 0.72) * std.f32.exp(-t * 24.0)
+        let crack_r = (gr.1 * 0.75 + gr.2 * 0.72) * std.f32.exp(-t * 24.0)
+        let air = fb.0 * std.f32.exp(-t * 12.0) * 0.65
+
+        buf[i * 2] = soft_sat(body + air + glass_l * 1.15 + crack_l * 0.88, 1.38)
+        buf[i * 2 + 1] = soft_sat(body + air + glass_r * 1.15 + crack_r * 0.88, 1.38)
+    }
+    apply_tail_fade(mut buf, sr, 8.0)
+    normalize_stereo_peak(mut buf, 0.92)
+    buf
+}
+
+pub fn synth_heart_spawn(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.56)
+    let notes: [f32; 3] = [587.33, 880.00, 1174.66]
+    let starts: [f32; 3] = [0.0, 0.068, 0.140]
+    let ph_l: [f32; 3] = [0.0; 3]
+    let ph_r: [f32; 3] = [0.0; 3]
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let s_l: f32 = 0.0
+        let s_r: f32 = 0.0
+        for k in 0u64..3u64 {
+            let lt = t - starts[k]
+            if lt < 0.0 { continue }
+            ph_l[k] += TWO_PI_F32 * (notes[k] * 0.997) / sr
+            ph_r[k] += TWO_PI_F32 * (notes[k] * 1.003) / sr
+            let dec: f32 = if k == 2 { 5.6 } else { 8.2 }
+            let env = std.f32.min(1.0, lt / 0.003) * std.f32.exp(-lt * dec)
+            s_l += (std.f32.sin(ph_l[k]) * 0.68 + std.f32.sin(ph_l[k] * 2.0) * 0.24 + std.f32.sin(ph_l[k] * 3.0) * 0.10) * env * 0.48
+            s_r += (std.f32.sin(ph_r[k]) * 0.68 + std.f32.sin(ph_r[k] * 2.0) * 0.24 + std.f32.sin(ph_r[k] * 3.0) * 0.10) * env * 0.48
+        }
+        buf[i * 2] = soft_sat(s_l, 1.15)
+        buf[i * 2 + 1] = soft_sat(s_r, 1.15)
+    }
+    apply_tail_fade(mut buf, sr, 8.0)
+    normalize_stereo_peak(mut buf, 0.84)
+    buf
+}
+
+pub fn synth_heart_pickup(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(1.18)
+    let rng_l = NoiseGen { state: 0x8E0Eu32 }
+    let rng_r = NoiseGen { state: 0x8F0Eu32 }
+    let filt_air_l = SvfFilter {}
+    let filt_air_r = SvfFilter {}
+
+    let arp_notes: [f32; 5] = [587.33, 739.99, 880.00, 1174.66, 1479.98]
+    let arp_starts: [f32; 5] = [0.000, 0.044, 0.088, 0.136, 0.192]
+    let arp_ph_l: [f32; 5] = [0.0; 5]
+    let arp_ph_r: [f32; 5] = [0.0; 5]
+
+    let pad_freqs: [f32; 6] = [146.83, 220.00, 293.66, 369.99, 440.00, 587.33]
+    let pad_ph_a: [f32; 6] = [0.0; 6]
+    let pad_ph_b: [f32; 6] = [0.0; 6]
+
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let arp_l: f32 = 0.0
+        let arp_r: f32 = 0.0
+        for k in 0u64..5u64 {
+            let lt = t - arp_starts[k]
+            if lt < 0.0 { continue }
+            arp_ph_l[k] += TWO_PI_F32 * (arp_notes[k] * 0.9975) / sr
+            arp_ph_r[k] += TWO_PI_F32 * (arp_notes[k] * 1.0025) / sr
+            let dec: f32 = if k == 4 { 3.4 } else { 5.4 }
+            let env = std.f32.min(1.0, lt / 0.003) * std.f32.exp(-lt * dec)
+            let w: f32 = if k == 4 { 0.50 } else { 0.35 }
+            let odd_f = (k % 2).to_f32()
+            let pan_l = 0.72 + 0.56 * odd_f
+            let pan_r = 1.28 - 0.56 * odd_f
+            arp_l += (std.f32.sin(arp_ph_l[k]) * 0.62 + std.f32.sin(arp_ph_l[k] * 2.0) * 0.26 + std.f32.sin(arp_ph_l[k] * 3.0) * 0.12) * env * w * pan_l
+            arp_r += (std.f32.sin(arp_ph_r[k]) * 0.62 + std.f32.sin(arp_ph_r[k] * 2.0) * 0.26 + std.f32.sin(arp_ph_r[k] * 3.0) * 0.12) * env * w * pan_r
+        }
+
+        let swell_attack = std.f32.min(1.0, t / 0.13)
+        let swell_tail = std.f32.exp(-std.f32.max(0.0, t - 0.24) * 2.55)
+        let pad_env = swell_attack * swell_tail
+        let pad_l: f32 = 0.0
+        let pad_r: f32 = 0.0
+        for k in 0u64..6u64 {
+            pad_ph_a[k] += TWO_PI_F32 * (pad_freqs[k] * 0.9965) / sr
+            pad_ph_b[k] += TWO_PI_F32 * (pad_freqs[k] * 1.0035) / sr
+            let v_l = std.f32.sin(pad_ph_a[k]) * 0.72 + std.f32.sin(pad_ph_b[k]) * 0.28 + 0.20 * std.f32.sin(pad_ph_a[k] * 2.0) * swell_attack
+            let v_r = std.f32.sin(pad_ph_b[k]) * 0.72 + std.f32.sin(pad_ph_a[k]) * 0.28 + 0.20 * std.f32.sin(pad_ph_b[k] * 2.0) * swell_attack
+            let weight: f32 = if k == 0 { 0.32 } else if k == 5 { 0.22 } else { 0.25 }
+            pad_l += v_l * weight
+            pad_r += v_r * weight
+        }
+
+        let al = filt_air_l.step(rng_l.next(), 3400.0 + 2200.0 * swell_attack, 1.8, sr)
+        let ar = filt_air_r.step(rng_r.next(), 3600.0 + 2000.0 * swell_attack, 1.8, sr)
+        let halo_env = std.f32.min(1.0, t / 0.05) * std.f32.exp(-t * 3.6) * 0.22
+
+        buf[i * 2] = soft_sat(arp_l + pad_l * pad_env * 0.65 + (al.1 * 0.55 + al.2 * 0.35) * halo_env, 1.24)
+        buf[i * 2 + 1] = soft_sat(arp_r + pad_r * pad_env * 0.65 + (ar.1 * 0.55 + ar.2 * 0.35) * halo_env, 1.24)
+    }
+    apply_tail_fade(mut buf, sr, 12.0)
+    normalize_stereo_peak(mut buf, 0.94)
+    buf
+}
+
+pub fn synth_revive_explosion(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.95)
+    let rng_l = NoiseGen { state: 0x6C0Cu32 }
+    let rng_r = NoiseGen { state: 0x6D0Cu32 }
+    let filt_thunder = SvfFilter {}
+    let filt_zap_l = SvfFilter {}
+    let filt_zap_r = SvfFilter {}
+    let ph_sub: f32 = 0.0
+    let ph_buzz: f32 = 0.0
+    let ph_c1: f32 = 0.0
+    let ph_c2: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let n_l = rng_l.next()
+        let n_r = rng_r.next()
+
+        ph_sub += TWO_PI_F32 * (30.0 + 145.0 * std.f32.exp(-t * 13.0)) / sr
+        let sub = std.f32.sin(ph_sub) * std.f32.exp(-t * 3.4) * 1.32
+
+        ph_buzz += TWO_PI_F32 * (120.0 + 380.0 * std.f32.exp(-t * 6.0)) / sr
+        let arc: f32 = (if std.f32.sin(ph_buzz) > 0.0 { 1.0 } else { -1.0 }) * 0.34
+
+        let ft = filt_thunder.step(n_l, 220.0 + 850.0 * std.f32.exp(-t * 6.0), 1.1, sr)
+        let zl = filt_zap_l.step(n_l + arc * 0.45, 2600.0 + 2400.0 * std.f32.sin(t * 75.0), 2.4, sr)
+        let zr = filt_zap_r.step(n_r + arc * 0.45, 2750.0 + 2250.0 * std.f32.cos(t * 71.0), 2.4, sr)
+
+        let crackle_gate: f32 = if std.f32.abs(std.f32.sin(t * 62.0 + n_l * 2.5)) > 0.52 { 1.35 } else { 0.35 }
+        let thunder = ft.0 * std.f32.exp(-t * 3.8) * 1.12
+        let light_l = (zl.1 * 0.85 + zl.2 * 0.55) * crackle_gate * std.f32.exp(-t * 4.4)
+        let light_r = (zr.1 * 0.85 + zr.2 * 0.55) * crackle_gate * std.f32.exp(-t * 4.4)
+
+        ph_c1 += TWO_PI_F32 * 440.0 / sr
+        ph_c2 += TWO_PI_F32 * 659.25 / sr
+        let chord_env = std.f32.min(1.0, t / 0.03) * std.f32.exp(-t * 4.0)
+        let chord = (std.f32.sin(ph_c1) * 0.40 + std.f32.sin(ph_c2) * 0.32) * chord_env
+
+        buf[i * 2] = soft_sat(sub + thunder + light_l + chord, 1.56)
+        buf[i * 2 + 1] = soft_sat(sub + thunder + light_r + chord, 1.56)
+    }
+    apply_tail_fade(mut buf, sr, 10.0)
+    normalize_stereo_peak(mut buf, 0.96)
+    buf
+}
+
+// ============================================================================
+// 38..45. MOVEMENT, WATER STEP, DEFEAT, UI & BALATRO GAME OVER TALLY
+// ============================================================================
+pub fn synth_move_click(sr: f32, variant: u64) -> Vec<f32> {
+    let buf = make_stereo_buf(0.040)
+    let ph: f32 = 0.0
+    let base_f: [f32; 4] = [400.0, 445.0, 380.0, 470.0]
+    let bf = base_f[variant % 4]
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let f = bf + 220.0 * std.f32.exp(-t * 95.0)
+        ph += TWO_PI_F32 * f / sr
+        let env = std.f32.min(1.0, t / 0.0018) * std.f32.exp(-t * 92.0)
+        let s = std.f32.sin(ph) * env * 0.42
+        buf[i * 2] = s
+        buf[i * 2 + 1] = s
+    }
+    apply_tail_fade(mut buf, sr, 2.0)
+    normalize_stereo_peak(mut buf, 0.22)
+    buf
+}
+
+pub fn synth_stop_brake(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.075)
+    let rng = NoiseGen { state: 0x570Bu32 }
+    let filt = SvfFilter {}
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let fl = filt.step(rng.next(), 1600.0 * std.f32.exp(-t * 28.0) + 420.0, 1.8, sr)
+        let s = fl.1 * std.f32.min(1.0, t / 0.004) * std.f32.exp(-t * 48.0) * 0.55
+        buf[i * 2] = s
+        buf[i * 2 + 1] = s
+    }
+    apply_tail_fade(mut buf, sr, 3.0)
+    normalize_stereo_peak(mut buf, 0.26)
+    buf
+}
+
+pub fn synth_water_step(sr: f32, variant: u64) -> Vec<f32> {
+    let buf = make_stereo_buf(0.115)
+    let rng = NoiseGen { state: 0x3A70u32 + variant.to_u32() * 389u32 }
+    let filt = SvfFilter {}
+    let ph: f32 = 0.0
+    let f0 = 360.0 + variant.to_f32() * 45.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        ph += TWO_PI_F32 * (f0 + 420.0 * (1.0 - std.f32.exp(-t * 36.0))) / sr
+        let bloop = std.f32.sin(ph) * std.f32.min(1.0, t / 0.004) * std.f32.exp(-t * 38.0) * 0.35
+        let fl = filt.step(rng.next(), 1800.0 + 1600.0 * std.f32.exp(-t * 18.0), 1.6, sr)
+        let splash = fl.1 * std.f32.min(1.0, t / 0.005) * std.f32.exp(-t * 28.0) * 0.65
+        let s = soft_sat(bloop + splash, 1.15)
+        buf[i * 2] = s
+        buf[i * 2 + 1] = s * 0.92
+    }
+    apply_tail_fade(mut buf, sr, 4.0)
+    normalize_stereo_peak(mut buf, 0.30)
+    buf
+}
+
+pub fn synth_player_defeated(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.72)
+    let rng_l = NoiseGen { state: 0x2808u32 }
+    let rng_r = NoiseGen { state: 0x2908u32 }
+    let filt_l = SvfFilter {}
+    let filt_r = SvfFilter {}
+    let ph1: f32 = 0.0
+    let ph2: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let f1 = 36.0 + 115.0 * std.f32.exp(-t * 5.2)
+        let f2 = 54.0 + 145.0 * std.f32.exp(-t * 6.5)
+        ph1 += TWO_PI_F32 * f1 / sr
+        ph2 += TWO_PI_F32 * f2 / sr
+        let bass = (std.f32.sin(ph1) * 0.72 + std.f32.sin(ph2) * 0.45) * std.f32.exp(-t * 3.8)
+        let cut = 520.0 * std.f32.exp(-t * 4.5) + 75.0
+        let fl = filt_l.step(rng_l.next(), cut, 1.2, sr)
+        let fr = filt_r.step(rng_r.next(), cut * 1.05, 1.2, sr)
+        let slam_env = std.f32.exp(-t * 6.5) * 0.88
+        buf[i * 2] = soft_sat(bass + fl.0 * slam_env, 1.48)
+        buf[i * 2 + 1] = soft_sat(bass + fr.0 * slam_env, 1.48)
+    }
+    apply_tail_fade(mut buf, sr, 10.0)
+    normalize_stereo_peak(mut buf, 0.90)
+    buf
+}
+
+pub fn synth_ui_hover(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.022)
+    let ph: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        ph += TWO_PI_F32 * 1320.0 / sr
+        let s = std.f32.sin(ph) * std.f32.min(1.0, t / 0.0015) * std.f32.exp(-t * 170.0)
+        buf[i * 2] = s
+        buf[i * 2 + 1] = s
+    }
+    normalize_stereo_peak(mut buf, 0.14)
+    buf
+}
+
+pub fn synth_ui_click(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.055)
+    let ph1: f32 = 0.0
+    let ph2: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        ph1 += TWO_PI_F32 * (540.0 + 420.0 * std.f32.exp(-t * 110.0)) / sr
+        ph2 += TWO_PI_F32 * 1760.0 / sr
+        let body = std.f32.sin(ph1) * std.f32.exp(-t * 75.0) * 0.65
+        let glint = std.f32.sin(ph2) * std.f32.exp(-t * 62.0) * 0.30
+        let s = (body + glint) * std.f32.min(1.0, t / 0.0012)
+        buf[i * 2] = s
+        buf[i * 2 + 1] = s
+    }
+    apply_tail_fade(mut buf, sr, 2.0)
+    normalize_stereo_peak(mut buf, 0.34)
+    buf
+}
+
+pub fn synth_score_tally_tick(sr: f32, variant: u64) -> Vec<f32> {
+    let buf = make_stereo_buf(0.048)
+    let ph: f32 = 0.0
+    let f = 660.0 + variant.to_f32() * 16.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        ph += TWO_PI_F32 * f / sr
+        let env = std.f32.min(1.0, t / 0.001) * std.f32.exp(-t * 82.0)
+        let s = (std.f32.sin(ph) * 0.72 + std.f32.sin(ph * 2.0) * 0.28) * env
+        buf[i * 2] = s
+        buf[i * 2 + 1] = s
+    }
+    apply_tail_fade(mut buf, sr, 2.0)
+    normalize_stereo_peak(mut buf, 0.44)
+    buf
+}
+
+pub fn synth_new_record_fanfare(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.88)
+    let notes: [f32; 5] = [587.33, 739.99, 880.00, 1174.66, 1760.00]
+    let del: [f32; 5] = [0.000, 0.055, 0.110, 0.170, 0.245]
+    let ph_l: [f32; 5] = [0.0; 5]
+    let ph_r: [f32; 5] = [0.0; 5]
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let s_l: f32 = 0.0
+        let s_r: f32 = 0.0
+        for k in 0u64..5u64 {
+            let lt = t - del[k]
+            if lt < 0.0 { continue }
+            ph_l[k] += TWO_PI_F32 * (notes[k] * 0.997) / sr
+            ph_r[k] += TWO_PI_F32 * (notes[k] * 1.003) / sr
+            let dec: f32 = if k >= 3 { 3.8 } else { 7.0 }
+            let env = std.f32.min(1.0, lt / 0.003) * std.f32.exp(-lt * dec)
+            s_l += (std.f32.sin(ph_l[k]) * 0.65 + std.f32.sin(ph_l[k] * 2.0) * 0.25) * env * 0.34
+            s_r += (std.f32.sin(ph_r[k]) * 0.65 + std.f32.sin(ph_r[k] * 2.0) * 0.25) * env * 0.34
+        }
+        buf[i * 2] = soft_sat(s_l, 1.2)
+        buf[i * 2 + 1] = soft_sat(s_r, 1.2)
+    }
+    apply_tail_fade(mut buf, sr, 10.0)
+    normalize_stereo_peak(mut buf, 0.88)
+    buf
+}
+
+// ============================================================================
+// 46..51. BOSS ENCOUNTERS & CASTIGO [F]
+// ============================================================================
+pub fn synth_boss_spawn(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(1.15)
+    let rng_l = NoiseGen { state: 0xB055u32 }
+    let rng_r = NoiseGen { state: 0xB059u32 }
+    let filt_l = SvfFilter {}
+    let filt_r = SvfFilter {}
+    let ph1_l: f32 = 0.0
+    let ph1_r: f32 = 0.0
+    let ph2: f32 = 0.0
+    let ph3: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let env = std.f32.min(1.0, t / 0.09) * std.f32.exp(-std.f32.max(0.0, t - 0.35) * 2.6)
+        let f1 = 73.42 * (1.0 - 0.06 * std.f32.min(1.0, t * 1.4))
+        ph1_l += TWO_PI_F32 * (f1 * 0.997) / sr
+        ph1_r += TWO_PI_F32 * (f1 * 1.003) / sr
+        ph2 += TWO_PI_F32 * (f1 * 1.498) / sr
+        ph3 += TWO_PI_F32 * (f1 * 2.004) / sr
+        let brass_l = (std.f32.tanh(std.f32.sin(ph1_l) * 2.4) * 0.55 + std.f32.tanh(std.f32.sin(ph2) * 1.9) * 0.32 + std.f32.sin(ph3) * 0.25) * env
+        let brass_r = (std.f32.tanh(std.f32.sin(ph1_r) * 2.4) * 0.55 + std.f32.tanh(std.f32.sin(ph2 + 0.3) * 1.9) * 0.32 + std.f32.sin(ph3 - 0.2) * 0.25) * env
+        let fl = filt_l.step(rng_l.next(), 240.0 + 420.0 * env, 1.1, sr)
+        let fr = filt_r.step(rng_r.next(), 260.0 + 400.0 * env, 1.1, sr)
+        buf[i * 2] = soft_sat(brass_l + fl.0 * env * 0.55, 1.45)
+        buf[i * 2 + 1] = soft_sat(brass_r + fr.0 * env * 0.55, 1.45)
+    }
+    apply_tail_fade(mut buf, sr, 12.0)
+    normalize_stereo_peak(mut buf, 0.94)
+    buf
+}
+
+pub fn synth_boss_telegraph(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.42)
+    let rng = NoiseGen { state: 0xB056u32 }
+    let filt = SvfFilter {}
+    let ph_l: f32 = 0.0
+    let ph_r: f32 = 0.0
+    let ph2: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let u = t / 0.42
+        let f = 260.0 + 680.0 * u * u
+        ph_l += TWO_PI_F32 * (f * 0.997) / sr
+        ph_r += TWO_PI_F32 * (f * 1.003) / sr
+        ph2 += TWO_PI_F32 * (f * 1.5) / sr
+        let env = std.f32.min(1.0, t / 0.04) * std.f32.min(1.0, (0.42 - t) / 0.06)
+        let fl = filt.step(rng.next(), 800.0 + 2200.0 * u, 2.6, sr)
+        buf[i * 2] = soft_sat((std.f32.sin(ph_l) * 0.52 + std.f32.sin(ph2) * 0.28 + fl.1 * 0.35) * env, 1.25)
+        buf[i * 2 + 1] = soft_sat((std.f32.sin(ph_r) * 0.52 + std.f32.sin(ph2 + 0.35) * 0.28 + fl.1 * 0.35) * env, 1.25)
+    }
+    apply_tail_fade(mut buf, sr, 6.0)
+    normalize_stereo_peak(mut buf, 0.72)
+    buf
+}
+
+pub fn synth_boss_attack(sr: f32, variant: u64) -> Vec<f32> {
+    let buf = make_stereo_buf(0.36)
+    let rng_l = NoiseGen { state: 0xB057u32 + variant.to_u32() * 431u32 }
+    let rng_r = NoiseGen { state: 0xB157u32 + variant.to_u32() * 557u32 }
+    let filt_l = SvfFilter {}
+    let filt_r = SvfFilter {}
+    let ph: f32 = 0.0
+    let f_start = 180.0 + variant.to_f32() * 18.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let f = 46.0 + f_start * std.f32.exp(-t * 24.0)
+        ph += TWO_PI_F32 * f / sr
+        let punch = std.f32.sin(ph) * std.f32.exp(-t * 11.5) * 1.15
+        let cut = 1800.0 * std.f32.exp(-t * 9.0) + 320.0
+        let fl = filt_l.step(rng_l.next(), cut, 1.7, sr)
+        let fr = filt_r.step(rng_r.next(), cut * 1.05, 1.7, sr)
+        let env = std.f32.exp(-t * 10.0)
+        buf[i * 2] = soft_sat(punch + (fl.0 * 0.70 + fl.1 * 0.65 + fl.2 * 0.35) * env, 1.50)
+        buf[i * 2 + 1] = soft_sat(punch + (fr.0 * 0.70 + fr.1 * 0.65 + fr.2 * 0.35) * env, 1.50)
+    }
+    apply_tail_fade(mut buf, sr, 6.0)
+    normalize_stereo_peak(mut buf, 0.90)
+    buf
+}
+
+pub fn synth_boss_barrier_clang(sr: f32, variant: u64) -> Vec<f32> {
+    let buf = make_stereo_buf(0.18)
+    let rng = NoiseGen { state: 0xBA11u32 + variant.to_u32() * 317u32 }
+    let filt = SvfFilter {}
+    let ph1: f32 = 0.0
+    let ph2: f32 = 0.0
+    let ph_sub: f32 = 0.0
+    let base = 1120.0 + variant.to_f32() * 75.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        ph_sub += TWO_PI_F32 * (140.0 + 180.0 * std.f32.exp(-t * 50.0)) / sr
+        ph1 += TWO_PI_F32 * base / sr
+        ph2 += TWO_PI_F32 * (base * 1.414) / sr
+        let clang = (std.f32.sin(ph1) * 0.55 + std.f32.sin(ph2) * 0.42) * std.f32.exp(-t * 26.0)
+        let thud = std.f32.sin(ph_sub) * std.f32.exp(-t * 36.0) * 0.58
+        let fl = filt.step(rng.next(), 2400.0, 2.5, sr)
+        let s = soft_sat(thud + clang * 0.85 + fl.1 * std.f32.exp(-t * 45.0) * 0.45, 1.3)
+        buf[i * 2] = s
+        buf[i * 2 + 1] = s * 0.94
+    }
+    apply_tail_fade(mut buf, sr, 4.0)
+    normalize_stereo_peak(mut buf, 0.72)
+    buf
+}
+
+pub fn synth_castigo_smite(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(0.98)
+    let rng_l = NoiseGen { state: 0xC457u32 }
+    let rng_r = NoiseGen { state: 0xC459u32 }
+    let filt_cl = SvfFilter {}
+    let filt_cr = SvfFilter {}
+    let filt_sub = SvfFilter {}
+    let ph_sub: f32 = 0.0
+    let ph_b1_l: f32 = 0.0
+    let ph_b1_r: f32 = 0.0
+    let ph_b2: f32 = 0.0
+    let ph_b3: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        let n_l = rng_l.next()
+        let n_r = rng_r.next()
+        let cl = filt_cl.step(n_l, 2800.0 + 3400.0 * std.f32.exp(-t * 18.0), 1.6, sr)
+        let cr = filt_cr.step(n_r, 3000.0 + 3200.0 * std.f32.exp(-t * 18.0), 1.6, sr)
+        let fs = filt_sub.step(n_l, 210.0 + 780.0 * std.f32.exp(-t * 9.0), 1.0, sr)
+        let crack_l = (cl.2 * 0.90 + cl.1 * 0.80) * std.f32.exp(-t * 18.0)
+        let crack_r = (cr.2 * 0.90 + cr.1 * 0.80) * std.f32.exp(-t * 18.0)
+        let rumble = fs.0 * std.f32.exp(-t * 3.8) * 1.15
+
+        ph_sub += TWO_PI_F32 * (30.0 + 195.0 * std.f32.exp(-t * 18.0)) / sr
+        let sub = (std.f32.sin(ph_sub) * 1.32 + std.f32.sin(ph_sub * 2.0) * 0.30) * std.f32.exp(-t * 4.2)
+
+        ph_b1_l += TWO_PI_F32 * (880.0 * 0.9965) / sr
+        ph_b1_r += TWO_PI_F32 * (880.0 * 1.0035) / sr
+        ph_b2 += TWO_PI_F32 * 1318.5 / sr
+        ph_b3 += TWO_PI_F32 * 1760.0 / sr
+        let bell_env = std.f32.min(1.0, t / 0.002) * std.f32.exp(-t * 5.0)
+        let bell_l = (std.f32.sin(ph_b1_l) * 0.50 + std.f32.sin(ph_b2) * 0.36 + std.f32.sin(ph_b3) * 0.24) * bell_env
+        let bell_r = (std.f32.sin(ph_b1_r) * 0.50 + std.f32.sin(ph_b2 + 0.35) * 0.36 + std.f32.sin(ph_b3 - 0.3) * 0.24) * bell_env
+
+        buf[i * 2] = soft_sat(sub + rumble + crack_l * 1.15 + bell_l * 0.96, 1.62)
+        buf[i * 2 + 1] = soft_sat(sub + rumble + crack_r * 1.15 + bell_r * 0.96, 1.62)
+    }
+    apply_tail_fade(mut buf, sr, 12.0)
+    normalize_stereo_peak(mut buf, 0.98)
+    buf
+}
+
+pub fn synth_boss_defeated(sr: f32) -> Vec<f32> {
+    let buf = make_stereo_buf(1.45)
+    let rng_l = NoiseGen { state: 0xB05Du32 }
+    let rng_r = NoiseGen { state: 0xB05Fu32 }
+    let filt_l = SvfFilter {}
+    let filt_r = SvfFilter {}
+    let notes: [f32; 5] = [293.66, 440.00, 587.33, 739.99, 880.00]
+    let ph_l: [f32; 5] = [0.0; 5]
+    let ph_r: [f32; 5] = [0.0; 5]
+    let ph_sub: f32 = 0.0
+    let frames = buf.len() / 2
+    for i in 0u64..frames {
+        let t = i.to_f32() / sr
+        ph_sub += TWO_PI_F32 * (28.0 + 130.0 * std.f32.exp(-t * 10.0)) / sr
+        let boom = std.f32.sin(ph_sub) * std.f32.exp(-t * 3.5) * 1.15
+
+        let chord_l: f32 = 0.0
+        let chord_r: f32 = 0.0
+        for k in 0u64..5u64 {
+            let lt = t - k.to_f32() * 0.045
+            if lt < 0.0 { continue }
+            ph_l[k] += TWO_PI_F32 * (notes[k] * 0.9965) / sr
+            ph_r[k] += TWO_PI_F32 * (notes[k] * 1.0035) / sr
+            let env = std.f32.min(1.0, lt / 0.02) * std.f32.exp(-lt * 2.2)
+            chord_l += (std.f32.sin(ph_l[k]) * 0.55 + std.f32.sin(ph_l[k] * 2.0) * 0.25) * env * 0.30
+            chord_r += (std.f32.sin(ph_r[k]) * 0.55 + std.f32.sin(ph_r[k] * 2.0) * 0.25) * env * 0.30
+        }
+        let cut = 420.0 + 1400.0 * std.f32.exp(-t * 5.0)
+        let fl = filt_l.step(rng_l.next(), cut, 1.2, sr)
+        let fr = filt_r.step(rng_r.next(), cut * 1.05, 1.2, sr)
+        let n_env = std.f32.exp(-t * 4.5) * 0.65
+        buf[i * 2] = soft_sat(boom + fl.0 * n_env + chord_l, 1.40)
+        buf[i * 2 + 1] = soft_sat(boom + fr.0 * n_env + chord_r, 1.40)
+    }
+    apply_tail_fade(mut buf, sr, 14.0)
+    normalize_stereo_peak(mut buf, 0.96)
+    buf
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "sandshot_wasm"
+    caps: []
+    deps: [
+        Dep { name: "sandshot_game", source: .Path { path: "../game" } }
+    ]
+    ffi: Ffi {
+        symbols: ["sand_*"]
+    }
+}

@@ -1,0 +1,842 @@
+namespace sandshot_game
+
+test "no rocks spawn on initial reset or hard difficulty" {
+    let w = ArenaWorld.new(Difficulty.Medium, 12345u32, GameMode.Classic)
+    assert w.rocks.is_empty()
+    w.set_difficulty(Difficulty.Hard, true)
+    assert w.rocks.is_empty()
+}
+
+test "wasd and mouse movement" {
+    let w = ArenaWorld.new(Difficulty.Medium, 42u32, GameMode.Classic)
+    w.auto_spawn = false
+    w.reset(42u32)
+
+    let start = w.player.pos
+    let inp = InputState {
+        cursor_world: start.add(vec2(200.0, 0.0))
+        right_click_pressed: true
+    }
+    w.step(1.0 / 60.0, inp)
+    assert w.player.has_move_target
+
+    let wasd_in = InputState { move_axis: vec2(-1.0, -1.0) }
+    let before_wasd = w.player.pos
+    for _ in 0u64..15u64 {
+        w.step(1.0 / 60.0, wasd_in)
+    }
+    assert !w.player.has_move_target
+    assert w.player.pos.x < before_wasd.x - 10.0 && w.player.pos.y < before_wasd.y - 10.0
+
+    let after_wasd = w.player.pos
+    let idle = InputState {}
+    for _ in 0u64..10u64 {
+        w.step(1.0 / 60.0, idle)
+    }
+    assert w.player.pos.sub(after_wasd).len() < 0.001
+}
+
+test "f instant flash and e unchanged" {
+    let w = ArenaWorld.new(Difficulty.Medium, 77u32, GameMode.Classic)
+    w.auto_spawn = false
+    w.reset(77u32)
+
+    let start = w.player.pos
+    assert w.try_cast_f(start.add(vec2(300.0, 0.0)))
+    let moved_f = w.player.pos.sub(start).len()
+    assert std.f32.abs(moved_f - w.config.f_max_range) < 1.0
+    assert w.player.lol_flash_timer > 0.40
+    assert w.player.invuln_timer <= w.config.f_invuln_duration + 0.01
+
+    let cues = w.consume_audio_cues()
+    let has_cast_f = false
+    for c in cues {
+        if c.kind is .CastF { has_cast_f = true }
+    }
+    assert has_cast_f
+
+    let evs = w.consume_events()
+    let has_lol_ev = false
+    for e in evs {
+        if e.kind is .LolFlash { has_lol_ev = true }
+    }
+    assert has_lol_ev
+
+    let before_e = w.player.pos
+    assert w.try_cast_e(before_e.add(vec2(0.0, 120.0)))
+    assert std.f32.abs(w.player.pos.sub(before_e).len() - 120.0) < 1.0
+    assert w.player.invuln_timer <= 0.20
+}
+
+test "heart every 100 and revive without buffs" {
+    let w = ArenaWorld.new(Difficulty.Medium, 99u32, GameMode.Classic)
+    w.auto_spawn = false
+    w.reset(99u32)
+
+    assert w.next_heart_kills == 100u32
+    assert w.total_hearts() == 1i32
+
+    for i in 0u64..50u64 {
+        let a = i.to_f32() * 0.12
+        let sc = std.f32.sin_cos(a)
+        w.spawn_npc_at(w.player.pos.add(vec2(sc.1, sc.0).scale(90.0)), 10.0)
+    }
+    assert w.try_cast_r()
+    assert w.kills == 50u32 && w.score == 50u32
+    assert !w.heart.active
+
+    let idle = InputState {}
+    for _ in 0u64..(60u64 * 31u64) { w.step(1.0 / 60.0, idle) }
+    for i in 0u64..50u64 {
+        let a = i.to_f32() * 0.12
+        let sc = std.f32.sin_cos(a)
+        w.spawn_npc_at(w.player.pos.add(vec2(sc.1, sc.0).scale(90.0)), 10.0)
+    }
+    assert w.try_cast_r()
+    assert w.kills == 100u32
+    assert w.heart.active
+    assert w.next_heart_kills == 200u32
+
+    let h_pos = w.heart.pos
+    let walk = InputState { cursor_world: h_pos, right_click_pressed: true }
+    for _ in 0u64..400u64 {
+        if !w.heart.active { break }
+        w.step(1.0 / 60.0, walk)
+        walk.right_click_pressed = false
+    }
+    assert !w.heart.active && w.extra_lives == 1i32 && w.total_hearts() == 2i32
+
+    for _ in 0u64..60u64 { w.step(1.0 / 60.0, idle) }
+    w.spawn_npc_at(w.player.pos, 100.0)
+    w.spawn_npc_at(w.player.pos.add(vec2(180.0, 0.0)), 100.0)
+    let _ = w.consume_events()
+    w.step(1.0 / 60.0, idle)
+
+    assert w.alive
+    assert w.extra_lives == 0i32 && w.total_hearts() == 1i32
+    assert !w.is_awakened()
+
+    let rev_evs = w.consume_events()
+    let had_revive = false
+    for e in rev_evs {
+        if e.kind is .ReviveExplosion { had_revive = true }
+    }
+    assert had_revive
+    assert w.npcs.is_empty()
+
+    for _ in 0u64..180u64 { w.step(1.0 / 60.0, idle) }
+    assert w.try_cast_e(w.player.pos.add(vec2(50.0, 0.0)))
+    assert w.player.invuln_timer < 0.25
+
+    w.spawn_npc_at(w.player.pos.add(vec2(80.0, 0.0)), 0.01)
+    w.spawn_npc_at(w.player.pos.add(vec2(80.0, 110.0)), 0.01)
+    assert w.try_cast_q(w.player.pos.add(vec2(100.0, 0.0)))
+    for _ in 0u64..30u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.len() == 1
+}
+
+test "skillshot streak x2 and miss reset" {
+    let w = ArenaWorld.new(Difficulty.Medium, 2025u32, GameMode.Classic)
+    w.auto_spawn = false
+    w.god_mode = true
+    w.reset(2025u32)
+
+    let idle = InputState {}
+    for _ in 0u64..24u64 {
+        w.spawn_npc_at(w.player.pos.add(vec2(85.0, 0.0)), 0.01)
+        assert w.try_cast_q(w.player.pos.add(vec2(120.0, 0.0)))
+        for _ in 0u64..36u64 { w.step(1.0 / 60.0, idle) }
+    }
+    assert w.skillshot_streak == 24u32
+    assert !w.is_double_score_active()
+    assert w.kills == 24u32 && w.score == 24u32
+
+    let _ = w.consume_hud_notices()
+    w.spawn_npc_at(w.player.pos.add(vec2(85.0, 0.0)), 0.01)
+    assert w.try_cast_q(w.player.pos.add(vec2(120.0, 0.0)))
+    for _ in 0u64..36u64 { w.step(1.0 / 60.0, idle) }
+    assert w.skillshot_streak == 25u32 && w.is_double_score_active()
+    assert w.kills == 25u32 && w.score == 26u32
+    let saw_x2 = false
+    for n in w.consume_hud_notices() {
+        if n.kind is .StreakX2Activated { saw_x2 = true }
+    }
+    assert saw_x2
+
+    w.spawn_npc_at(w.player.pos.add(vec2(85.0, 0.0)), 0.01)
+    assert w.try_cast_q(w.player.pos.add(vec2(120.0, 0.0)))
+    for _ in 0u64..36u64 { w.step(1.0 / 60.0, idle) }
+    assert w.skillshot_streak == 26u32 && w.score == 28u32
+
+    assert w.try_cast_r()
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+    assert w.skillshot_streak == 26u32 && w.is_double_score_active()
+
+    let _ = w.consume_hud_notices()
+    assert w.try_cast_q(w.player.pos.add(vec2(0.0, -200.0)))
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+    assert w.skillshot_streak == 0u32 && !w.is_double_score_active()
+    assert w.best_skillshot_streak == 26u32
+    let saw_broken = false
+    for n in w.consume_hud_notices() {
+        if (n.kind is .StreakBroken) && n.value == 26u32 { saw_broken = true }
+    }
+    assert saw_broken
+
+    w.spawn_npc_at(w.player.pos.add(vec2(85.0, 0.0)), 0.01)
+    assert w.try_cast_q(w.player.pos.add(vec2(120.0, 0.0)))
+    for _ in 0u64..36u64 { w.step(1.0 / 60.0, idle) }
+    assert w.skillshot_streak == 1u32 && w.score == 29u32
+}
+
+priv fn check_triple_q_mode(mode: GameMode) {
+    let center = vec2(200.0, 0.0)
+    let left = vec2(200.0 * std.f32.cos(0.22), -200.0 * std.f32.sin(0.22))
+    let right = vec2(left.x, -left.y)
+
+    let w = ArenaWorld.new(Difficulty.Medium, 777u32, mode)
+    w.auto_spawn = false
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(777u32)
+
+    let idle = InputState {}
+
+    w.spawn_pickup(PickupKind.TripleQ, true)
+    w.spawn_npc_at(w.player.pos.add(center), 0.01)
+    assert w.try_cast_q(w.player.pos.add(center))
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.is_empty() && w.skillshot_streak == 1u32
+
+    w.spawn_pickup(PickupKind.TripleQ, true)
+    w.spawn_npc_at(w.player.pos.add(left), 0.01)
+    assert w.try_cast_q(w.player.pos.add(center))
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.is_empty() && w.skillshot_streak == 2u32
+
+    w.spawn_pickup(PickupKind.TripleQ, true)
+    w.spawn_npc_at(w.player.pos.add(right), 0.01)
+    assert w.try_cast_q(w.player.pos.add(center))
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.is_empty() && w.skillshot_streak == 3u32
+
+    w.spawn_pickup(PickupKind.TripleQ, true)
+    w.spawn_npc_at(w.player.pos.add(left), 0.01)
+    w.spawn_npc_at(w.player.pos.add(center), 0.01)
+    w.spawn_npc_at(w.player.pos.add(right), 0.01)
+    assert w.try_cast_q(w.player.pos.add(center))
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.is_empty() && w.skillshot_streak == 4u32
+
+    let _ = w.consume_hud_notices()
+    w.spawn_pickup(PickupKind.TripleQ, true)
+    assert w.try_cast_q(w.player.pos.add(center))
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+    assert w.skillshot_streak == 0u32
+    let broken: i32 = 0i32
+    for n in w.consume_hud_notices() {
+        if n.kind is .StreakBroken { broken += 1i32 }
+    }
+    assert broken == 1i32
+}
+
+test "triple q streak counts any bolt in both modes" {
+    check_triple_q_mode(GameMode.Classic)
+    check_triple_q_mode(GameMode.ElectroCoop)
+}
+
+test "distance km and prorated final score" {
+    let static_w = ArenaWorld.new(Difficulty.Medium, 777u32, GameMode.Classic)
+    static_w.auto_spawn = false
+    static_w.god_mode = true
+    static_w.reset(777u32)
+
+    let kiter_w = ArenaWorld.new(Difficulty.Medium, 777u32, GameMode.Classic)
+    kiter_w.auto_spawn = false
+    kiter_w.god_mode = true
+    kiter_w.reset(777u32)
+
+    let idle = InputState {}
+    for k in 0u64..20u64 {
+        static_w.spawn_npc_at(static_w.player.pos.add(vec2(75.0, 0.0)), 0.01)
+        let _ = static_w.try_cast_q(static_w.player.pos.add(vec2(120.0, 0.0)))
+
+        kiter_w.spawn_npc_at(kiter_w.player.pos.add(vec2(75.0, 0.0)), 0.01)
+        let _ = kiter_w.try_cast_q(kiter_w.player.pos.add(vec2(120.0, 0.0)))
+
+        let move_in = InputState { move_axis: if (k % 2) == 0 { vec2(0.0, 1.0) } else { vec2(0.0, -1.0) } }
+        for _ in 0u64..36u64 {
+            static_w.step(1.0 / 60.0, idle)
+            kiter_w.step(1.0 / 60.0, move_in)
+        }
+    }
+
+    let km_before = static_w.distance_km()
+    let _ = static_w.try_cast_f(static_w.player.pos.add(vec2(180.0, 0.0)))
+    assert std.f32.abs(static_w.distance_km() - km_before) < 0.0001
+
+    let sf = static_w.compute_final_score()
+    let kf = kiter_w.compute_final_score()
+    assert sf.distance_km < 0.01
+    assert kf.distance_km > 0.50
+    assert sf.kills == 20u32 && kf.kills == 20u32
+    assert kf.mobility_multiplier > sf.mobility_multiplier + 0.40
+    assert kf.final_score > sf.final_score + 15u32
+}
+
+test "water slow evaporation and waterfall refill" {
+    let w = ArenaWorld.new(Difficulty.Medium, 314u32, GameMode.Classic)
+    w.auto_spawn = false
+    w.god_mode = true
+    w.reset(314u32)
+
+    let stream_pt = vec2(520.0, 138.0)
+    let lower_pool = vec2(692.0, 404.0)
+    assert w.is_water_wet_at(stream_pt)
+    assert w.is_water_wet_at(lower_pool)
+    assert !w.is_water_wet_at(vec2(480.0, 270.0))
+
+    w.spawn_npc_at(stream_pt, 100.0)
+    let idle = InputState {}
+    w.step(1.0 / 60.0, idle)
+    assert w.npcs.len() == 1 && w.npcs[0].in_water
+    let wet_spd = w.npcs[0].vel.len()
+    assert wet_spd > 68.0 && wet_spd < 76.0
+
+    assert w.try_cast_f(stream_pt)
+    let _ = w.consume_audio_cues()
+    let _ = w.consume_events()
+    assert w.try_cast_r()
+
+    assert !w.is_water_wet_at(stream_pt)
+    let had_evap = false
+    for e in w.consume_events() {
+        if e.kind is .WaterEvaporate { had_evap = true }
+    }
+    assert had_evap
+
+    let had_steam = false
+    for c in w.consume_audio_cues() {
+        if c.kind is .WaterSteam { had_steam = true }
+    }
+    assert had_steam
+
+    for _ in 0u64..21u64 { w.step(1.0 / 60.0, idle) }
+    w.spawn_npc_at(stream_pt, 100.0)
+    w.step(1.0 / 60.0, idle)
+    assert w.npcs.len() == 1 && !w.npcs[0].in_water
+    assert w.npcs[0].vel.len() > 95.0
+
+    for _ in 0u64..600u64 { w.step(1.0 / 60.0, idle) }
+    assert w.is_water_wet_at(stream_pt)
+    assert w.water_fill_fraction() > 0.95
+}
+
+test "gentler late game cadence" {
+    let w = ArenaWorld.new(Difficulty.Medium, 555u32, GameMode.Classic)
+    assert w.current_spawn_interval() >= 1.85
+    w.auto_spawn = false
+    for _ in 0u64..100u64 {
+        w.spawn_npc_at(w.player.pos.add(vec2(60.0, 0.0)), 10.0)
+    }
+    let _ = w.try_cast_r()
+    let idle = InputState {}
+    for _ in 0u64..(60u64 * 120u64) { w.step(1.0 / 60.0, idle) }
+    assert w.current_spawn_interval() >= w.config.min_spawn_interval - 0.001
+}
+
+test "electro coop rain short circuit and identical ef" {
+    let classic_ref = ArenaWorld.new(Difficulty.Medium, 888u32, GameMode.Classic)
+    let w = ArenaWorld.new(Difficulty.Medium, 888u32, GameMode.ElectroCoop)
+    assert w.is_electro_coop()
+    assert w.npcs.len() == classic_ref.npcs.len()
+    assert w.config.max_active_npcs == classic_ref.config.max_active_npcs
+    assert std.f32.abs(w.current_spawn_interval() - classic_ref.current_spawn_interval()) < 0.001
+    assert !w.is_water_wet_at(vec2(520.0, 138.0))
+
+    w.auto_spawn = false
+    w.god_mode = true
+    w.reset(888u32)
+
+    let p = w.player.pos
+    w.spawn_npc_at(p.add(vec2(110.0, 0.0)), 0.01)
+    w.spawn_npc_at(p.add(vec2(114.0, 14.0)), 0.01)
+    w.spawn_npc_at(p.add(vec2(-220.0, 0.0)), 0.01)
+
+    let _ = w.consume_events()
+    let _ = w.consume_audio_cues()
+
+    assert w.try_cast_q(p.add(vec2(140.0, 0.0)))
+    assert std.f32.abs(w.player.q_cooldown_left - w.config.q_cooldown) < 0.001
+    assert w.projectiles.len() == 1 && w.projectiles[0].is_water_bolt
+
+    let idle = InputState {}
+    let saw_short = false
+    let saw_water_trail = false
+    let saw_short_sfx = false
+    let saw_water_q_sfx = false
+    let saw_arcs = false
+    for _ in 0u64..35u64 {
+        w.step(1.0 / 60.0, idle)
+        if !w.lightning_arcs.is_empty() { saw_arcs = true }
+        for e in w.consume_events() {
+            if e.kind is .WaterWaveTrail { saw_water_trail = true }
+            if e.kind is .ShortCircuitBlast { saw_short = true }
+        }
+        for c in w.consume_audio_cues() {
+            if c.kind is .CastRainQ { saw_water_q_sfx = true }
+            if c.kind is .ShortCircuitBlast { saw_short_sfx = true }
+        }
+    }
+
+    assert w.kills == 2u32 && w.npcs.len() == 1
+    assert w.skillshot_streak == 1u32
+    assert saw_water_trail && saw_short && saw_arcs && saw_water_q_sfx && saw_short_sfx
+
+    let before_e = w.player.pos
+    assert w.try_cast_e(before_e.add(vec2(0.0, 120.0)))
+    assert std.f32.abs(w.player.pos.sub(before_e).len() - 120.0) < 1.0
+    assert std.f32.abs(w.player.e_cooldown_left - w.config.e_cooldown) < 0.01
+
+    let before_f = w.player.pos
+    assert w.try_cast_f(before_f.add(vec2(300.0, 0.0)))
+    assert std.f32.abs(w.player.pos.sub(before_f).len() - w.config.f_max_range) < 1.0
+    assert std.f32.abs(w.player.f_cooldown_left - w.config.f_cooldown) < 0.01
+    assert w.player.lol_flash_timer > 0.40
+
+    for _ in 0u64..35u64 { w.step(1.0 / 60.0, idle) }
+    assert w.try_cast_q(w.player.pos.add(vec2(0.0, -240.0)))
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+    assert w.skillshot_streak == 0u32
+
+    let before_r = w.npcs.len()
+    w.spawn_npc_at(w.player.pos.add(vec2(85.0, 0.0)), 5.0)
+    w.spawn_npc_at(w.player.pos.add(vec2(-85.0, 0.0)), 5.0)
+    let _ = w.consume_audio_cues()
+    assert w.try_cast_r()
+    assert w.npcs.len() == before_r
+    let had_storm = false
+    for c in w.consume_audio_cues() {
+        if c.kind is .CastStormR { had_storm = true }
+    }
+    assert had_storm
+}
+
+priv fn check_shared_objectives(mode: GameMode) {
+    let w = ArenaWorld.new(Difficulty.Medium, 2026u32, mode)
+    w.auto_spawn = false
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(2026u32)
+
+    let idle = InputState {}
+    assert w.current_game_phase() is .Early
+    for _ in 0u64..8u64 { w.spawn_random_pickup() }
+    let early_combat = false
+    let early_treasure = false
+    for pk in w.pickups {
+        if (pk.kind is .GoldCoins) || (pk.kind is .GoldJackpot) { early_treasure = true }
+        if (pk.kind is .BounceQ) || (pk.kind is .RapidQ) || (pk.kind is .TripleQ) ||
+           (pk.kind is .ExplosiveKills) || (pk.kind is .ResetCooldowns) {
+            early_combat = true
+        }
+    }
+    assert early_treasure && !early_combat
+
+    w.reset(2026u32)
+    w.spawn_pickup(PickupKind.GoldCoins, false)
+    assert w.pickups.len() == 5
+    w.spawn_pickup(PickupKind.GoldJackpot, true)
+    assert w.score == 30u32 && w.heart_bonus == 15u32
+
+    w.reset(2026u32)
+    w.spawn_pickup(PickupKind.SlowMinions, true)
+    assert w.score == 15u32
+    w.spawn_npc_at(vec2(200.0, 270.0), 100.0)
+    w.step(1.0 / 60.0, idle)
+    assert w.npcs.len() == 1 && w.npcs[0].vel.len() < 60.0
+
+    w.reset(2026u32)
+    w.spawn_pickup(PickupKind.BounceQ, true)
+    w.spawn_npc_at(w.player.pos.add(vec2(85.0, 0.0)), 0.01)
+    w.spawn_npc_at(w.player.pos.add(vec2(85.0, 115.0)), 0.01)
+    let _ = w.try_cast_q(w.player.pos.add(vec2(120.0, 0.0)))
+    for _ in 0u64..45u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.is_empty()
+
+    w.reset(2026u32)
+    let _ = w.try_cast_q(w.player.pos.add(vec2(100.0, 0.0)))
+    let _ = w.try_cast_e(w.player.pos.add(vec2(50.0, 0.0)))
+    let _ = w.try_cast_f(w.player.pos.add(vec2(50.0, 0.0)))
+    let _ = w.try_cast_r()
+    assert w.player.r_cooldown_left > 25.0
+    w.spawn_pickup(PickupKind.ResetCooldowns, true)
+    assert w.player.q_cooldown_left <= 0.001 && w.player.e_cooldown_left <= 0.001 &&
+           w.player.f_cooldown_left <= 0.001 && w.player.r_cooldown_left <= 0.001
+    assert w.score == 20u32
+
+    w.reset(2026u32)
+    w.god_mode = false
+    w.spawn_pickup(PickupKind.ArcaneShield, true)
+    w.spawn_npc_at(w.player.pos, 100.0)
+    w.step(1.0 / 60.0, idle)
+    assert w.alive && !w.buffs.has_shield
+
+    w.reset(2026u32)
+    w.spawn_pickup(PickupKind.RapidQ, true)
+    w.spawn_pickup(PickupKind.TripleQ, true)
+    assert std.f32.abs(w.effective_q_cooldown() - 0.25) < 0.001
+    let _ = w.try_cast_q(w.player.pos.add(vec2(120.0, 0.0)))
+    assert w.projectiles.len() == 3
+    for pr in w.projectiles {
+        assert pr.is_water_bolt == (mode is .ElectroCoop)
+    }
+
+    w.reset(2026u32)
+    for _ in 0u64..60u64 {
+        w.spawn_npc_at(w.player.pos.add(vec2(60.0, 0.0)), 5.0)
+    }
+    let _ = w.try_cast_r()
+    assert w.current_game_phase() is .Late
+}
+
+test "shared floor objectives in both modes" {
+    check_shared_objectives(GameMode.Classic)
+    check_shared_objectives(GameMode.ElectroCoop)
+}
+
+priv fn check_boss_five_hearts(mode: GameMode, expected_kind: BossKind) {
+    let w = ArenaWorld.new(Difficulty.Medium, 3030u32, mode)
+    w.auto_spawn = false
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(3030u32)
+
+    assert !w.is_boss_active()
+    assert w.total_hearts() == 1i32
+
+    for h in 1i32..=4i32 {
+        for _ in 0u64..7u64 { w.spawn_pickup(PickupKind.GoldJackpot, true) }
+        assert w.heart.active
+        let h_pos = w.heart.pos
+        let walk = InputState { cursor_world: h_pos, right_click_pressed: true }
+        for _ in 0u64..500u64 {
+            if !w.heart.active { break }
+            w.step(1.0 / 60.0, walk)
+            walk.right_click_pressed = false
+        }
+        assert w.total_hearts() == 1i32 + h
+        if h < 4i32 { assert !w.is_boss_active() }
+    }
+
+    assert w.total_hearts() == 5i32
+    assert w.is_boss_active()
+    assert w.boss.kind == expected_kind
+    assert w.boss.max_hp >= 1400.0 && w.boss.hp == w.boss.max_hp
+    assert w.npcs.is_empty()
+    assert w.is_castigo_active()
+}
+
+test "boss spawns at five hearts in both modes" {
+    check_boss_five_hearts(GameMode.Classic, BossKind.SanctuaryWarlord)
+    check_boss_five_hearts(GameMode.ElectroCoop, BossKind.VoltMechaRooster)
+}
+
+test "two bosses have distinct mechanics" {
+    let idle = InputState {}
+    let wc = ArenaWorld.new(Difficulty.Medium, 4040u32, GameMode.Classic)
+    wc.auto_spawn = false
+    wc.auto_pickups = false
+    wc.god_mode = true
+    wc.reset(4040u32)
+    wc.spawn_boss_now()
+
+    let saw_thin_spear = false
+    let saw_aim_sight = false
+    let saw_snipe_line = false
+    let saw_circle = false
+    let saw_electro_beam = false
+    let max_sim_c: u64 = 0
+    for _ in 0u64..(60u64 * 16u64) {
+        wc.step(1.0 / 60.0, idle)
+        if wc.boss_projectiles.len() > max_sim_c { max_sim_c = wc.boss_projectiles.len() }
+        for bp in wc.boss_projectiles {
+            if bp.style == 0u8 && bp.radius <= 6.5 { saw_thin_spear = true }
+        }
+        for hz in wc.boss_hazards {
+            if (hz.kind is .AimSight) && !hz.is_electro { saw_aim_sight = true }
+            if hz.kind is .LineCharge { saw_snipe_line = true }
+            if (hz.kind is .MeteorZone) && !hz.is_electro { saw_circle = true }
+            if hz.kind is .TeslaBeam { saw_electro_beam = true }
+        }
+    }
+    assert saw_thin_spear && saw_aim_sight && max_sim_c <= 2 && saw_snipe_line && saw_circle && !saw_electro_beam
+
+    let we = ArenaWorld.new(Difficulty.Medium, 4040u32, GameMode.ElectroCoop)
+    we.auto_spawn = false
+    we.auto_pickups = false
+    we.god_mode = true
+    we.reset(4040u32)
+    we.spawn_boss_now()
+
+    let saw_thin_needle = false
+    let saw_elec_sight = false
+    let saw_straight_rail = false
+    let saw_elec_circle = false
+    let saw_classic_line = false
+    let max_sim_e: u64 = 0
+    for _ in 0u64..(60u64 * 16u64) {
+        we.step(1.0 / 60.0, idle)
+        if we.boss_projectiles.len() > max_sim_e { max_sim_e = we.boss_projectiles.len() }
+        for bp in we.boss_projectiles {
+            if bp.style == 3u8 && bp.radius <= 6.5 { saw_thin_needle = true }
+        }
+        for hz in we.boss_hazards {
+            if (hz.kind is .AimSight) && hz.is_electro { saw_elec_sight = true }
+            if (hz.kind is .TeslaBeam) && std.f32.abs(hz.angular_vel) < 0.01 { saw_straight_rail = true }
+            if (hz.kind is .MeteorZone) && hz.is_electro { saw_elec_circle = true }
+            if hz.kind is .LineCharge { saw_classic_line = true }
+        }
+    }
+    assert saw_thin_needle && saw_elec_sight && max_sim_e <= 2 && saw_straight_rail && saw_elec_circle && !saw_classic_line
+}
+
+test "boss safe zone revive and blinking invuln" {
+    let w = ArenaWorld.new(Difficulty.Medium, 5050u32, GameMode.Classic)
+    w.auto_spawn = false
+    w.auto_pickups = false
+    w.god_mode = false
+    w.reset(5050u32)
+    w.spawn_boss_now()
+
+    let idle = InputState {}
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+
+    let hp_before = w.boss.hp
+    assert w.total_hearts() == 5i32
+
+    for _ in 0u64..240u64 {
+        if w.total_hearts() != 5i32 { break }
+        let walk = InputState { move_axis: safe_normalize(w.boss.pos.sub(w.player.pos), vec2(1.0, 0.0)) }
+        w.step(1.0 / 60.0, walk)
+    }
+
+    assert w.alive && w.total_hearts() == 4i32
+    assert std.f32.abs(w.boss.hp - hp_before) < 0.01
+    assert w.player.pos.sub(w.boss.pos).len() >= 260.0
+    assert std.f32.abs(w.player.invuln_timer - 1.5) < 0.08
+    assert w.player.boss_revive_blink
+
+    for _ in 0u64..100u64 { w.step(1.0 / 60.0, idle) }
+    assert w.player.invuln_timer <= 0.001 && !w.player.boss_revive_blink
+}
+
+test "castigo replaces f and executes last 300 hp" {
+    let w = ArenaWorld.new(Difficulty.Medium, 6060u32, GameMode.ElectroCoop)
+    w.auto_spawn = false
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(6060u32)
+    w.spawn_boss_now()
+
+    let idle = InputState {}
+    for _ in 0u64..90u64 { w.step(1.0 / 60.0, idle) }
+
+    let start_pos = w.player.pos
+    assert !w.try_cast_f(start_pos.add(vec2(200.0, 0.0)))
+    assert w.player.pos.sub(start_pos).len() < 0.01
+
+    w.set_boss_hp_for_testing(330.0)
+    let _ = w.consume_events()
+    assert w.try_cast_q(w.boss.pos)
+    for _ in 0u64..45u64 { w.step(1.0 / 60.0, idle) }
+    assert std.f32.abs(w.boss.hp - 300.0) < 0.01 && w.boss.execute_ready
+
+    for _ in 0u64..40u64 { w.step(1.0 / 60.0, idle) }
+    assert w.try_cast_q(w.boss.pos)
+    for _ in 0u64..45u64 { w.step(1.0 / 60.0, idle) }
+    assert std.f32.abs(w.boss.hp - 300.0) < 0.01
+
+    for _ in 0u64..200u64 {
+        if w.boss.pos.sub(w.player.pos).len() > w.config.castigo_range + 40.0 { break }
+        let retreat = InputState { move_axis: safe_normalize(w.player.pos.sub(w.boss.pos), vec2(1.0, 0.0)) }
+        w.step(1.0 / 60.0, retreat)
+    }
+    assert !w.is_player_in_castigo_range()
+    assert !w.try_cast_f(w.boss.pos)
+    assert std.f32.abs(w.boss.hp - 300.0) < 0.01
+
+    for _ in 0u64..240u64 {
+        if w.is_player_in_castigo_range() { break }
+        let approach = InputState { move_axis: safe_normalize(w.boss.pos.sub(w.player.pos), vec2(1.0, 0.0)) }
+        w.step(1.0 / 60.0, approach)
+    }
+    assert w.is_player_in_castigo_range()
+
+    let _ = w.consume_events()
+    let _ = w.consume_audio_cues()
+    let score_before = w.score
+    assert w.try_cast_f(w.boss.pos)
+    assert w.boss.hp <= 0.001 && (w.boss.state is .Dying)
+    assert w.score >= score_before + 300u32
+
+    let saw_smite_ev = false
+    for e in w.consume_events() {
+        if e.kind is .CastigoSmite { saw_smite_ev = true }
+    }
+    let saw_smite_sfx = false
+    for c in w.consume_audio_cues() {
+        if c.kind is .CastigoSmite { saw_smite_sfx = true }
+    }
+    assert saw_smite_ev && saw_smite_sfx
+    assert !w.is_run_over()
+
+    for _ in 0u64..75u64 { w.step(1.0 / 60.0, idle) }
+    assert !w.is_boss_active() && w.bosses_defeated == 1u32
+    assert w.victory && w.is_run_over() && w.alive
+
+    let won_at = w.survival_time
+    for _ in 0u64..60u64 { w.step(1.0 / 60.0, idle) }
+    assert w.survival_time == won_at
+
+    w.reset(5050u32)
+    assert !w.victory && !w.is_run_over()
+    let before_flash = w.player.pos
+    assert w.try_cast_f(before_flash.add(vec2(250.0, 0.0)))
+    assert w.player.pos.sub(before_flash).len() > 100.0
+}
+
+test "boss arrives at kill limit" {
+    let w = ArenaWorld.new(Difficulty.Medium, 7070u32, GameMode.Classic)
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(7070u32)
+    w.config.boss_trigger_kills = 20u32
+    for _ in 0u64..20u64 { w.spawn_npc_at(w.player.pos.add(vec2(60.0, 0.0)), 5.0) }
+    assert !w.is_boss_active()
+    let _ = w.try_cast_r()
+    w.step(1.0 / 60.0, InputState {})
+    assert w.is_boss_active() && w.total_hearts() == 1i32
+}
+
+test "difficulty levels are ordered" {
+    let levels: [Difficulty; 4] = [Difficulty.Easy, Difficulty.Medium, Difficulty.Hard, Difficulty.Hardcore]
+    for i in 1u64..4u64 {
+        let a = ArenaWorld.new(levels[i - 1], 1u32, GameMode.Classic)
+        let b = ArenaWorld.new(levels[i], 1u32, GameMode.Classic)
+        assert b.config.min_spawn_interval < a.config.min_spawn_interval
+        assert b.config.npc_max_speed > a.config.npc_max_speed
+        assert b.config.max_active_npcs > a.config.max_active_npcs
+        assert b.config.boss_max_hp > a.config.boss_max_hp
+    }
+    let top = ArenaWorld.new(Difficulty.Hardcore, 1u32, GameMode.Classic)
+    assert (1.0 + top.config.pair_chance) / top.config.min_spawn_interval <= 2.01
+}
+
+test "dopamine audio and q feel" {
+    let w = ArenaWorld.new(Difficulty.Medium, 9001u32, GameMode.Classic)
+    w.auto_spawn = false
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(9001u32)
+
+    let idle = InputState {}
+    let p = w.player.pos
+    w.spawn_npc_at(p.add(vec2(110.0, 0.0)), 0.01)
+    w.spawn_npc_at(p.add(vec2(116.0, 12.0)), 0.01)
+    let _ = w.consume_audio_cues()
+    assert w.try_cast_q(p.add(vec2(140.0, 0.0)))
+    assert w.player.q_muzzle_timer > 0.04
+
+    let saw_hit = false
+    let saw_collat = false
+    let saw_climax = false
+    let saw_hitstop = false
+    let saw_extra_death = false
+    for _ in 0u64..40u64 {
+        w.step(1.0 / 60.0, idle)
+        for dn in w.dying_npcs {
+            if dn.hit_stop_timer > 0.0 { saw_hitstop = true }
+        }
+        for c in w.consume_audio_cues() {
+            if (c.kind is .QHitmarker) && c.step_index == 1i16 { saw_hit = true }
+            if c.kind is .QCollateral { saw_collat = true }
+            if c.kind is .DeathClimaxPop { saw_climax = true }
+            if c.kind is .NpcDeath { saw_extra_death = true }
+        }
+    }
+    assert saw_hit && saw_collat && saw_hitstop && !saw_climax && !saw_extra_death
+
+    w.reset(9001u32)
+    let _ = w.try_cast_q(p.add(vec2(120.0, 0.0)))
+    while w.player.q_cooldown_left > 0.055 { w.step(1.0 / 120.0, idle) }
+    let buf_in = InputState { cursor_world: p.add(vec2(150.0, 0.0)), cast_q: true }
+    w.step(1.0 / 120.0, buf_in)
+    assert w.player.q_buffer_timer > 0.0
+    buf_in.cast_q = false
+    for _ in 0u64..12u64 { w.step(1.0 / 120.0, buf_in) }
+    assert w.projectiles.len() >= 2
+
+    w.reset(9001u32)
+    w.spawn_npc_at(w.player.pos.add(vec2(28.0, 0.0)), 0.01)
+    let _ = w.consume_audio_cues()
+    assert w.try_cast_e(w.player.pos.add(vec2(-140.0, 0.0)))
+    let saw_e_orig = false
+    let saw_e_dest = false
+    let saw_near_miss = false
+    for c in w.consume_audio_cues() {
+        if c.kind is .CastEOrigin { saw_e_orig = true }
+        if c.kind is .CastEDest { saw_e_dest = true }
+        if c.kind is .NearMissDodge { saw_near_miss = true }
+    }
+    assert saw_e_orig && saw_e_dest && saw_near_miss
+
+    let saw_ready_e = false
+    for _ in 0u64..260u64 {
+        w.step(1.0 / 60.0, idle)
+        for c in w.consume_audio_cues() {
+            if c.kind is .SkillReadyE { saw_ready_e = true }
+        }
+    }
+    assert saw_ready_e
+
+    w.reset(9001u32)
+    for i in 0u64..8u64 {
+        let a = i.to_f32() * 0.78
+        let sc = std.f32.sin_cos(a)
+        w.spawn_npc_at(w.player.pos.add(vec2(sc.1, sc.0).scale(95.0)), 5.0)
+    }
+    let _ = w.consume_audio_cues()
+    assert w.try_cast_r()
+    let death_sfx_count: i32 = 0i32
+    let saw_ult_choir = false
+    for c in w.consume_audio_cues() {
+        if c.kind is .NpcDeath { death_sfx_count += 1i32 }
+        if c.kind is .UltWipeChoir { saw_ult_choir = true }
+    }
+    assert death_sfx_count <= 2i32 && saw_ult_choir
+
+    w.reset(9001u32)
+    let _ = w.consume_audio_cues()
+    w.spawn_pickup(PickupKind.GoldCoins, false)
+    let saw_pickup_spawn = false
+    let saw_heart_spawn = false
+    for c in w.consume_audio_cues() {
+        if c.kind is .PickupSpawn { saw_pickup_spawn = true }
+        if c.kind is .HeartSpawn { saw_heart_spawn = true }
+    }
+    assert saw_pickup_spawn && !saw_heart_spawn
+
+    w.god_mode = false
+    w.spawn_pickup(PickupKind.ArcaneShield, true)
+    let _ = w.consume_audio_cues()
+    w.spawn_npc_at(w.player.pos, 100.0)
+    w.step(1.0 / 60.0, idle)
+    let saw_shield = false
+    let saw_rev = false
+    for c in w.consume_audio_cues() {
+        if c.kind is .ShieldBreak { saw_shield = true }
+        if c.kind is .ReviveExplosion { saw_rev = true }
+    }
+    assert saw_shield && !saw_rev
+}

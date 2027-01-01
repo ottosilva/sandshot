@@ -1,0 +1,228 @@
+namespace sandshot_core
+
+// Standard SDL3 USB HID scancode constants (identical to SDL3/SDL_scancode.h)
+pub const SCANCODE_A: i32 = 4i32
+pub const SCANCODE_D: i32 = 7i32
+pub const SCANCODE_E: i32 = 8i32
+pub const SCANCODE_F: i32 = 9i32
+pub const SCANCODE_H: i32 = 11i32
+pub const SCANCODE_M: i32 = 16i32
+pub const SCANCODE_Q: i32 = 20i32
+pub const SCANCODE_R: i32 = 21i32
+pub const SCANCODE_S: i32 = 22i32
+pub const SCANCODE_W: i32 = 26i32
+pub const SCANCODE_X: i32 = 27i32
+pub const SCANCODE_RETURN: i32 = 40i32
+pub const SCANCODE_ESCAPE: i32 = 41i32
+pub const SCANCODE_BACKSPACE: i32 = 42i32
+pub const SCANCODE_TAB: i32 = 43i32
+pub const SCANCODE_SPACE: i32 = 44i32
+pub const SCANCODE_F1: i32 = 58i32
+pub const SCANCODE_F5: i32 = 62i32
+pub const SCANCODE_F11: i32 = 68i32
+pub const SCANCODE_RIGHT: i32 = 79i32
+pub const SCANCODE_LEFT: i32 = 80i32
+pub const SCANCODE_DOWN: i32 = 81i32
+pub const SCANCODE_UP: i32 = 82i32
+
+@derive(Copy)
+pub struct KeyBindings {
+    pub cast_q: i32 = SCANCODE_Q
+    pub cast_e: i32 = SCANCODE_E
+    pub cast_f: i32 = SCANCODE_F
+    pub cast_r: i32 = SCANCODE_R
+    pub stop_move: i32 = SCANCODE_X
+    pub toggle_hitboxes: i32 = SCANCODE_H
+    pub toggle_mute: i32 = SCANCODE_M
+    pub restart: i32 = SCANCODE_F5
+}
+
+pub fn KeyBindings.reset_defaults(mut k: KeyBindings) {
+    k = KeyBindings {}
+}
+
+pub fn scancode_name(sc: i32) -> str {
+    match sc {
+        4i32 => "A"
+        5i32 => "B"
+        6i32 => "C"
+        7i32 => "D"
+        8i32 => "E"
+        9i32 => "F"
+        10i32 => "G"
+        11i32 => "H"
+        12i32 => "I"
+        13i32 => "J"
+        14i32 => "K"
+        15i32 => "L"
+        16i32 => "M"
+        17i32 => "N"
+        18i32 => "O"
+        19i32 => "P"
+        20i32 => "Q"
+        21i32 => "R"
+        22i32 => "S"
+        23i32 => "T"
+        24i32 => "U"
+        25i32 => "V"
+        26i32 => "W"
+        27i32 => "X"
+        28i32 => "Y"
+        29i32 => "Z"
+        30i32 => "1"
+        31i32 => "2"
+        32i32 => "3"
+        33i32 => "4"
+        34i32 => "5"
+        35i32 => "6"
+        36i32 => "7"
+        37i32 => "8"
+        38i32 => "9"
+        39i32 => "0"
+        40i32 => "Enter"
+        41i32 => "Esc"
+        43i32 => "Tab"
+        44i32 => "Space"
+        58i32 => "F1"
+        59i32 => "F2"
+        60i32 => "F3"
+        61i32 => "F4"
+        62i32 => "F5"
+        63i32 => "F6"
+        64i32 => "F7"
+        65i32 => "F8"
+        66i32 => "F9"
+        67i32 => "F10"
+        68i32 => "F11"
+        69i32 => "F12"
+        224i32 => "LCtrl"
+        225i32 => "LShift"
+        226i32 => "LAlt"
+        _ => "K${sc}"
+    }
+}
+
+@derive(Copy)
+pub struct UserSettings {
+    pub game_mode: sandshot_game.GameMode = sandshot_game.GameMode.Classic
+    pub difficulty: sandshot_game.Difficulty = sandshot_game.Difficulty.Medium
+    pub keys: KeyBindings = KeyBindings {}
+    pub master_volume: f32 = 0.72
+    pub hitmarker_volume: f32 = 1.00
+    pub ambient_volume: f32 = 0.28
+    pub ambient_enabled: bool = true
+    pub audio_muted: bool = false
+    pub fullscreen: bool = true
+    pub quality_preset: i32 = sandshot_sim.DEFAULT_QUALITY_PRESET
+}
+
+priv fn fmt_f32_2(v: f32) -> str {
+    let neg = v < 0.0
+    let av = std.f32.abs(v)
+    let scaled = std.f32.round(av * 100.0).to_u64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let frac_s = if frac < 10 { "0${frac}" } else { "${frac}" }
+    if neg { "-${whole}.${frac_s}" } else { "${whole}.${frac_s}" }
+}
+
+pub fn UserSettings.serialize(s: UserSettings) -> str {
+    let out: str = ""
+    out.push("game_mode=${s.game_mode.to_u32()}\n")
+    out.push("difficulty=${s.difficulty.to_i32()}\n")
+    out.push("key_q=${s.keys.cast_q}\n")
+    out.push("key_e=${s.keys.cast_e}\n")
+    out.push("key_f=${s.keys.cast_f}\n")
+    out.push("key_r=${s.keys.cast_r}\n")
+    out.push("key_stop=${s.keys.stop_move}\n")
+    out.push("key_hitboxes=${s.keys.toggle_hitboxes}\n")
+    out.push("key_mute=${s.keys.toggle_mute}\n")
+    out.push("key_restart=${s.keys.restart}\n")
+    out.push("volume=${fmt_f32_2(s.master_volume)}\n")
+    out.push("hitmarker_volume=${fmt_f32_2(s.hitmarker_volume)}\n")
+    out.push("ambient_volume=${fmt_f32_2(s.ambient_volume)}\n")
+    out.push("ambient_enabled=${if s.ambient_enabled { 1i32 } else { 0i32 }}\n")
+    out.push("muted=${if s.audio_muted { 1i32 } else { 0i32 }}\n")
+    out.push("fullscreen=${if s.fullscreen { 1i32 } else { 0i32 }}\n")
+    out.push("quality_preset=${s.quality_preset}\n")
+    out
+}
+
+pub fn UserSettings.save(s: UserSettings, path: str) needs { std.sys.Fs } {
+    let content = s.serialize()
+    let _ = try std.sys.write_text(path, content)
+}
+
+priv fn parse_i64_opt(s: str) -> Option<i64> {
+    try std.num.parse_i64(s)
+}
+
+priv fn parse_f64_opt(s: str) -> Option<f64> {
+    try std.num.parse_f64(s)
+}
+
+pub fn UserSettings.parse_into(mut s: UserSettings, text: str) {
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let .Ok(eq) = (try trimmed.find("=")) else { continue }
+        let k: view str = trimmed[0..eq]
+        let v: view str = trimmed[(eq + 1)..trimmed.len()]
+        let v_owned = v.to_owned()
+        match k {
+            "game_mode" => {
+                if parse_i64_opt(v_owned) is .Some(n) {
+                    s.game_mode = sandshot_game.game_mode_from_i32(n.to_i32())
+                }
+            }
+            "difficulty" => {
+                if parse_i64_opt(v_owned) is .Some(n) {
+                    let clamped = if n < 0 { 0i32 } else if n >= sandshot_game.DIFFICULTY_COUNT.to_i64() { sandshot_game.DIFFICULTY_COUNT - 1i32 } else { n.to_i32() }
+                    s.difficulty = sandshot_game.difficulty_from_i32(clamped)
+                }
+            }
+            "key_q" => { if parse_i64_opt(v_owned) is .Some(n) { s.keys.cast_q = n.to_i32() } }
+            "key_e" => { if parse_i64_opt(v_owned) is .Some(n) { s.keys.cast_e = n.to_i32() } }
+            "key_f" => { if parse_i64_opt(v_owned) is .Some(n) { s.keys.cast_f = n.to_i32() } }
+            "key_r" => { if parse_i64_opt(v_owned) is .Some(n) { s.keys.cast_r = n.to_i32() } }
+            "key_stop" => {
+                if parse_i64_opt(v_owned) is .Some(n) {
+                    let sc = n.to_i32()
+                    if sc == SCANCODE_W || sc == SCANCODE_A || sc == SCANCODE_S || sc == SCANCODE_D {
+                        s.keys.stop_move = SCANCODE_X
+                    } else {
+                        s.keys.stop_move = sc
+                    }
+                }
+            }
+            "key_hitboxes" => { if parse_i64_opt(v_owned) is .Some(n) { s.keys.toggle_hitboxes = n.to_i32() } }
+            "key_mute" => { if parse_i64_opt(v_owned) is .Some(n) { s.keys.toggle_mute = n.to_i32() } }
+            "key_restart" => { if parse_i64_opt(v_owned) is .Some(n) { s.keys.restart = n.to_i32() } }
+            "volume" => { if parse_f64_opt(v_owned) is .Some(f) { s.master_volume = std.f32.clamp(f.to_f32(), 0.0, 1.5) } }
+            "hitmarker_volume" => { if parse_f64_opt(v_owned) is .Some(f) { s.hitmarker_volume = std.f32.clamp(f.to_f32(), 0.0, 1.5) } }
+            "ambient_volume" => { if parse_f64_opt(v_owned) is .Some(f) { s.ambient_volume = std.f32.clamp(f.to_f32(), 0.0, 1.0) } }
+            "ambient_enabled" => { if parse_i64_opt(v_owned) is .Some(n) { s.ambient_enabled = n != 0 } }
+            "muted" => { if parse_i64_opt(v_owned) is .Some(n) { s.audio_muted = n != 0 } }
+            "fullscreen" => { if parse_i64_opt(v_owned) is .Some(n) { s.fullscreen = n != 0 } }
+            "quality_preset" => {
+                if parse_i64_opt(v_owned) is .Some(n) {
+                    let max_p = (sandshot_sim.QUALITY_PRESET_COUNT - 1i32).to_i64()
+                    let c = if n < 0 { 0i32 } else if n > max_p { max_p.to_i32() } else { n.to_i32() }
+                    s.quality_preset = c
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn UserSettings.load(mut s: UserSettings, path: str) needs { std.sys.Fs } {
+    let text_opt: Option<str> = try std.sys.Fs.read_text(path)
+    if text_opt is .Some(text) {
+        s.parse_into(text)
+    }
+}
+
+pub fn version() -> u32 {
+    sandshot_game.version()
+}

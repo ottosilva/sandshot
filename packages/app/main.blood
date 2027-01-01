@@ -1,0 +1,1250 @@
+namespace sandshot
+
+priv const SCANCODE_V: i32 = 25i32
+priv const SCANCODE_F2: i32 = 59i32
+priv const SCANCODE_KP_ENTER: i32 = 88i32
+
+priv struct CliOptions {
+    smoke_frames: i32 = 0i32
+    quality_preset: i32 = -1i32
+    enable_validation: bool = false
+    start_chaos: bool = false
+    start_boss: bool = false
+    start_sound_lab: bool = false
+    force_windowed: bool = false
+    full_sim_every_frame: bool = false
+    db_path_override: str = ""
+    dump_frame_path: str = ""
+    dump_screen_path: str = ""
+    dump_atlas_path: str = ""
+    demo_scene: str = ""
+    mode_override: i32 = -1i32
+}
+
+priv fn parse_i32_or(s: str, fb: i32) -> i32 {
+    let opt: Option<i64> = try std.num.parse_i64(s)
+    match opt {
+        .Some(v) => v.to_i32()
+        .None => fb
+    }
+}
+
+priv fn parse_cli(args: [str]) -> CliOptions {
+    let opts = CliOptions {}
+    let i: u64 = 0u64
+    let n = args.len()
+    while i < n {
+        let a = args[i]
+        if a == "--smoke-frames" && i + 1u64 < n {
+            i += 1u64
+            opts.smoke_frames = parse_i32_or(args[i], 0i32)
+            opts.force_windowed = true
+        } else if a == "--benchmark" && i + 1u64 < n {
+            i += 1u64
+            opts.smoke_frames = parse_i32_or(args[i], 60i32)
+            opts.start_chaos = true
+            opts.force_windowed = true
+        } else if a == "--preset" && i + 1u64 < n {
+            i += 1u64
+            let p = parse_i32_or(args[i], 2i32)
+            opts.quality_preset = if p < 0i32 { 0i32 } else if p >= sandshot_sim.QUALITY_PRESET_COUNT { sandshot_sim.QUALITY_PRESET_COUNT - 1i32 } else { p }
+        } else if a == "--windowed" {
+            opts.force_windowed = true
+        } else if a == "--full-sim-every-frame" {
+            opts.full_sim_every_frame = true
+        } else if a == "--sound-lab" {
+            opts.start_sound_lab = true
+        } else if a == "--validate" {
+            opts.enable_validation = true
+        } else if a == "--no-validate" {
+            opts.enable_validation = false
+        } else if a == "--boss" {
+            opts.start_boss = true
+        } else if a == "--db" && i + 1u64 < n {
+            i += 1u64
+            opts.db_path_override = args[i].clone()
+        } else if a == "--dump-frame" && i + 1u64 < n {
+            i += 1u64
+            opts.dump_frame_path = args[i].clone()
+        } else if a == "--dump-screen" && i + 1u64 < n {
+            i += 1u64
+            opts.dump_screen_path = args[i].clone()
+        } else if a == "--dump-atlas" && i + 1u64 < n {
+            i += 1u64
+            opts.dump_atlas_path = args[i].clone()
+        } else if a == "--demo-scene" && i + 1u64 < n {
+            i += 1u64
+            opts.demo_scene = args[i].clone()
+            opts.force_windowed = true
+        } else if a == "--mode" && i + 1u64 < n {
+            i += 1u64
+            let m = args[i]
+            opts.mode_override = if m == "electro" || m == "b" || m == "1" { 1i32 } else { 0i32 }
+        }
+        i += 1u64
+    }
+    opts
+}
+
+priv fn assign_rebind(mut keys: sandshot_core.KeyBindings, act: RebindAction, sc: i32) {
+    match act {
+        .CastQ => { keys.cast_q = sc }
+        .CastE => { keys.cast_e = sc }
+        .CastF => { keys.cast_f = sc }
+        .CastR => { keys.cast_r = sc }
+        .StopMove => { keys.stop_move = sc }
+        .ToggleHitboxes => { keys.toggle_hitboxes = sc }
+        .ToggleMute => { keys.toggle_mute = sc }
+        .Restart => { keys.restart = sc }
+        .None => {}
+    }
+}
+
+priv fn pump_audio(stream_h: u64, mut sound: sandshot_audio.SoundEngine, mut audio_buf: Vec<f32>) needs { Platform } {
+    if stream_h == 0u64 || sound.silent_mode {
+        return
+    }
+    // Keep ~1024 stereo frames (~21ms @ 48kHz) queued for glitch-free ultra-low-latency audio
+    let target_bytes: i32 = 1024i32 * 2i32 * 4i32
+    let chunk_frames: u64 = 256u64
+    let loops: i32 = 0i32
+    while loops < 6i32 && Platform.sdl_audio_queued_bytes(stream_h) < target_bytes {
+        sound.mix_frames(mut audio_buf, chunk_frames)
+        let _ = Platform.sdl_audio_put(stream_h, audio_buf, (chunk_frames * 2u64).to_i32())
+        loops += 1i32
+    }
+}
+
+priv fn refresh_leaderboard(mut db: sandshot_core.ScoreDb, mut hud: HudState, mut world: sandshot_game.ArenaWorld) needs { std.sys.Fs } {
+    if !db.is_open() {
+        return
+    }
+    hud.top_scores = db.top_scores(10i32, hud.leaderboard_filter, hud.leaderboard_mode_filter)
+    hud.recent_aliases = db.recent_aliases(8i32)
+    let best = db.best_score(-1i32, "", world.game_mode.to_u32().to_i32())
+    if best > world.best_score {
+        world.best_score = best
+    }
+}
+
+priv fn push_emitter_merged(mut dst: Vec<sandshot_sim.GpuEmitter>, em: sandshot_sim.GpuEmitter) {
+    let is_trail = em.kind == 1u32 || em.kind == 2u32 || em.kind == 16u32 || em.kind == 21u32
+    if is_trail {
+        for ji in 0u64..dst.len() {
+            if dst[ji].kind != em.kind {
+                continue
+            }
+            let dx = dst[ji].pos.x - em.prev_pos.x
+            let dy = dst[ji].pos.y - em.prev_pos.y
+            let ddot = dst[ji].dir.x * em.dir.x + dst[ji].dir.y * em.dir.y
+            if dx * dx + dy * dy <= 2.25 && ddot > 0.995 {
+                dst[ji].pos = em.pos
+                dst[ji].radius = std.f32.max(dst[ji].radius, em.radius)
+                dst[ji].strength = std.f32.max(dst[ji].strength, em.strength)
+                return
+            }
+        }
+    }
+    if dst.len() < MAX_EMITTERS {
+        dst.push(em)
+    }
+}
+
+priv fn clear_run_record_state(mut hud: HudState, mut was_running: bool, mut run_recorded: bool, mut run_used_practice: bool, world: sandshot_game.ArenaWorld) {
+    was_running = true
+    run_recorded = false
+    run_used_practice = world.god_mode || hud.chaos_loop
+    hud.last_saved_run_id = 0i64
+    hud.last_saved_run_alias = ""
+    hud.last_saved_run_rank = 0i32
+    hud.last_run_was_new_best = false
+    hud.last_run_was_practice = false
+    hud.last_run_breakdown = sandshot_game.FinalScoreBreakdown {}
+    hud.show_game_over_leaderboard = false
+    hud.editing_alias = false
+    hud.alias_error = ""
+    reset_hud_run_animations(mut hud)
+}
+
+priv fn run_app() -> u8 needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let cli = parse_cli(std.os.args())
+
+    if Platform.sdl_init(256i32) == 0i32 {
+        std.sys.Stdio.eprintln("SDL3 initialization failed.")
+        return 1u8
+    }
+
+    let settings = sandshot_core.UserSettings {}
+    settings.load("sandshot_settings.cfg")
+
+    let start_fullscreen = !cli.force_windowed && settings.fullscreen
+    let resizable = if cli.smoke_frames == 0i32 { 1i32 } else { 0i32 }
+    let title_c = std.ffi.cstr_static("Sandshot — 2.5D Blood + Vulkan 1.3 Arena")
+    let win_h = Platform.sdl_create_window(title_c, 1280i32, 720i32, resizable, if start_fullscreen { 1i32 } else { 0i32 })
+    if win_h == 0u64 {
+        Platform.sdl_quit()
+        return 1u8
+    }
+
+    let init_preset = if cli.quality_preset >= 0i32 {
+        cli.quality_preset
+    } else if settings.quality_preset < 0i32 {
+        0i32
+    } else if settings.quality_preset >= sandshot_sim.QUALITY_PRESET_COUNT {
+        sandshot_sim.QUALITY_PRESET_COUNT - 1i32
+    } else {
+        settings.quality_preset
+    }
+
+    let engine = VulkanEngine {}
+    if !engine.init(win_h, cli.enable_validation, init_preset) {
+        std.sys.Stdio.eprintln("VulkanEngine initialization failed.")
+        Platform.sdl_destroy_window(win_h)
+        Platform.sdl_quit()
+        return 1u8
+    }
+
+    let sound = sandshot_audio.SoundEngine.new(cli.smoke_frames > 0i32)
+    sound.set_master_volume(settings.master_volume)
+    sound.set_hitmarker_volume(settings.hitmarker_volume)
+    sound.set_ambient_volume(settings.ambient_volume)
+    sound.ambient_enabled = settings.ambient_enabled
+    sound.muted = settings.audio_muted
+
+    let audio_stream: u64 = if cli.smoke_frames == 0i32 {
+        Platform.sdl_audio_open(sandshot_audio.SAMPLE_RATE.to_i32())
+    } else {
+        0u64
+    }
+    let audio_buf = Vec.filled<f32>(512, 0.0)
+
+    if cli.mode_override >= 0i32 {
+        settings.game_mode = sandshot_game.game_mode_from_i32(cli.mode_override)
+    } else if cli.demo_scene == "electro_flock" || cli.demo_scene == "electro_short" || cli.demo_scene == "boss_electro" || cli.demo_scene == "boss_electro_exec" {
+        settings.game_mode = sandshot_game.GameMode.ElectroCoop
+    } else if cli.demo_scene == "boss_classic" || cli.demo_scene == "boss_classic_exec" {
+        settings.game_mode = sandshot_game.GameMode.Classic
+    }
+
+    let world = sandshot_game.ArenaWorld.new(settings.difficulty, 0u32, settings.game_mode)
+    let preset_cfg = sandshot_sim.quality_preset(init_preset)
+    let tuning = SimTuning {
+        quality_preset: init_preset
+        active_particles: preset_cfg.particle_count.to_i32()
+        pressure_iters: preset_cfg.pressure_iters
+        sand_passes: preset_cfg.sand_passes
+    }
+    engine.reset_terrain(world.rocks, world.game_mode)
+
+    let use_db = cli.smoke_frames == 0i32 || !cli.db_path_override.is_empty()
+    let db_path = if cli.db_path_override.is_empty() { "sandshot_scores.db" } else { cli.db_path_override.clone() }
+    let score_db = if use_db { sandshot_core.ScoreDb.open(db_path) } else { sandshot_core.ScoreDb.empty() }
+
+    let hud = HudState {
+        show_main_menu: cli.smoke_frames == 0i32 && !cli.start_boss && !cli.start_sound_lab
+        has_started_once: cli.smoke_frames > 0i32 || cli.start_boss || cli.start_sound_lab
+        show_sound_lab: cli.start_sound_lab
+        chaos_loop: cli.start_chaos
+    }
+
+    if score_db.is_open() {
+        hud.active_alias = score_db.load_last_alias()
+        refresh_leaderboard(mut score_db, mut hud, mut world)
+    }
+    if cli.smoke_frames == 0i32 && !cli.start_sound_lab && hud.active_alias.is_empty() {
+        hud.needs_initial_alias = true
+        hud.focus_alias_input = true
+    }
+
+    if cli.start_sound_lab {
+        world.god_mode = true
+        world.auto_spawn = false
+        world.reset(0u32)
+        let p0 = world.player.pos
+        world.spawn_npc_at(p0.add(sandshot_game.vec2(150.0, 0.0)), 0.01)
+        world.spawn_npc_at(p0.add(sandshot_game.vec2(135.0, -95.0)), 0.01)
+        world.spawn_npc_at(p0.add(sandshot_game.vec2(148.0, -82.0)), 0.01)
+        world.spawn_npc_at(p0.add(sandshot_game.vec2(-155.0, 35.0)), 0.01)
+    }
+
+    if cli.start_chaos {
+        world.god_mode = true
+        let _ = world.try_cast_r()
+    }
+    if cli.start_boss {
+        world.spawn_boss_now()
+    }
+
+    // Demo scenes for visual regression inspection
+    if !cli.demo_scene.is_empty() {
+        if cli.demo_scene == "evap" || cli.demo_scene == "refill" {
+            world.god_mode = true
+            let _ = world.try_cast_f(sandshot_game.vec2(545.0, 165.0))
+            let _ = world.try_cast_r()
+        } else if cli.demo_scene == "qburn" {
+            world.auto_spawn = false
+            world.god_mode = true
+            world.reset(1337u32)
+            world.spawn_npc_at(sandshot_game.vec2(268.0, 170.0), 0.01)
+            world.spawn_npc_at(sandshot_game.vec2(775.0, 216.0), 0.01)
+            let _ = world.try_cast_q(sandshot_game.vec2(268.0, 170.0))
+        } else if cli.demo_scene == "electro_flock" || cli.demo_scene == "electro_short" || cli.demo_scene == "electro_storm" {
+            world.auto_spawn = false
+            world.god_mode = true
+            world.set_game_mode(sandshot_game.GameMode.ElectroCoop, true)
+            world.reset(1337u32)
+            world.spawn_npc_at(sandshot_game.vec2(595.0, 265.0), 0.01)
+            world.spawn_npc_at(sandshot_game.vec2(655.0, 295.0), 0.01)
+            world.spawn_npc_at(sandshot_game.vec2(325.0, 225.0), 0.01)
+            world.spawn_npc_at(sandshot_game.vec2(355.0, 320.0), 0.01)
+            world.spawn_npc_at(sandshot_game.vec2(685.0, 185.0), 0.01)
+            engine.reset_terrain(world.rocks, world.game_mode)
+        } else if cli.demo_scene == "boss_classic" || cli.demo_scene == "boss_classic_exec" || cli.demo_scene == "boss_electro" || cli.demo_scene == "boss_electro_exec" || cli.demo_scene == "boss_smite" {
+            let is_elec = cli.demo_scene == "boss_electro" || cli.demo_scene == "boss_electro_exec"
+            let is_exec = cli.demo_scene == "boss_classic_exec" || cli.demo_scene == "boss_electro_exec" || cli.demo_scene == "boss_smite"
+            world.auto_spawn = false
+            world.god_mode = true
+            world.set_game_mode(if is_elec { sandshot_game.GameMode.ElectroCoop } else { sandshot_game.GameMode.Classic }, true)
+            world.reset(1337u32)
+            world.spawn_boss_now()
+            let idle = sandshot_game.InputState {}
+            for _ in 0i32..146i32 {
+                world.step(1.0 / 60.0, idle)
+            }
+            if is_exec {
+                world.set_boss_hp_for_testing(300.0)
+                world.step(1.0 / 60.0, idle)
+            }
+            if cli.demo_scene == "boss_smite" {
+                let _ = world.try_cast_e(world.boss.pos)
+                let _ = world.try_cast_f(world.boss.pos)
+            }
+            engine.reset_terrain(world.rocks, world.game_mode)
+        } else if cli.demo_scene == "flash" {
+            world.god_mode = true
+            let _ = world.try_cast_f(sandshot_game.vec2(650.0, 210.0))
+        } else if cli.demo_scene == "hud_x2" || cli.demo_scene == "gameover" {
+            world.auto_spawn = false
+            world.god_mode = true
+            world.reset(1337u32)
+            for k in 0i32..27i32 {
+                world.spawn_npc_at(world.player.pos.add(sandshot_game.vec2(75.0, 0.0)), 0.01)
+                let _ = world.try_cast_q(world.player.pos.add(sandshot_game.vec2(120.0, 0.0)))
+                let move_in = sandshot_game.InputState {
+                    move_axis: if (k % 2i32) == 0i32 { sandshot_game.vec2(0.0, 1.0) } else { sandshot_game.vec2(0.0, -1.0) }
+                }
+                for _ in 0i32..36i32 {
+                    world.step(1.0 / 60.0, move_in)
+                }
+            }
+            for i in 0i32..75i32 {
+                let a = i.to_f32() * 0.08
+                world.spawn_npc_at(world.player.pos.add(sandshot_game.vec2(std.f32.cos(a) * 95.0, std.f32.sin(a) * 95.0)), 5.0)
+            }
+            let _ = world.try_cast_r()
+            if cli.demo_scene == "hud_x2" {
+                let to_h = sandshot_game.InputState { cursor_world: world.heart.pos, right_click_pressed: true }
+                let s_i: i32 = 0i32
+                while s_i < 300i32 && world.heart.active {
+                    world.step(1.0 / 60.0, to_h)
+                    to_h.right_click_pressed = false
+                    s_i += 1i32
+                }
+                let _ = world.consume_events()
+                let _ = world.consume_audio_cues()
+                let notices = world.consume_hud_notices()
+                for ni in 0u64..notices.len() {
+                    push_hud_notice(mut hud, notices[ni])
+                }
+                push_hud_notice(mut hud, sandshot_game.HudNotice {
+                    kind: sandshot_game.HudNoticeKind.StreakX2Activated
+                    world_pos: world.player.pos
+                    value: 27u32
+                    bonus: true
+                    group: sandshot_game.PickupGroup.Attack
+                })
+                world.auto_spawn = true
+            } else {
+                world.god_mode = false
+                world.rain_zones.clear()
+                world.extra_lives = 0i32
+                world.buffs.has_shield = false
+                world.player.invuln_timer = 0.0
+                let idle = sandshot_game.InputState {}
+                world.spawn_npc_at(world.player.pos, 100.0)
+                world.step(1.0 / 60.0, idle)
+                hud.active_alias = "Otto"
+                hud.last_run_breakdown = world.compute_final_score()
+                if hud.last_run_breakdown.final_score > world.best_score {
+                    world.best_score = hud.last_run_breakdown.final_score
+                }
+                hud.last_run_was_practice = false
+                hud.last_run_was_new_best = true
+                hud.last_saved_run_rank = 1i32
+                hud.was_running_last_frame = false
+                hud.game_over_reveal_timer = 1.0
+            }
+        } else if cli.demo_scene == "menu" {
+            hud.show_main_menu = true
+            hud.needs_initial_alias = false
+            hud.active_alias = "Otto"
+        }
+    }
+
+    let was_running = !world.is_run_over()
+    let run_recorded = false
+    let run_used_practice = cli.start_chaos || cli.start_boss || world.god_mode || hud.chaos_loop
+
+    let running = true
+    let fixed_dt: f64 = 1.0 / 120.0
+    let accumulator: f64 = 0.0
+    let sim_clock: f64 = 0.0
+    let chaos_timer: f64 = 0.0
+    let prev_ticks = Platform.sdl_perf_counter()
+    let perf_freq = Platform.sdl_perf_freq().to_f64()
+
+    let gpu_emitters: Vec<sandshot_sim.GpuEmitter> = Vec.with_capacity<sandshot_sim.GpuEmitter>(MAX_EMITTERS)
+    let pending_sim_emitters: Vec<sandshot_sim.GpuEmitter> = Vec.with_capacity<sandshot_sim.GpuEmitter>(MAX_EMITTERS)
+    let gpu_entities: Vec<sandshot_sim.GpuEntity> = Vec.with_capacity<sandshot_sim.GpuEntity>(MAX_ENTITIES)
+    let gpu_hitboxes: Vec<sandshot_sim.GpuHitbox> = Vec.with_capacity<sandshot_sim.GpuHitbox>(MAX_HITBOXES)
+
+    let ui_draw = UiDraw.new()
+    let ui_input = UiInput {}
+    let text_input_active_sdl = false
+
+    let cast_skill: u32 = 0u32
+    let cast_timer: f32 = 0.0
+    let cast_dur: f32 = 0.18
+    let prev_render_player_pos = world.player.pos
+    let moving_smooth: f32 = 0.0
+
+    let rendered_frames: i32 = 0i32
+    let deferred_obstacle_refresh = false
+    let menu_bg_valid = false
+    let sim_step_accum: f64 = 0.0
+    let sim_step_interval: f64 = 1.0 / 60.0
+
+    while running {
+        let frame_start_ticks = Platform.sdl_perf_counter()
+        ui_input.begin_frame()
+        let frame_input = sandshot_game.InputState {}
+
+        let ev = SandEvent {}
+        while Platform.sdl_poll_event(mut ev) != 0i32 {
+            if ev.kind == EV_QUIT {
+                running = false
+            } else if ev.kind == EV_RESIZED {
+                engine.on_window_resized()
+                menu_bg_valid = false
+            } else if ev.kind == EV_WHEEL {
+                ui_input.wheel_y += ev.wheel_y
+            } else if ev.kind == EV_MOUSE_DOWN {
+                if ev.button == MOUSE_BTN_LEFT {
+                    ui_input.left_down = true
+                    ui_input.left_pressed = true
+                } else if ev.button == MOUSE_BTN_RIGHT && !hud.show_main_menu && !ui_input.want_capture_mouse {
+                    frame_input.right_click_pressed = true
+                }
+            } else if ev.kind == EV_MOUSE_UP {
+                if ev.button == MOUSE_BTN_LEFT {
+                    ui_input.left_down = false
+                    ui_input.left_released = true
+                }
+            } else if ev.kind == EV_TEXT_INPUT {
+                if ev.text_len > 0u32 {
+                    let tlen = if ev.text_len > 15u32 { 15u64 } else { ev.text_len.to_u64() }
+                    let bytes: Vec<u8> = []
+                    for ti in 0u64..tlen {
+                        bytes.push(ev.text[ti])
+                    }
+                    let chunk = std.text.from_utf8(bytes) catch { _ => "" }
+                    ui_input.typed_text.push(chunk)
+                }
+            } else if ev.kind == EV_KEY_DOWN {
+                let sc = ev.scancode
+                if sc == sandshot_core.SCANCODE_BACKSPACE {
+                    ui_input.backspace_pressed = true
+                }
+                if ev.repeat != 0i32 {
+                    continue
+                }
+                if sc == sandshot_core.SCANCODE_RETURN || sc == SCANCODE_KP_ENTER {
+                    ui_input.enter_pressed = true
+                }
+                if sc == sandshot_core.SCANCODE_ESCAPE {
+                    ui_input.escape_pressed = true
+                }
+
+                // Custom keybind capture
+                if hud.rebinding != RebindAction.None {
+                    if sc != sandshot_core.SCANCODE_ESCAPE {
+                        assign_rebind(mut settings.keys, hud.rebinding, sc)
+                        settings.save("sandshot_settings.cfg")
+                    }
+                    hud.rebinding = RebindAction.None
+                    continue
+                }
+
+                let text_active = ui_input.focused_input_id != 0u32 || hud.editing_alias || hud.needs_initial_alias
+
+                if sc == sandshot_core.SCANCODE_ESCAPE {
+                    if hud.needs_initial_alias {
+                        // keep alias screen active
+                    } else if hud.editing_alias {
+                        hud.editing_alias = false
+                        hud.alias_error = ""
+                        ui_input.focused_input_id = 0u32
+                    } else if hud.show_main_menu && hud.menu_screen != MenuScreen.Main {
+                        hud.menu_screen = MenuScreen.Main
+                    } else if !hud.show_main_menu && world.is_run_over() && hud.show_game_over_leaderboard {
+                        hud.show_game_over_leaderboard = false
+                    } else {
+                        hud.show_main_menu = !hud.show_main_menu
+                        if hud.show_main_menu {
+                            hud.menu_screen = MenuScreen.Main
+                            hud.show_game_over_leaderboard = false
+                        } else {
+                            hud.has_started_once = true
+                        }
+                    }
+                } else if sc == sandshot_core.SCANCODE_F11 {
+                    settings.fullscreen = !settings.fullscreen
+                    Platform.sdl_set_fullscreen(win_h, if settings.fullscreen { 1i32 } else { 0i32 })
+                    settings.save("sandshot_settings.cfg")
+                } else if text_active {
+                    // let text input widget consume keys
+                } else if hud.show_main_menu && hud.menu_screen == MenuScreen.Main && (sc == sandshot_core.SCANCODE_RETURN || sc == SCANCODE_KP_ENTER) {
+                    hud.show_main_menu = false
+                    hud.has_started_once = true
+                } else if sc == sandshot_core.SCANCODE_F1 || sc == sandshot_core.SCANCODE_TAB {
+                    hud.show_profiler_panel = !hud.show_profiler_panel
+                } else if sc == SCANCODE_F2 {
+                    hud.show_sound_lab = !hud.show_sound_lab
+                    sound.play(sandshot_game.AudioCueKind.UiClick, 0.0, 0.72, 1.0, 0i16, 0u8, sim_clock)
+                } else if sc == settings.keys.toggle_hitboxes {
+                    tuning.show_hitboxes = !tuning.show_hitboxes
+                } else if sc == SCANCODE_V {
+                    tuning.show_fluid_debug = !tuning.show_fluid_debug
+                } else if sc == settings.keys.toggle_mute {
+                    settings.audio_muted = !settings.audio_muted
+                    sound.muted = settings.audio_muted
+                    settings.save("sandshot_settings.cfg")
+                } else if !hud.show_main_menu && !ui_input.want_capture_keyboard {
+                    if sc == settings.keys.cast_q { frame_input.cast_q = true }
+                    if sc == settings.keys.cast_e { frame_input.cast_e = true }
+                    if sc == settings.keys.cast_f { frame_input.cast_f = true }
+                    if sc == settings.keys.cast_r { frame_input.cast_r = true }
+                    if sc == settings.keys.stop_move { frame_input.stop_move = true }
+                    if sc == settings.keys.restart || (world.is_run_over() && !hud.show_game_over_leaderboard && sc == sandshot_core.SCANCODE_SPACE) {
+                        frame_input.restart = true
+                    }
+                }
+            }
+        }
+
+        let now_ticks = Platform.sdl_perf_counter()
+        let raw_dt = if perf_freq > 1.0 { (now_ticks - prev_ticks).to_f64() / perf_freq } else { 1.0 / 60.0 }
+        prev_ticks = now_ticks
+        if cli.demo_scene == "qburn" || cli.demo_scene == "electro_short" {
+            raw_dt = 1.0 / 120.0
+        }
+        if raw_dt < 0.0005 { raw_dt = 0.0005 }
+        if raw_dt > 0.05 { raw_dt = 0.05 }
+        sim_clock += raw_dt
+
+        // Refresh window dimensions ONCE per frame (0 SDL3 FFI calls in screen_to_arena / arena_to_screen!)
+        engine.update_window_metrics()
+        if cli.smoke_frames == 0i32 && (engine.win_pix_w <= 0i32 || engine.win_pix_h <= 0i32) {
+            pump_audio(audio_stream, mut sound, mut audio_buf)
+            Platform.sdl_delay_ns(16_000_000u64)
+            continue
+        }
+
+        let inst_ms = (raw_dt * 1000.0).to_f32()
+        let inst_fps = 1000.0 / std.f32.max(0.05, inst_ms)
+        hud.frame_ms_smoothed = hud.frame_ms_smoothed * 0.90 + inst_ms * 0.10
+        hud.fps_smoothed = hud.fps_smoothed * 0.90 + inst_fps * 0.10
+
+        let mx: f32 = 0.0
+        let my: f32 = 0.0
+        let mouse_btns = Platform.sdl_get_mouse_state(mut mx, mut my)
+        ui_input.mouse_x = mx
+        ui_input.mouse_y = my
+        ui_input.left_down = (mouse_btns & MOUSE_LMASK) != 0u32
+
+        frame_input.cursor_world = engine.screen_to_arena(mx, my, world.config.width, world.config.height)
+        if cli.demo_scene == "qburn" && rendered_frames == 68i32 {
+            frame_input.cursor_world = sandshot_game.vec2(812.0, 212.0)
+            frame_input.cast_q = true
+        }
+        if cli.demo_scene == "electro_short" && rendered_frames == 12i32 {
+            frame_input.cursor_world = sandshot_game.vec2(595.0, 265.0)
+            frame_input.cast_q = true
+        }
+        if cli.demo_scene == "electro_storm" && rendered_frames == 12i32 {
+            frame_input.cast_r = true
+        }
+        frame_input.right_click_held = !hud.show_main_menu && !ui_input.want_capture_mouse && ((mouse_btns & MOUSE_RMASK) != 0u32)
+
+        // WASD direct movement
+        let kb_blocked = hud.show_main_menu || ui_input.want_capture_keyboard || hud.editing_alias || hud.needs_initial_alias || hud.rebinding != RebindAction.None
+        if !kb_blocked {
+            if Platform.sdl_is_key_down(sandshot_core.SCANCODE_W) != 0i32 { frame_input.move_axis.y -= 1.0 }
+            if Platform.sdl_is_key_down(sandshot_core.SCANCODE_S) != 0i32 { frame_input.move_axis.y += 1.0 }
+            if Platform.sdl_is_key_down(sandshot_core.SCANCODE_A) != 0i32 { frame_input.move_axis.x -= 1.0 }
+            if Platform.sdl_is_key_down(sandshot_core.SCANCODE_D) != 0i32 { frame_input.move_axis.x += 1.0 }
+        }
+
+        if !hud.show_main_menu {
+            if world.god_mode || hud.chaos_loop || hud.show_sound_lab {
+                run_used_practice = true
+            }
+            if hud.chaos_loop {
+                chaos_timer += raw_dt
+                if chaos_timer >= 0.45 {
+                    chaos_timer = 0.0
+                    world.trigger_chaos_burst()
+                }
+            }
+            if frame_input.restart {
+                world.reset(0u32)
+                engine.reset_terrain(world.rocks, world.game_mode)
+                clear_run_record_state(mut hud, mut was_running, mut run_recorded, mut run_used_practice, world)
+                frame_input.restart = false
+            }
+
+            accumulator += raw_dt
+            let applied_once = false
+            while accumulator >= fixed_dt {
+                let step_in = frame_input
+                if applied_once {
+                    step_in.cast_q = false
+                    step_in.cast_e = false
+                    step_in.cast_f = false
+                    step_in.cast_r = false
+                    step_in.stop_move = false
+                    step_in.right_click_pressed = false
+                }
+                world.step(fixed_dt.to_f32(), step_in)
+                accumulator -= fixed_dt
+                applied_once = true
+            }
+            if !applied_once && (frame_input.cast_q || frame_input.cast_e || frame_input.cast_f || frame_input.cast_r || frame_input.stop_move || frame_input.right_click_pressed) {
+                world.step(0.0001, frame_input)
+            }
+
+            if was_running && world.is_run_over() && !run_recorded {
+                run_recorded = true
+                hud.show_game_over_leaderboard = false
+                hud.editing_alias = false
+                hud.last_run_was_practice = run_used_practice
+                hud.last_run_breakdown = world.compute_final_score()
+                if hud.last_run_breakdown.final_score > world.best_score {
+                    world.best_score = hud.last_run_breakdown.final_score
+                }
+                if !run_used_practice && cli.smoke_frames == 0i32 && score_db.is_open() {
+                    let prev_best = score_db.best_score(-1i32, "", world.game_mode.to_u32().to_i32())
+                    let br = hud.last_run_breakdown
+                    let run_id = score_db.record_run(
+                        hud.active_alias,
+                        br.final_score,
+                        world.survival_time,
+                        world.difficulty,
+                        0u32,
+                        br.kills,
+                        br.best_streak,
+                        br.distance_km,
+                        world.game_mode,
+                    )
+                    hud.last_saved_run_id = run_id
+                    hud.last_saved_run_alias = hud.active_alias.clone()
+                    hud.last_saved_run_rank = if run_id > 0i64 { score_db.rank_of_run(run_id, -1i32, world.game_mode.to_u32().to_i32()) } else { 0i32 }
+                    hud.last_run_was_new_best = run_id > 0i64 && br.final_score > prev_best && br.final_score > 0u32
+                    refresh_leaderboard(mut score_db, mut hud, mut world)
+                }
+            }
+            was_running = !world.is_run_over()
+
+            let notices = world.consume_hud_notices()
+            for ni in 0u64..notices.len() {
+                push_hud_notice(mut hud, notices[ni])
+            }
+        } else {
+            accumulator = 0.0
+        }
+
+        // Play procedural Blood audio cues + track cast pose
+        cast_timer = std.f32.max(0.0, cast_timer - raw_dt.to_f32())
+        let audio_cues = world.consume_audio_cues()
+        for ci in 0u64..audio_cues.len() {
+            let cue = audio_cues[ci]
+            let pan = (cue.pos.x / std.f32.max(1.0, world.config.width)) * 2.0 - 1.0
+            sound.play_cue(cue, pan, sim_clock)
+            match cue.kind {
+                .CastQ | .CastRainQ => { cast_skill = 1u32; cast_dur = 0.18; cast_timer = 0.18 }
+                .CastR | .CastStormR | .CastigoSmite => { cast_skill = 3u32; cast_dur = 0.38; cast_timer = 0.38 }
+                .CastEDest | .CastF => { cast_skill = 0u32; cast_timer = 0.0 }
+                _ => {}
+            }
+        }
+
+        // Build pure-Blood UI frame (using cached per-frame window metrics)
+        let ui_w = std.f32.max(1.0, engine.win_logical_w.to_f32())
+        let ui_h = std.f32.max(1.0, engine.win_logical_h.to_f32())
+
+        ui_draw.begin(ui_w, ui_h, sim_clock.to_f32())
+        let hud_actions = draw_game_hud_and_profiler(
+            mut ui_draw,
+            mut ui_input,
+            engine.fonts,
+            mut world,
+            engine,
+            mut tuning,
+            mut settings,
+            mut sound,
+            mut hud,
+            raw_dt.to_f32(),
+            sim_clock.to_f32(),
+            sim_clock,
+        )
+        ui_input.end_frame()
+
+        if ui_input.sfx_hover {
+            sound.play(sandshot_game.AudioCueKind.UiHover, 0.0, 0.45, 1.0, 0i16, 0u8, sim_clock)
+        }
+        if ui_input.sfx_click {
+            sound.play(sandshot_game.AudioCueKind.UiClick, 0.0, 0.72, 1.0, 0i16, 0u8, sim_clock)
+        }
+
+        let need_text = ui_input.focused_input_id != 0u32
+        if need_text != text_input_active_sdl {
+            text_input_active_sdl = need_text
+            if need_text { Platform.sdl_start_text_input(win_h) } else { Platform.sdl_stop_text_input(win_h) }
+        }
+
+        let freeze_world = hud.show_main_menu && !hud.show_sound_lab && !hud.show_profiler_panel && menu_bg_valid
+        if !hud.show_main_menu || hud.show_sound_lab || hud.show_profiler_panel {
+            menu_bg_valid = false
+        }
+
+        if freeze_world {
+            // World is paused behind Main Menu & cached in uOutput -> skip CPU packing & GPU Stages 1..7!
+            let _ = world.consume_events()
+            pending_sim_emitters.clear()
+            sim_step_accum = 0.0
+            let dummy_params = sandshot_sim.GpuSimParams {}
+            gpu_emitters.clear()
+            gpu_entities.clear()
+            gpu_hitboxes.clear()
+            engine.render_frame(
+                dummy_params,
+                gpu_emitters,
+                0u32,
+                gpu_entities,
+                gpu_hitboxes,
+                ui_draw.verts,
+                ui_w,
+                ui_h,
+                tuning,
+                false,
+                false,
+                true,
+            )
+        } else {
+            // Pack GPU buffers from authoritative CPU state
+            gpu_emitters.clear()
+            let events = world.consume_events()
+            let has_big_explosion = false
+            let footstep_count: u32 = 0u32
+            for ei in 0u64..events.len() {
+                let e = events[ei]
+                if e.kind == sandshot_game.VisualEventKind.ChaosExplosion || e.kind == sandshot_game.VisualEventKind.ReviveExplosion || e.kind == sandshot_game.VisualEventKind.CastigoSmite {
+                    has_big_explosion = true
+                }
+                if e.kind == sandshot_game.VisualEventKind.Footstep {
+                    if footstep_count >= 6u32 {
+                        continue
+                    }
+                    footstep_count += 1u32
+                }
+                push_emitter_merged(mut gpu_emitters, sandshot_sim.GpuEmitter {
+                    prev_pos: sandshot_sim.GpuVec2 { x: e.prev_pos.x, y: e.prev_pos.y }
+                    pos: sandshot_sim.GpuVec2 { x: e.pos.x, y: e.pos.y }
+                    dir: sandshot_sim.GpuVec2 { x: e.dir.x, y: e.dir.y }
+                    radius: e.radius
+                    strength: e.strength
+                    kind: e.kind.to_u32()
+                })
+            }
+
+            gpu_entities.clear()
+            {
+                let pl = world.player
+                let move_step = std.f32.hypot(pl.pos.x - prev_render_player_pos.x, pl.pos.y - prev_render_player_pos.y)
+                prev_render_player_pos = pl.pos
+                if move_step > 0.06 && move_step < 65.0 {
+                    moving_smooth = 0.10
+                } else {
+                    moving_smooth = std.f32.max(0.0, moving_smooth - raw_dt.to_f32())
+                }
+                let is_moving = moving_smooth > 0.0 && !hud.show_main_menu
+                let is_casting = pl.cast_anim_timer > 0.0 || cast_timer > 0.0
+                let cast_prog01 = if cast_timer > 0.0 && cast_dur > 0.0001 {
+                    std.f32.clamp(1.0 - cast_timer / cast_dur, 0.0, 1.0)
+                } else { 0.0 }
+                let cast_prog_bits = std.f32.round(cast_prog01 * 15.0).to_u32() & 15u32
+                let fl: u32 = (if is_casting { 1u32 } else { 0u32 })
+                    | (if pl.invuln_timer > 0.0 { 2u32 } else { 0u32 })
+                    | ((if is_casting { cast_skill & 3u32 } else { 0u32 }) << 2u32)
+                    | (cast_prog_bits << 4u32)
+                    | (if is_moving { 256u32 } else { 0u32 })
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: pl.pos.x, y: pl.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: pl.facing.x, y: pl.facing.y }
+                    radius: pl.radius
+                    anim_phase: pl.anim_phase
+                    kind: 0u32
+                    flags: fl
+                })
+            }
+            for i in 0u64..world.npcs.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let npc = world.npcs[i]
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: npc.pos.x, y: npc.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: npc.facing.x, y: npc.facing.y }
+                    radius: npc.radius
+                    anim_phase: npc.anim_phase
+                    kind: 1u32
+                    flags: (npc.id % 3u32) | (((npc.id * 37u32) & 63u32) << 2u32) | (if npc.in_water { 256u32 } else { 0u32 })
+                })
+            }
+            for i in 0u64..world.dying_npcs.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let dn = world.dying_npcs[i]
+                let db = std.f32.clamp(std.f32.round((dn.age / std.f32.max(0.01, dn.duration)) * 255.0), 0.0, 255.0).to_u32()
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: dn.pos.x, y: dn.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: dn.facing.x, y: dn.facing.y }
+                    radius: dn.radius
+                    anim_phase: dn.anim_phase
+                    kind: 1u32
+                    flags: (dn.id % 3u32) | (((dn.id * 37u32) & 63u32) << 2u32) | 512u32 | (db << 10u32) | (if dn.hit_stop_timer > 0.0 { 262144u32 } else { 0u32 })
+                })
+            }
+            for i in 0u64..world.projectiles.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let pr = world.projectiles[i]
+                let vl = std.f32.hypot(pr.vel.x, pr.vel.y)
+                let fx = if vl > 0.0001 { pr.vel.x / vl } else { 1.0 }
+                let fy = if vl > 0.0001 { pr.vel.y / vl } else { 0.0 }
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: pr.pos.x, y: pr.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: fx, y: fy }
+                    radius: pr.radius
+                    anim_phase: pr.age
+                    kind: 2u32
+                    flags: (if pr.cast_shadow { 0u32 } else { 2u32 }) | (if pr.is_water_bolt { 4u32 } else { 0u32 })
+                })
+            }
+            for i in 0u64..world.rain_zones.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let rz = world.rain_zones[i]
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: rz.pos.x, y: rz.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: 1.0, y: (rz.id & 255u32).to_f32() }
+                    radius: rz.radius
+                    anim_phase: std.f32.clamp(rz.age / std.f32.max(0.01, rz.duration), 0.0, 1.0)
+                    kind: 6u32
+                    flags: rz.id
+                })
+            }
+            for i in 0u64..world.lightning_arcs.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let arc = world.lightning_arcs[i]
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: arc.start_pos.x, y: arc.start_pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: arc.end_pos.x, y: arc.end_pos.y }
+                    radius: 1.0
+                    anim_phase: std.f32.clamp(arc.age / std.f32.max(0.01, arc.duration), 0.0, 1.0)
+                    kind: 7u32
+                    flags: arc.seed
+                })
+            }
+            if world.heart.active && gpu_entities.len() < MAX_ENTITIES {
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: world.heart.pos.x, y: world.heart.pos.y }
+                    radius: world.heart.radius
+                    anim_phase: world.heart.age
+                    kind: 5u32
+                })
+            }
+            for i in 0u64..world.pickups.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let pk = world.pickups[i]
+                let grp_u = match sandshot_game.pickup_meta(pk.kind) {
+                    .Some(m) => m.group.to_u64().to_u32()
+                    .None => 0u32
+                }
+                let kind_u = pk.kind.to_u64().to_u32()
+                let rad: f32 = if pk.kind == sandshot_game.PickupKind.GoldCoins { 8.2 } else if pk.kind == sandshot_game.PickupKind.GoldJackpot { 14.5 } else { 12.6 }
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: pk.pos.x, y: pk.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: pk.max_life, y: (pk.id & 63u32).to_f32() }
+                    radius: rad
+                    anim_phase: pk.age
+                    kind: 8u32
+                    flags: (grp_u & 3u32) | ((kind_u & 15u32) << 2u32)
+                })
+            }
+            for i in 0u64..world.pickup_bursts.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let br = world.pickup_bursts[i]
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: br.pos.x, y: br.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: br.scale, y: (br.id & 63u32).to_f32() }
+                    radius: 28.0 * br.scale
+                    anim_phase: std.f32.clamp(br.age / std.f32.max(0.01, br.duration), 0.0, 1.0)
+                    kind: 9u32
+                    flags: br.group.to_u64().to_u32() & 3u32
+                })
+            }
+            for i in 0u64..world.rocks.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let r = world.rocks[i]
+                let mhp = if r.max_hp > 1i32 { r.max_hp.to_f32() } else { 1.0 }
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: r.pos.x, y: r.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: r.hp.to_f32() / mhp, y: r.hit_flash }
+                    radius: r.radius
+                    kind: 4u32
+                    flags: r.id
+                })
+            }
+            if world.is_boss_active() && gpu_entities.len() < MAX_ENTITIES {
+                let b = world.boss
+                let hb = std.f32.clamp(std.f32.round(b.hit_flash * 255.0), 0.0, 255.0).to_u32()
+                let dp = if b.state == sandshot_game.BossAttackState.Dying { std.f32.clamp(1.0 - b.state_timer / 0.95, 0.0, 1.0) } else { 0.0 }
+                let db = std.f32.clamp(std.f32.round(dp * 255.0), 0.0, 255.0).to_u32()
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: b.pos.x, y: b.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: b.facing.x, y: b.facing.y }
+                    radius: b.radius
+                    anim_phase: b.anim_phase
+                    kind: 10u32
+                    flags: (b.kind.to_u32() & 3u32) | ((b.state.to_u32() & 7u32) << 2u32) | (if b.phase2 { 32u32 } else { 0u32 }) | (if b.execute_ready { 64u32 } else { 0u32 }) | ((hb & 255u32) << 7u32) | ((db & 255u32) << 15u32)
+                })
+            }
+            for i in 0u64..world.boss_projectiles.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let bp = world.boss_projectiles[i]
+                let vl = std.f32.hypot(bp.vel.x, bp.vel.y)
+                let fx = if vl > 0.0001 { bp.vel.x / vl } else { 1.0 }
+                let fy = if vl > 0.0001 { bp.vel.y / vl } else { 0.0 }
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: bp.pos.x, y: bp.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: fx, y: fy }
+                    radius: bp.radius
+                    anim_phase: bp.age
+                    kind: 11u32
+                    flags: bp.style.to_u32()
+                })
+            }
+            for i in 0u64..world.boss_hazards.len() {
+                if gpu_entities.len() >= MAX_ENTITIES { break }
+                let hz = world.boss_hazards[i]
+                let ap = if hz.age < hz.telegraph_duration {
+                    std.f32.clamp(hz.age / std.f32.max(0.01, hz.telegraph_duration), 0.0, 0.999)
+                } else {
+                    1.0 + std.f32.clamp((hz.age - hz.telegraph_duration) / std.f32.max(0.01, hz.active_duration), 0.0, 1.0)
+                }
+                let lb = std.f32.clamp(std.f32.round(hz.length), 0.0, 4095.0).to_u32()
+                gpu_entities.push(sandshot_sim.GpuEntity {
+                    pos: sandshot_sim.GpuVec2 { x: hz.pos.x, y: hz.pos.y }
+                    facing: sandshot_sim.GpuVec2 { x: hz.dir.x, y: hz.dir.y }
+                    radius: hz.radius
+                    anim_phase: ap
+                    kind: 12u32
+                    flags: (hz.kind.to_u32() & 7u32) | (if hz.is_electro { 8u32 } else { 0u32 }) | (lb << 4u32)
+                })
+            }
+
+            gpu_hitboxes.clear()
+            if tuning.show_hitboxes {
+                let hbs = world.collect_hitboxes()
+                for i in 0u64..hbs.len() {
+                    if gpu_hitboxes.len() >= MAX_HITBOXES { break }
+                    gpu_hitboxes.push(sandshot_sim.GpuHitbox {
+                        center: sandshot_sim.GpuVec2 { x: hbs[i].center.x, y: hbs[i].center.y }
+                        radius: hbs[i].radius
+                        category: hbs[i].category
+                    })
+                }
+            }
+
+            let refresh_obstacles = world.consume_obstacles_dirty() || deferred_obstacle_refresh
+            deferred_obstacle_refresh = false
+            if refresh_obstacles && has_big_explosion {
+                deferred_obstacle_refresh = true
+                refresh_obstacles = false
+            }
+
+            // Adaptive 60 Hz Fluid & Sand CA cadence (100% FPS-invariant smoke/fire physics while Particles/2.5D/UI run at full native FPS!)
+            sim_step_accum += raw_dt
+            let run_fluid_sand = cli.full_sim_every_frame || rendered_frames == 0i32 || has_big_explosion || refresh_obstacles || sim_step_accum >= sim_step_interval
+            let cur_em_count = gpu_emitters.len().to_u32()
+            let eff_sim_dt = std.f32.min(raw_dt.to_f32(), 0.033)
+            if run_fluid_sand {
+                if !cli.full_sim_every_frame {
+                    eff_sim_dt = std.f32.clamp(sim_step_accum.to_f32(), 1.0 / 120.0, 1.0 / 30.0)
+                    sim_step_accum = if sim_step_accum >= sim_step_interval {
+                        let rem = sim_step_accum - sim_step_interval
+                        if rem > sim_step_interval { sim_step_interval } else { rem }
+                    } else {
+                        0.0
+                    }
+                } else {
+                    sim_step_accum = 0.0
+                }
+                for pi in 0u64..pending_sim_emitters.len() {
+                    push_emitter_merged(mut gpu_emitters, pending_sim_emitters[pi])
+                }
+                pending_sim_emitters.clear()
+            } else {
+                for gi in 0u64..gpu_emitters.len() {
+                    push_emitter_merged(mut pending_sim_emitters, gpu_emitters[gi])
+                }
+            }
+
+            let pl = world.player
+            let shake = world.screen_shake
+            let kick = world.camera_kick
+            let sx = kick.x + (if shake > 0.001 { std.f32.sin(sim_clock.to_f32() * 73.0) * shake * 4.2 } else { 0.0 })
+            let sy = kick.y + (if shake > 0.001 { std.f32.cos(sim_clock.to_f32() * 89.0) * shake * 4.2 } else { 0.0 })
+            let params = sandshot_sim.GpuSimParams {
+                arena_width: world.config.width
+                arena_height: world.config.height
+                dt: std.f32.min(raw_dt.to_f32(), 0.033)
+                time: sim_clock.to_f32()
+                player_alive: if world.alive { 1u32 } else { 0u32 }
+                screen_shake_x: sx
+                screen_shake_y: sy
+                player_pos: sandshot_sim.GpuVec2 { x: pl.pos.x, y: pl.pos.y }
+                cursor_pos: sandshot_sim.GpuVec2 { x: frame_input.cursor_world.x, y: frame_input.cursor_world.y }
+                move_marker_pos: sandshot_sim.GpuVec2 { x: pl.move_marker_pos.x, y: pl.move_marker_pos.y }
+                move_marker_alpha: std.f32.clamp(pl.move_marker_timer / 0.40, 0.0, 1.0)
+                e_range: world.config.e_max_range
+                flash_ghost_pos: sandshot_sim.GpuVec2 { x: pl.flash_ghost_pos.x, y: pl.flash_ghost_pos.y }
+                flash_ghost_alpha: std.f32.clamp(pl.flash_ghost_timer / 0.42, 0.0, 1.0)
+                player_invuln: pl.invuln_timer
+                chaos_ring_pos: sandshot_sim.GpuVec2 { x: pl.chaos_ring_pos.x, y: pl.chaos_ring_pos.y }
+                chaos_ring_alpha: std.f32.clamp(pl.chaos_ring_timer / 0.72, 0.0, 1.0)
+                chaos_blast_radius: world.config.r_blast_radius
+                revive_pos: sandshot_sim.GpuVec2 { x: pl.revive_pos.x, y: pl.revive_pos.y }
+                revive_alpha: std.f32.clamp(pl.revive_anim_timer / 0.95, 0.0, 1.0)
+                player_awakened: if world.is_awakened() { 1u32 } else { 0u32 }
+                heart_grab_pos: sandshot_sim.GpuVec2 { x: pl.heart_grab_pos.x, y: pl.heart_grab_pos.y }
+                heart_grab_alpha: std.f32.clamp(pl.heart_grab_anim_timer / 1.30, 0.0, 1.0)
+                lol_flash_origin_pos: sandshot_sim.GpuVec2 { x: pl.lol_flash_origin_pos.x, y: pl.lol_flash_origin_pos.y }
+                lol_flash_dest_pos: sandshot_sim.GpuVec2 { x: pl.lol_flash_dest_pos.x, y: pl.lol_flash_dest_pos.y }
+                lol_flash_alpha: std.f32.clamp(pl.lol_flash_timer / 0.46, 0.0, 1.0)
+                f_range: world.config.f_max_range
+                game_mode: world.game_mode.to_u32()
+                boss_active: if world.is_boss_active() { 1u32 } else { 0u32 }
+                boss_pos: sandshot_sim.GpuVec2 { x: world.boss.pos.x, y: world.boss.pos.y }
+                boss_execute_ready: if world.is_boss_active() && world.boss.execute_ready { 1.0 } else { 0.0 }
+                castigo_range: world.config.castigo_range
+                castigo_beam_pos: sandshot_sim.GpuVec2 { x: world.boss.castigo_beam_pos.x, y: world.boss.castigo_beam_pos.y }
+                castigo_beam_alpha: std.f32.clamp(world.boss.castigo_beam_timer / 0.95, 0.0, 1.0)
+                castigo_deny_alpha: std.f32.clamp(world.boss.castigo_deny_flash / 0.65, 0.0, 1.0)
+                player_boss_blink: if pl.boss_revive_blink { 1u32 } else { 0u32 }
+                boss_hp_frac: if world.is_boss_active() { std.f32.clamp(world.boss.hp / std.f32.max(1.0, world.boss.max_hp), 0.0, 1.0) } else { 0.0 }
+                sim_dt: eff_sim_dt
+                q_muzzle_pos: sandshot_sim.GpuVec2 { x: pl.q_muzzle_pos.x, y: pl.q_muzzle_pos.y }
+                q_muzzle_dir: sandshot_sim.GpuVec2 { x: pl.q_muzzle_dir.x, y: pl.q_muzzle_dir.y }
+                q_muzzle_alpha: std.f32.clamp(pl.q_muzzle_timer / 0.055, 0.0, 1.0)
+                q_streak_norm: std.f32.clamp(world.skillshot_streak.to_f32() / std.f32.max(1.0, world.config.skillshot_streak_threshold.to_f32()), 0.0, 1.0)
+                q_overdrive: if world.is_double_score_active() { 1u32 } else { 0u32 }
+            }
+
+            engine.render_frame(
+                params,
+                gpu_emitters,
+                cur_em_count,
+                gpu_entities,
+                gpu_hitboxes,
+                ui_draw.verts,
+                ui_w,
+                ui_h,
+                tuning,
+                refresh_obstacles,
+                run_fluid_sand,
+                false,
+            )
+
+            if hud.show_main_menu && !hud.show_sound_lab && !hud.show_profiler_panel {
+                menu_bg_valid = true
+            }
+        }
+
+        // Incremental lazy audio warmup (1 pool/frame, zero startup stall, boss cues only on demand!)
+        if world.is_boss_active() || hud.show_sound_lab {
+            sound.enable_boss_warmup()
+        }
+        let _ = sound.warmup_next_pool()
+
+        // Sync audio settings & pump SDL3 push-audio stream
+        sound.set_master_volume(settings.master_volume)
+        sound.set_hitmarker_volume(settings.hitmarker_volume)
+        sound.set_ambient_volume(settings.ambient_volume)
+        sound.ambient_enabled = settings.ambient_enabled
+        sound.set_ambient_mode(world.game_mode)
+        sound.ambient_active = !hud.show_main_menu || hud.show_sound_lab
+        sound.muted = settings.audio_muted
+        pump_audio(audio_stream, mut sound, mut audio_buf)
+
+        // Apply HUD actions
+        if hud_actions.settings_changed {
+            settings.save("sandshot_settings.cfg")
+        }
+        if hud_actions.alias_changed {
+            hud.active_alias = hud_actions.pending_alias.clone()
+            if score_db.is_open() {
+                let _ = score_db.save_last_alias(hud.active_alias)
+                refresh_leaderboard(mut score_db, mut hud, mut world)
+            }
+        }
+        if hud_actions.reassign_last_run_alias {
+            if score_db.is_open() && hud.last_saved_run_id > 0i64 && !hud.active_alias.is_empty() {
+                if score_db.update_run_alias(hud.last_saved_run_id, hud.active_alias) {
+                    hud.last_saved_run_alias = hud.active_alias.clone()
+                    refresh_leaderboard(mut score_db, mut hud, mut world)
+                }
+            }
+        }
+        if hud_actions.leaderboard_filter_changed {
+            refresh_leaderboard(mut score_db, mut hud, mut world)
+        }
+        if hud_actions.game_mode_changed {
+            world.set_game_mode(settings.game_mode, true)
+            engine.reset_terrain(world.rocks, world.game_mode)
+            pending_sim_emitters.clear()
+            sim_step_accum = 0.0
+            menu_bg_valid = false
+            hud.leaderboard_mode_filter = settings.game_mode.to_u32().to_i32()
+            clear_run_record_state(mut hud, mut was_running, mut run_recorded, mut run_used_practice, world)
+            refresh_leaderboard(mut score_db, mut hud, mut world)
+        }
+        if hud_actions.difficulty_changed {
+            world.set_difficulty(settings.difficulty, true)
+            engine.reset_terrain(world.rocks, world.game_mode)
+            pending_sim_emitters.clear()
+            sim_step_accum = 0.0
+            menu_bg_valid = false
+            clear_run_record_state(mut hud, mut was_running, mut run_recorded, mut run_used_practice, world)
+        }
+        if hud_actions.request_restart {
+            world.reset(0u32)
+            engine.reset_terrain(world.rocks, world.game_mode)
+            pending_sim_emitters.clear()
+            sim_step_accum = 0.0
+            menu_bg_valid = false
+            clear_run_record_state(mut hud, mut was_running, mut run_recorded, mut run_used_practice, world)
+        }
+        if hud_actions.request_reset_terrain {
+            engine.reset_terrain(world.rocks, world.game_mode)
+            pending_sim_emitters.clear()
+            sim_step_accum = 0.0
+            menu_bg_valid = false
+        }
+        if hud_actions.request_chaos_burst {
+            run_used_practice = true
+            world.trigger_chaos_burst()
+        }
+        if hud_actions.request_spawn_boss_practice {
+            world.reset(0u32)
+            engine.reset_terrain(world.rocks, world.game_mode)
+            pending_sim_emitters.clear()
+            sim_step_accum = 0.0
+            menu_bg_valid = false
+            clear_run_record_state(mut hud, mut was_running, mut run_recorded, mut run_used_practice, world)
+            run_used_practice = true
+            world.spawn_boss_now()
+        }
+        if hud_actions.preset_changed {
+            engine.set_quality_preset(tuning.quality_preset, world.rocks, world.game_mode)
+            pending_sim_emitters.clear()
+            sim_step_accum = 0.0
+            menu_bg_valid = false
+        }
+        if hud_actions.vsync_changed {
+            engine.set_vsync(tuning.vsync)
+        }
+        if hud_actions.fullscreen_changed {
+            Platform.sdl_set_fullscreen(win_h, if settings.fullscreen { 1i32 } else { 0i32 })
+            menu_bg_valid = false
+        }
+        if hud_actions.request_quit {
+            running = false
+        }
+
+        // Gentle ~60 Hz pacing ONLY when idle on Main Menu (keeps gameplay 100% unlocked/full FPS!)
+        if cli.smoke_frames == 0i32 && freeze_world && perf_freq > 1.0 {
+            let elapsed_ns = ((Platform.sdl_perf_counter() - frame_start_ticks).to_f64() * 1_000_000_000.0 / perf_freq).to_u64()
+            let target_ns: u64 = 16_000_000u64
+            if elapsed_ns < target_ns {
+                Platform.sdl_delay_ns(target_ns - elapsed_ns)
+            }
+        }
+
+        rendered_frames += 1i32
+        if cli.smoke_frames > 0i32 && rendered_frames >= cli.smoke_frames {
+            if !cli.dump_frame_path.is_empty() {
+                let _ = engine.dump_output_to_ppm(cli.dump_frame_path)
+            }
+            if !cli.dump_screen_path.is_empty() {
+                let _ = engine.dump_screen_to_ppm(cli.dump_screen_path)
+            }
+            if !cli.dump_atlas_path.is_empty() {
+                let _ = engine.dump_sprite_atlas_to_ppm(cli.dump_atlas_path)
+            }
+            let t = engine.timings
+            let cells_m = (engine.sim_w.to_f64() * engine.sim_h.to_f64() / 1000000.0).to_f32()
+            let report = "=== Sandshot (Blood) 2.5D Vulkan 1.3 GPU Report (${rendered_frames} frames) ===\n"
+            report.push("GPU:                 ${engine.gpu_name}\n")
+            report.push("Sim Grid:            ${engine.sim_w}x${engine.sim_h} (${fmt_f32_2(cells_m)}M cells)\n")
+            report.push("Fluid Grid:          ${engine.fluid_w}x${engine.fluid_h}\n")
+            report.push("Particles:           ${tuning.active_particles}\n")
+            report.push("Fluid Inject+Advect: ${fmt_f32_3(t.fluid_inject_advect_ms)} ms\n")
+            report.push("Fluid Vorticity:     ${fmt_f32_3(t.fluid_vorticity_ms)} ms\n")
+            report.push("Fluid Pressure:      ${fmt_f32_3(t.fluid_pressure_ms)} ms\n")
+            report.push("Sand CA (Margolus):  ${fmt_f32_3(t.sand_ca_ms)} ms\n")
+            report.push("2.5D Particles:      ${fmt_f32_3(t.particles_ms)} ms\n")
+            report.push("2.5D Voxel + SDF:    ${fmt_f32_3(t.composite_light_ms)} ms\n")
+            report.push("HDR Bloom + ACES:    ${fmt_f32_3(t.bloom_tone_map_ms)} ms\n")
+            report.push("Blood UI Overlay:    ${fmt_f32_3(t.imgui_hud_ms)} ms\n")
+            report.push("TOTAL GPU TIME:      ${fmt_f32_3(t.total_gpu_ms)} ms\n")
+            report.push("Validation Errors:   ${engine.validation_errors()}\n")
+            let _ = std.sys.Stdio.write_out(std.bytes.of_str(report)) catch { _ => () }
+            running = false
+        }
+    }
+
+    let val_errs = engine.validation_errors()
+    score_db.close()
+    if audio_stream != 0u64 {
+        Platform.sdl_audio_close(audio_stream)
+    }
+    engine.shutdown()
+    Platform.sdl_destroy_window(win_h)
+    Platform.sdl_quit()
+    if val_errs == 0u32 { 0u8 } else { 2u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { Platform } {
+            run_app()
+        }
+    }
+}

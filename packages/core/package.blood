@@ -1,0 +1,10 @@
+Package {
+    name: "sandshot_core"
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "sandshot_game", source: .Path { path: "../game" } }
+        Dep { name: "sandshot_sim", source: .Path { path: "../sim" } }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

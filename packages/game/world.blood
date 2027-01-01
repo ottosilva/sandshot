@@ -1,0 +1,2921 @@
+namespace sandshot_game
+
+pub const WATER_STATIONS: u64 = 48
+
+pub struct ArenaWorld {
+    pub game_mode: GameMode = GameMode.Classic
+    pub difficulty: Difficulty = Difficulty.Medium
+    pub config: ArenaConfig = ArenaConfig {}
+    pub player: Player = Player {}
+    pub npcs: Vec<Npc> = []
+    pub dying_npcs: Vec<DyingNpc> = []
+    pub projectiles: Vec<Projectile> = []
+    pub q_casts: Vec<QCast> = []
+    pub rain_zones: Vec<RainZone> = []
+    pub lightning_arcs: Vec<LightningArc> = []
+    pub rocks: Vec<RockObstacle> = []
+    pub events: Vec<VisualEvent> = []
+    pub audio_cues: Vec<AudioCue> = []
+    pub hud_notices: Vec<HudNotice> = []
+    pub heart: HeartPickup = HeartPickup {}
+
+    pub boss: BossState = BossState {}
+    pub boss_hazards: Vec<BossHazard> = []
+    pub boss_projectiles: Vec<BossProjectile> = []
+    pub bosses_defeated: u32 = 0u32
+
+    pub pickups: Vec<FloorPickup> = []
+    pub pickup_bursts: Vec<PickupBurst> = []
+    pub buffs: ActiveBuffs = ActiveBuffs {}
+    pub pickup_stats: [PickupStats; 11] = [PickupStats {}; 11]
+    pub group_bag: [PickupGroup; 4] = [
+        PickupGroup.Treasure,
+        PickupGroup.Treasure,
+        PickupGroup.Treasure,
+        PickupGroup.Tempo,
+    ]
+    pub group_bag_pos: u64 = 0
+    pub bag_phase: GamePhase = GamePhase.Early
+    pub auto_pickups: bool = true
+    pub auto_pickup_interval: f32 = 7.5
+    pub auto_pickup_timer: f32 = 3.0
+    pub next_coin_group_id: u32 = 1u32
+    pub coins_collected: u32 = 0u32
+    pub last_picked_in_group: [PickupKind; 4] = [PickupKind.None; 4]
+
+    pub water_fill: [f32; 48] = [1.0; 48]
+    pub water_heat: [f32; 48] = [0.0; 48]
+
+    pub alive: bool = true
+    pub victory: bool = false
+    pub extra_lives: i32 = 0i32
+    pub pending_heart_spawns: i32 = 0i32
+    pub kills: u32 = 0u32
+    pub heart_bonus: u32 = 0u32
+    pub next_heart_kills: u32 = 100u32
+    pub skillshot_streak: u32 = 0u32
+    pub best_skillshot_streak: u32 = 0u32
+    pub distance_units: f32 = 0.0
+    pub auto_spawn: bool = true
+    pub god_mode: bool = false
+    pub obstacles_dirty: bool = false
+    pub score: u32 = 0u32
+    pub best_score: u32 = 0u32
+    pub survival_time: f32 = 0.0
+    pub spawn_timer: f32 = 0.0
+    pub screen_shake: f32 = 0.0
+    pub camera_kick: Vec2 = Vec2 {}
+    pub camera_kick_vel: Vec2 = Vec2 {}
+    pub next_entity_id: u32 = 1u32
+    pub seed: u32 = 0x5A17_D507u32
+    pub rng_state: u32 = 0x5A17_D507u32
+}
+
+priv const WATER_PATH: [Vec2; 10] = [
+    Vec2 { x: 238.0, y: 74.0 },
+    Vec2 { x: 268.0, y: 96.0 },
+    Vec2 { x: 298.0, y: 102.0 },
+    Vec2 { x: 430.0, y: 120.0 },
+    Vec2 { x: 576.0, y: 152.0 },
+    Vec2 { x: 648.0, y: 242.0 },
+    Vec2 { x: 636.0, y: 344.0 },
+    Vec2 { x: 666.0, y: 376.0 },
+    Vec2 { x: 692.0, y: 404.0 },
+    Vec2 { x: 748.0, y: 414.0 },
+]
+
+priv fn water_station_pos(idx: u64) -> Vec2 {
+    let seg_lens: [f32; 9] = [0.0; 9]
+    let total_len: f32 = 0.0
+    for i in 0u64..9u64 {
+        let l = WATER_PATH[i + 1].sub(WATER_PATH[i]).len()
+        seg_lens[i] = l
+        total_len += l
+    }
+    let frac = idx.to_f32() / (WATER_STATIONS - 1).to_f32()
+    let target = frac * total_len
+    for i in 0u64..9u64 {
+        if target <= seg_lens[i] || i == 8 {
+            let u: f32 = if seg_lens[i] > 1.0e-4 {
+                std.f32.clamp(target / seg_lens[i], 0.0, 1.0)
+            } else {
+                0.0
+            }
+            let diff = WATER_PATH[i + 1].sub(WATER_PATH[i])
+            return WATER_PATH[i].add(diff.scale(u))
+        }
+        target -= seg_lens[i]
+    }
+    WATER_PATH[9]
+}
+
+priv fn nearest_water_station(pos: Vec2) -> u64 {
+    let best_idx: u64 = 0
+    let best_dist_sq: f32 = 1.0e20
+    for i in 0u64..WATER_STATIONS {
+        let d = pos.sub(water_station_pos(i))
+        let d_sq = d.len_sq()
+        if d_sq < best_dist_sq {
+            best_dist_sq = d_sq
+            best_idx = i
+        }
+    }
+    best_idx
+}
+
+@overflow(wrap)
+priv fn xorshift32(x0: u32) -> u32 {
+    let x = x0
+    x ^= x << 13u32
+    x ^= x >> 17u32
+    x ^= x << 5u32
+    x
+}
+
+@overflow(wrap)
+priv fn mix_seed(prev: u32) -> u32 {
+    let s = (prev ^ 0x9E37_79B9u32) * 0x85EB_CA6Bu32
+    if s == 0u32 { 0x5A17_D507u32 } else { s }
+}
+
+pub fn ArenaWorld.new(diff: Difficulty, seed: u32, mode: GameMode) -> ArenaWorld {
+    let w = ArenaWorld {
+        game_mode: mode
+        difficulty: diff
+        seed: if seed != 0u32 { seed } else { 0x5A17_D507u32 }
+        rng_state: if seed != 0u32 { seed } else { 0x5A17_D507u32 }
+    }
+    w.apply_difficulty_config(diff)
+    let init_seed = w.seed
+    w.reset(init_seed)
+    w
+}
+
+pub fn ArenaWorld.is_electro_coop(w: ArenaWorld) -> bool {
+    w.game_mode is .ElectroCoop
+}
+
+pub fn ArenaWorld.is_boss_active(w: ArenaWorld) -> bool {
+    w.boss.active
+}
+
+pub fn ArenaWorld.is_castigo_active(w: ArenaWorld) -> bool {
+    w.boss.active && !(w.boss.state is .Dying)
+}
+
+pub fn ArenaWorld.is_run_over(w: ArenaWorld) -> bool {
+    !w.alive || w.victory
+}
+
+pub fn ArenaWorld.is_awakened(_w: ArenaWorld) -> bool {
+    false
+}
+
+pub fn ArenaWorld.total_hearts(w: ArenaWorld) -> i32 {
+    if w.alive { 1i32 + w.extra_lives } else { 0i32 }
+}
+
+pub fn ArenaWorld.heart_progress_total(w: ArenaWorld) -> u32 {
+    w.kills + w.heart_bonus
+}
+
+pub fn ArenaWorld.heart_progress_mod(w: ArenaWorld) -> u32 {
+    let interval = if w.config.heart_kills_interval > 0u32 { w.config.heart_kills_interval } else { 1u32 }
+    w.heart_progress_total() % interval
+}
+
+pub fn ArenaWorld.is_double_score_active(w: ArenaWorld) -> bool {
+    w.skillshot_streak >= w.config.skillshot_streak_threshold
+}
+
+pub fn ArenaWorld.points_per_kill(w: ArenaWorld) -> u32 {
+    if w.is_double_score_active() { 2u32 } else { 1u32 }
+}
+
+pub fn ArenaWorld.distance_km(w: ArenaWorld) -> f32 {
+    w.distance_units / std.f32.max(1.0, w.config.units_per_km)
+}
+
+pub fn ArenaWorld.effective_q_cooldown(w: ArenaWorld) -> f32 {
+    if w.buffs.rapid_q_timer > 0.0 {
+        w.config.q_cooldown * 0.50
+    } else {
+        w.config.q_cooldown
+    }
+}
+
+pub fn ArenaWorld.active_q_cooldown_max(w: ArenaWorld) -> f32 {
+    w.effective_q_cooldown()
+}
+
+pub fn ArenaWorld.active_r_cooldown_max(w: ArenaWorld) -> f32 {
+    w.config.r_cooldown
+}
+
+pub fn ArenaWorld.set_game_mode(mut w: ArenaWorld, mode: GameMode, reset_now: bool) {
+    w.game_mode = mode
+    let d = w.difficulty
+    w.apply_difficulty_config(d)
+    if reset_now {
+        w.reset(0u32)
+    }
+}
+
+pub fn ArenaWorld.apply_difficulty_config(mut w: ArenaWorld, diff: Difficulty) {
+    w.difficulty = diff
+    match diff {
+        .Easy => {
+            w.config.player_speed = 240.0
+            w.config.npc_base_speed = 66.0
+            w.config.npc_max_speed = 116.0
+            w.config.base_spawn_interval = 2.40
+            w.config.min_spawn_interval = 1.05
+            w.config.npc_min_spawn_dist = 410.0
+            w.config.max_active_npcs = 9i32
+            w.config.pair_chance = 0.08
+            w.config.spawn_ramp_mult = 0.65
+            w.config.boss_max_hp = 1200.0
+            w.config.boss_pace_mult = 0.88
+        }
+        .Medium => {
+            w.config.player_speed = 225.0
+            w.config.npc_base_speed = 86.0
+            w.config.npc_max_speed = 147.0
+            w.config.base_spawn_interval = 1.90
+            w.config.min_spawn_interval = 0.79
+            w.config.npc_min_spawn_dist = 385.0
+            w.config.max_active_npcs = 13i32
+            w.config.pair_chance = 0.15
+            w.config.spawn_ramp_mult = 1.05
+            w.config.boss_max_hp = 1500.0
+            w.config.boss_pace_mult = 1.00
+        }
+        .Hard => {
+            w.config.player_speed = 225.0
+            w.config.npc_base_speed = 94.0
+            w.config.npc_max_speed = 158.0
+            w.config.base_spawn_interval = 1.70
+            w.config.min_spawn_interval = 0.67
+            w.config.npc_min_spawn_dist = 370.0
+            w.config.max_active_npcs = 15i32
+            w.config.pair_chance = 0.17
+            w.config.spawn_ramp_mult = 1.15
+            w.config.boss_max_hp = 1800.0
+            w.config.boss_pace_mult = 1.08
+        }
+        .Hardcore => {
+            w.config.player_speed = 225.0
+            w.config.npc_base_speed = 99.0
+            w.config.npc_max_speed = 166.0
+            w.config.base_spawn_interval = 1.52
+            w.config.min_spawn_interval = 0.60
+            w.config.npc_min_spawn_dist = 362.0
+            w.config.max_active_npcs = 16i32
+            w.config.pair_chance = 0.20
+            w.config.spawn_ramp_mult = 1.22
+            w.config.boss_max_hp = 2100.0
+            w.config.boss_pace_mult = 1.18
+        }
+    }
+}
+
+pub fn ArenaWorld.set_difficulty(mut w: ArenaWorld, diff: Difficulty, reset_now: bool) {
+    w.apply_difficulty_config(diff)
+    if reset_now {
+        w.reset(0u32)
+    }
+}
+
+pub fn ArenaWorld.next_rand_float(mut w: ArenaWorld) -> f32 {
+    let x = xorshift32(w.rng_state)
+    w.rng_state = x
+    (x & 0x00FF_FFFFu32).to_f32() / 16_777_216.0
+}
+
+pub fn ArenaWorld.alloc_id(mut w: ArenaWorld) -> u32 {
+    let id = w.next_entity_id
+    w.next_entity_id += 1u32
+    id
+}
+
+pub fn ArenaWorld.reset(mut w: ArenaWorld, new_seed: u32) {
+    if new_seed != 0u32 {
+        w.seed = new_seed
+        w.rng_state = new_seed
+    } else {
+        let s = mix_seed(w.rng_state)
+        w.seed = s
+        w.rng_state = s
+    }
+    w.next_entity_id = 1u32
+
+    let start_pos = vec2(w.config.width * 0.48, w.config.height * 0.50)
+    w.player = Player {
+        pos: start_pos
+        prev_pos: start_pos
+        move_target: start_pos
+        radius: w.config.player_radius
+        facing: vec2(1.0, 0.0)
+    }
+
+    w.npcs.clear()
+    w.dying_npcs.clear()
+    w.projectiles.clear()
+    w.q_casts.clear()
+    w.rain_zones.clear()
+    w.lightning_arcs.clear()
+    w.rocks.clear()
+    w.events.clear()
+    w.audio_cues.clear()
+    w.hud_notices.clear()
+    w.boss = BossState {}
+    w.boss_hazards.clear()
+    w.boss_projectiles.clear()
+    w.bosses_defeated = 0u32
+
+    let init_water: f32 = if w.is_electro_coop() { 0.0 } else { 1.0 }
+    for i in 0u64..WATER_STATIONS {
+        w.water_fill[i] = init_water
+        w.water_heat[i] = 0.0
+    }
+
+    w.pickups.clear()
+    w.pickup_bursts.clear()
+    w.buffs = ActiveBuffs {}
+    for i in 0u64..4u64 {
+        w.last_picked_in_group[i] = PickupKind.None
+    }
+    w.refill_group_bag(GamePhase.Early)
+    w.auto_pickup_timer = 3.0
+    w.coins_collected = 0u32
+
+    w.obstacles_dirty = false
+    w.alive = true
+    w.victory = false
+    w.extra_lives = 0i32
+    w.pending_heart_spawns = 0i32
+    w.kills = 0u32
+    w.heart_bonus = 0u32
+    w.next_heart_kills = w.config.heart_kills_interval
+    w.skillshot_streak = 0u32
+    w.best_skillshot_streak = 0u32
+    w.distance_units = 0.0
+    w.heart = HeartPickup {}
+    w.score = 0u32
+    w.survival_time = 0.0
+    w.spawn_timer = 1.75
+    w.screen_shake = 0.0
+    w.camera_kick = vec2(0.0, 0.0)
+    w.camera_kick_vel = vec2(0.0, 0.0)
+
+    if w.auto_spawn {
+        let off = w.config.npc_spawn_offscreen
+        let sides: [i32; 4] = [0i32, 1i32, 2i32, 3i32]
+        let i: i32 = 3i32
+        while i > 0i32 {
+            let j = (w.next_rand_float() * (i + 1i32).to_f32()).to_i32() % (i + 1i32)
+            let iu = i.to_u64()
+            let ju = j.to_u64()
+            let tmp = sides[iu]
+            sides[iu] = sides[ju]
+            sides[ju] = tmp
+            i -= 1i32
+        }
+        for k in 0u64..3u64 {
+            let u = 0.10 + w.next_rand_float() * 0.80
+            let pos = match sides[k] {
+                0i32 => vec2(u * w.config.width, -off)
+                1i32 => vec2(u * w.config.width, w.config.height + off)
+                2i32 => vec2(-off, u * w.config.height)
+                _ => vec2(w.config.width + off, u * w.config.height)
+            }
+            let spd = w.config.npc_base_speed * (0.94 + 0.12 * w.next_rand_float())
+            w.spawn_npc_at(pos, spd)
+        }
+    }
+}
+
+pub fn ArenaWorld.current_spawn_interval(w: ArenaWorld) -> f32 {
+    let raw_prog = (w.survival_time * 0.0065 + w.score.to_f32() * 0.0055) * w.config.spawn_ramp_mult
+    let diff = std.f32.log1p(raw_prog * 1.45) * 1.15
+    std.f32.max(w.config.min_spawn_interval, w.config.base_spawn_interval / (1.0 + diff))
+}
+
+pub fn ArenaWorld.clamp_to_arena(w: ArenaWorld, pos: Vec2, radius: f32) -> Vec2 {
+    let margin = w.config.border_margin + radius
+    let max_x = std.f32.max(margin, w.config.width - margin)
+    let max_y = std.f32.max(margin, w.config.height - margin)
+    Vec2 {
+        x: std.f32.clamp(pos.x, margin, max_x)
+        y: std.f32.clamp(pos.y, margin, max_y)
+    }
+}
+
+pub fn ArenaWorld.clear_pickups_and_buffs(mut w: ArenaWorld) {
+    w.pickups.clear()
+    w.pickup_bursts.clear()
+    w.buffs = ActiveBuffs {}
+}
+
+pub fn ArenaWorld.reset_cooldowns(mut w: ArenaWorld) {
+    w.player.q_cooldown_left = 0.0
+    w.player.e_cooldown_left = 0.0
+    w.player.f_cooldown_left = 0.0
+    w.player.r_cooldown_left = 0.0
+    w.player.prev_e_cooldown = 0.0
+    w.player.prev_f_cooldown = 0.0
+    w.player.prev_r_cooldown = 0.0
+}
+
+pub fn ArenaWorld.add_camera_kick(mut w: ArenaWorld, impulse: Vec2) {
+    w.camera_kick_vel = w.camera_kick_vel.add(impulse.scale(18.0))
+    let max_vel: f32 = 240.0
+    let l = w.camera_kick_vel.len()
+    if l > max_vel {
+        w.camera_kick_vel = w.camera_kick_vel.scale(max_vel / l)
+    }
+}
+
+pub fn ArenaWorld.has_near_miss_enemy_at(w: ArenaWorld, origin: Vec2, threshold: f32) -> bool {
+    for npc in w.npcs {
+        let r = w.player.radius + npc.radius + threshold
+        let d = npc.pos.sub(origin)
+        if d.len_sq() <= r * r {
+            return true
+        }
+    }
+    for bp in w.boss_projectiles {
+        let r = w.player.radius + bp.radius + threshold
+        let d = bp.pos.sub(origin)
+        if d.len_sq() <= r * r {
+            return true
+        }
+    }
+    false
+}
+
+pub fn ArenaWorld.pick_open_spawn_pos(mut w: ArenaWorld, min_dist: f32, max_dist: f32) -> Vec2 {
+    let margin_x: f32 = 95.0
+    let margin_y: f32 = 82.0
+    let best = vec2(w.config.width * 0.5, w.config.height * 0.5)
+    let best_score: f32 = -1.0e9
+
+    for _ in 0u64..36u64 {
+        let cand = vec2(
+            margin_x + w.next_rand_float() * (w.config.width - 2.0 * margin_x),
+            margin_y + w.next_rand_float() * (w.config.height - 2.0 * margin_y)
+        )
+        let d_player = cand.sub(w.player.pos).len()
+        let min_other: f32 = 1.0e6
+        for pk in w.pickups {
+            min_other = std.f32.min(min_other, cand.sub(pk.pos).len())
+        }
+        if d_player >= min_dist && d_player <= max_dist && min_other >= 72.0 {
+            return w.clamp_to_arena(cand, 24.0)
+        }
+        let sc = -std.f32.abs(d_player - (min_dist + max_dist) * 0.5) + std.f32.min(min_other, 120.0)
+        if sc > best_score {
+            best_score = sc
+            best = cand
+        }
+    }
+    w.clamp_to_arena(best, 24.0)
+}
+
+pub fn ArenaWorld.current_game_phase(w: ArenaWorld) -> GamePhase {
+    if w.survival_time >= 75.0 || w.kills >= 55u32 {
+        return GamePhase.Late
+    }
+    if w.survival_time >= 35.0 || w.kills >= 22u32 {
+        return GamePhase.Mid
+    }
+    GamePhase.Early
+}
+
+pub fn ArenaWorld.next_auto_pickup_group(w: ArenaWorld) -> PickupGroup {
+    w.group_bag[w.group_bag_pos % 4]
+}
+
+pub fn ArenaWorld.refill_group_bag(mut w: ArenaWorld, phase: GamePhase) {
+    w.bag_phase = phase
+    match phase {
+        .Early => {
+            w.group_bag = [
+                PickupGroup.Treasure,
+                PickupGroup.Treasure,
+                PickupGroup.Treasure,
+                PickupGroup.Tempo,
+            ]
+            if w.survival_time > 5.0 {
+                let i: i32 = 3i32
+                while i > 0i32 {
+                    let j = (w.next_rand_float() * (i + 1i32).to_f32()).to_i32() % (i + 1i32)
+                    let iu = i.to_u64()
+                    let ju = j.to_u64()
+                    let tmp = w.group_bag[iu]
+                    w.group_bag[iu] = w.group_bag[ju]
+                    w.group_bag[ju] = tmp
+                    i -= 1i32
+                }
+            }
+        }
+        .Mid => {
+            w.group_bag = [
+                PickupGroup.Treasure,
+                PickupGroup.Control,
+                PickupGroup.Tempo,
+                PickupGroup.Attack,
+            ]
+            let i: i32 = 3i32
+            while i > 0i32 {
+                let j = (w.next_rand_float() * (i + 1i32).to_f32()).to_i32() % (i + 1i32)
+                let iu = i.to_u64()
+                let ju = j.to_u64()
+                let tmp = w.group_bag[iu]
+                w.group_bag[iu] = w.group_bag[ju]
+                w.group_bag[ju] = tmp
+                i -= 1i32
+            }
+        }
+        .Late => {
+            w.group_bag = [
+                PickupGroup.Attack,
+                PickupGroup.Attack,
+                PickupGroup.Control,
+                PickupGroup.Tempo,
+            ]
+            if w.next_rand_float() < 0.45 {
+                w.group_bag[1] = PickupGroup.Treasure
+            }
+            let i: i32 = 3i32
+            while i > 0i32 {
+                let j = (w.next_rand_float() * (i + 1i32).to_f32()).to_i32() % (i + 1i32)
+                let iu = i.to_u64()
+                let ju = j.to_u64()
+                let tmp = w.group_bag[iu]
+                w.group_bag[iu] = w.group_bag[ju]
+                w.group_bag[ju] = tmp
+                i -= 1i32
+            }
+        }
+    }
+    w.group_bag_pos = 0
+}
+
+pub fn ArenaWorld.spawn_pickup_from_group(mut w: ArenaWorld, group: PickupGroup, apply_directly: bool) {
+    let phase = w.current_game_phase()
+    let all = all_pickup_kinds()
+    let pool: Vec<PickupKind> = []
+    for k in all {
+        if pickup_meta(k) is .Some(m) {
+            if !(m.group == group) { continue }
+            if (phase is .Early) && (k is .ResetCooldowns) { continue }
+            if (phase is .Mid) && ((k is .TripleQ) || (k is .ExplosiveKills)) { continue }
+            pool.push(k)
+        }
+    }
+    if pool.is_empty() {
+        for k in all {
+            if pickup_meta(k) is .Some(m) {
+                if m.group == group {
+                    pool.push(k)
+                }
+            }
+        }
+    }
+    if pool.is_empty() { return }
+
+    let g_idx = group.to_u64()
+    let n = pool.len()
+    let idx = (w.next_rand_float() * n.to_f32()).to_u64() % n
+    let kind = pool[idx]
+    if n > 1 && kind == w.last_picked_in_group[g_idx] {
+        kind = pool[(idx + 1) % n]
+    }
+    w.last_picked_in_group[g_idx] = kind
+    w.spawn_pickup(kind, apply_directly)
+}
+
+pub fn ArenaWorld.spawn_random_pickup(mut w: ArenaWorld) {
+    let phase = w.current_game_phase()
+    if w.group_bag_pos >= 4 || !(w.bag_phase == phase) {
+        w.refill_group_bag(phase)
+    }
+    let grp = w.group_bag[w.group_bag_pos]
+    w.group_bag_pos += 1
+    w.spawn_pickup_from_group(grp, false)
+}
+
+pub fn ArenaWorld.spawn_pickup(mut w: ArenaWorld, kind: PickupKind, apply_directly: bool) {
+    if kind is .None { return }
+    let k_idx = kind.to_u64()
+    w.pickup_stats[k_idx].spawned += 1u32
+
+    if apply_directly && !(kind is .GoldCoins) {
+        let p = w.player.pos
+        w.apply_pickup_effect(kind, p, 0u32)
+        return
+    }
+
+    if w.pickups.len() > 14 {
+        let kept: Vec<FloorPickup> = []
+        for i in 4u64..w.pickups.len() {
+            kept.push(w.pickups[i])
+        }
+        w.pickups = move kept
+    }
+
+    if kind is .GoldCoins {
+        let center = w.pick_open_spawn_pos(165.0, 300.0)
+        let dir = safe_normalize(rotate_vec(center.sub(w.player.pos), 1.35), vec2(1.0, 0.0))
+        let perp = vec2(-dir.y, dir.x)
+        let grp = w.next_coin_group_id
+        w.next_coin_group_id += 1u32
+        for i in 0u64..5u64 {
+            let u = i.to_f32() - 2.0
+            let raw_pos = center.add(dir.scale(u * 40.0)).add(perp.scale(u * u * 7.5))
+            let pos = w.clamp_to_arena(raw_pos, 22.0)
+            let id = w.alloc_id()
+            w.pickups.push(FloorPickup {
+                id
+                kind: PickupKind.GoldCoins
+                pos
+                radius: 23.0
+                age: 0.0
+                max_life: 18.0
+                group_id: grp
+            })
+        }
+        w.events.push(VisualEvent {
+            kind: VisualEventKind.PickupTreasure
+            prev_pos: center
+            pos: center
+            dir: vec2(0.0, -1.0)
+            radius: 34.0
+            strength: 1.0
+        })
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.PickupSpawn, pos: center, gain: 0.58 })
+        return
+    }
+
+    let pos = w.pick_open_spawn_pos(155.0, 315.0)
+    let id = w.alloc_id()
+    w.pickups.push(FloorPickup {
+        id
+        kind
+        pos
+        radius: if kind is .GoldJackpot { 26.0 } else { 24.0 }
+        age: 0.0
+        max_life: 18.0
+        group_id: 0u32
+    })
+
+    let spawn_ev = match pickup_meta(kind) {
+        .Some(m) => match m.group {
+            .Treasure => VisualEventKind.PickupTreasure
+            .Attack => VisualEventKind.PickupAttack
+            .Control => VisualEventKind.PickupControl
+            .Tempo => VisualEventKind.PickupTempo
+        }
+        .None => VisualEventKind.HeartSpawn
+    }
+    w.events.push(VisualEvent {
+        kind: spawn_ev
+        prev_pos: pos
+        pos
+        dir: vec2(0.0, -1.0)
+        radius: 32.0
+        strength: 1.05
+    })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.PickupSpawn, pos, gain: 0.62 })
+}
+
+pub fn ArenaWorld.apply_pickup_effect(mut w: ArenaWorld, kind: PickupKind, at_pos: Vec2, group_id: u32) {
+    let k_idx = kind.to_u64()
+    w.pickup_stats[k_idx].picked += 1u32
+    let meta_opt = pickup_meta(kind)
+    let group = match meta_opt {
+        .Some(m) => m.group
+        .None => PickupGroup.Treasure
+    }
+    let base_pts: u32 = match meta_opt {
+        .Some(m) => m.base_points
+        .None => 15u32
+    }
+    let mult: u32 = if w.is_double_score_active() { 2u32 } else { 1u32 }
+
+    if kind is .GoldCoins {
+        w.coins_collected += 1u32
+        let coin_pts = 5u32 * mult
+        w.add_heart_bonus(3u32)
+        w.score += coin_pts
+        if w.score > w.best_score { w.best_score = w.score }
+
+        let remaining_in_arc: i32 = 0i32
+        if group_id > 0u32 {
+            for pk in w.pickups {
+                if (pk.kind is .GoldCoins) && pk.group_id == group_id {
+                    remaining_in_arc += 1i32
+                }
+            }
+        }
+        let completed_arc = group_id > 0u32 && remaining_in_arc == 0i32
+
+        if completed_arc {
+            let bonus_pts = 25u32 * mult
+            w.add_heart_bonus(10u32)
+            w.score += bonus_pts
+            if w.score > w.best_score { w.best_score = w.score }
+            let bid = w.alloc_id()
+            w.pickup_bursts.push(PickupBurst {
+                id: bid
+                pos: at_pos
+                group: PickupGroup.Treasure
+                age: 0.0
+                duration: 0.40
+                scale: 1.15
+            })
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.PickupTreasure
+                prev_pos: at_pos
+                pos: at_pos
+                dir: vec2(0.0, -1.0)
+                radius: 44.0
+                strength: 2.35
+            })
+            w.audio_cues.push(AudioCue {
+                kind: AudioCueKind.CoinArcJackpot
+                pos: at_pos
+                gain: 1.0
+                pitch_scale: 1.0
+                step_index: 4i16
+                flags: AUDIO_FLAG_STEREO_WIDE
+            })
+            w.screen_shake = std.f32.max(w.screen_shake, 0.24)
+            w.hud_notices.push(HudNotice {
+                kind: HudNoticeKind.PickupGrabbed
+                world_pos: at_pos
+                value: coin_pts + bonus_pts
+                bonus: mult >= 2u32
+                title: "¡ARCO DORADO COMPLETO!"
+                detail: "+10 CORAZON · ESTALLIDO DORADO"
+                group: PickupGroup.Treasure
+                is_major_burst: true
+            })
+        } else {
+            let raw_step = 4i32 - remaining_in_arc
+            let note_step: i16 = if raw_step < 0i32 { 0i16 } else if raw_step > 3i32 { 3i16 } else { raw_step.to_i16() }
+            let bid = w.alloc_id()
+            w.pickup_bursts.push(PickupBurst {
+                id: bid
+                pos: at_pos
+                group: PickupGroup.Treasure
+                age: 0.0
+                duration: 0.26
+                scale: 0.62
+            })
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.PickupTreasure
+                prev_pos: at_pos
+                pos: at_pos
+                dir: vec2(0.0, -1.0)
+                radius: 24.0
+                strength: 1.25
+            })
+            w.audio_cues.push(AudioCue {
+                kind: AudioCueKind.CoinStep
+                pos: at_pos
+                gain: 0.78
+                pitch_scale: 1.0
+                step_index: note_step
+                flags: 0u8
+            })
+            w.hud_notices.push(HudNotice {
+                kind: HudNoticeKind.PickupGrabbed
+                world_pos: at_pos
+                value: coin_pts
+                bonus: mult >= 2u32
+                title: ""
+                detail: ""
+                group: PickupGroup.Treasure
+                is_major_burst: false
+            })
+        }
+        return
+    }
+
+    let pts_awarded = base_pts * mult
+    w.score += pts_awarded
+    if w.score > w.best_score { w.best_score = w.score }
+
+    let title: str = "PODER ACTIVO"
+    let detail: str = ""
+    let burst_ev = match group {
+        .Treasure => VisualEventKind.PickupTreasure
+        .Attack => VisualEventKind.PickupAttack
+        .Control => VisualEventKind.PickupControl
+        .Tempo => VisualEventKind.PickupTempo
+    }
+    let burst_sfx = match group {
+        .Treasure => AudioCueKind.PickupTreasure
+        .Attack => AudioCueKind.PickupAttack
+        .Control => AudioCueKind.PickupControl
+        .Tempo => AudioCueKind.PickupTempo
+    }
+
+    match kind {
+        .GoldJackpot => {
+            w.add_heart_bonus(15u32)
+            title = "ESTRELLA DE TESORO"
+            detail = "+15 AL CORAZON · BONO DE PUNTOS"
+        }
+        .SlowMinions => {
+            w.buffs.slow_minions_timer = std.f32.max(w.buffs.slow_minions_timer, 8.0)
+            title = "ESCARCHA · ENEMIGOS LENTOS"
+            detail = "HORDA 45% MAS LENTA POR 8s"
+        }
+        .BounceQ => {
+            w.buffs.bounce_q_timer = std.f32.max(w.buffs.bounce_q_timer, 10.0)
+            title = "Q CON REBOTE"
+            detail = "TUS Q REBOTAN HASTA 2 VECES POR 10s"
+        }
+        .ResetCooldowns => {
+            w.reset_cooldowns()
+            title = "RESET TOTAL DE COOLDOWNS"
+            detail = "Q, E, F Y ULTI R LISTAS AL INSTANTE"
+        }
+        .RapidQ => {
+            w.buffs.rapid_q_timer = std.f32.max(w.buffs.rapid_q_timer, 8.0)
+            title = "FRENESI DE Q"
+            detail = "DOBLE CADENCIA DE DISPARO (0.25s) POR 8s"
+        }
+        .TripleQ => {
+            w.buffs.triple_q_timer = std.f32.max(w.buffs.triple_q_timer, 8.0)
+            title = "TRIPLE Q EN ABANICO"
+            detail = "3 PROYECTILES POR DISPARO DURANTE 8s"
+        }
+        .ArcaneShield => {
+            w.buffs.has_shield = true
+            w.buffs.shield_timer = 25.0
+            title = "ESCUDO ARCANO"
+            detail = "ABSORBE 1 GOLPE Y LIMPIA ALREDEDOR"
+        }
+        .SpeedHaste => {
+            w.buffs.speed_haste_timer = std.f32.max(w.buffs.speed_haste_timer, 8.0)
+            title = "PRISA DEL VIENTO"
+            detail = "+35% VELOCIDAD DE MOVIMIENTO POR 8s"
+        }
+        .ExplosiveKills => {
+            w.buffs.explosive_kills_timer = std.f32.max(w.buffs.explosive_kills_timer, 10.0)
+            title = "BAJAS EXPLOSIVAS"
+            detail = "CADA BAJA DETONA EN AREA (SIN DANARTE) 10s"
+        }
+        _ => {}
+    }
+
+    let bid = w.alloc_id()
+    w.pickup_bursts.push(PickupBurst {
+        id: bid
+        pos: at_pos
+        group
+        age: 0.0
+        duration: 0.38
+        scale: 1.05
+    })
+    w.events.push(VisualEvent {
+        kind: burst_ev
+        prev_pos: at_pos
+        pos: at_pos
+        dir: vec2(0.0, -1.0)
+        radius: 38.0
+        strength: 2.15
+    })
+    w.audio_cues.push(AudioCue { kind: burst_sfx, pos: at_pos, gain: 0.96 })
+    w.screen_shake = std.f32.max(w.screen_shake, 0.26)
+    w.hud_notices.push(HudNotice {
+        kind: HudNoticeKind.PickupGrabbed
+        world_pos: at_pos
+        value: pts_awarded
+        bonus: mult >= 2u32
+        title
+        detail
+        group
+        is_major_burst: true
+    })
+}
+
+pub fn ArenaWorld.update_pickups_and_buffs(mut w: ArenaWorld, dt: f32) {
+    if !w.pickup_bursts.is_empty() {
+        let alive_bursts: Vec<PickupBurst> = Vec.with_capacity(w.pickup_bursts.len())
+        for b0 in w.pickup_bursts {
+            let b = b0
+            b.age += dt
+            if b.age < b.duration {
+                alive_bursts.push(b)
+            }
+        }
+        w.pickup_bursts = move alive_bursts
+    }
+
+    let cur_phase = w.current_game_phase()
+    if !(w.bag_phase == cur_phase) {
+        w.refill_group_bag(cur_phase)
+    }
+
+    let any_expired = false
+    if w.buffs.slow_minions_timer > 0.0 {
+        w.buffs.slow_minions_timer = std.f32.max(0.0, w.buffs.slow_minions_timer - dt)
+        if w.buffs.slow_minions_timer <= 0.0 { any_expired = true }
+    }
+    if w.buffs.bounce_q_timer > 0.0 {
+        w.buffs.bounce_q_timer = std.f32.max(0.0, w.buffs.bounce_q_timer - dt)
+        if w.buffs.bounce_q_timer <= 0.0 { any_expired = true }
+    }
+    if w.buffs.rapid_q_timer > 0.0 {
+        w.buffs.rapid_q_timer = std.f32.max(0.0, w.buffs.rapid_q_timer - dt)
+        if w.buffs.rapid_q_timer <= 0.0 { any_expired = true }
+    }
+    if w.buffs.triple_q_timer > 0.0 {
+        w.buffs.triple_q_timer = std.f32.max(0.0, w.buffs.triple_q_timer - dt)
+        if w.buffs.triple_q_timer <= 0.0 { any_expired = true }
+    }
+    if w.buffs.speed_haste_timer > 0.0 {
+        w.buffs.speed_haste_timer = std.f32.max(0.0, w.buffs.speed_haste_timer - dt)
+        if w.buffs.speed_haste_timer <= 0.0 { any_expired = true }
+    }
+    if w.buffs.explosive_kills_timer > 0.0 {
+        w.buffs.explosive_kills_timer = std.f32.max(0.0, w.buffs.explosive_kills_timer - dt)
+        if w.buffs.explosive_kills_timer <= 0.0 { any_expired = true }
+    }
+    if w.buffs.has_shield {
+        w.buffs.shield_timer = std.f32.max(0.0, w.buffs.shield_timer - dt)
+        if w.buffs.shield_timer <= 0.0 {
+            w.buffs.has_shield = false
+            any_expired = true
+        }
+    }
+    if any_expired && w.alive {
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.BuffExpire, pos: w.player.pos, gain: 0.65 })
+    }
+
+    let collected: Vec<FloorPickup> = []
+    let remaining: Vec<FloorPickup> = Vec.with_capacity(w.pickups.len())
+    for pk0 in w.pickups {
+        let pk = pk0
+        pk.age += dt
+        let grab_r = w.player.radius + pk.radius
+        let d = w.player.pos.sub(pk.pos)
+        if d.len_sq() <= grab_r * grab_r {
+            collected.push(pk)
+        } else if pk.age < pk.max_life {
+            remaining.push(pk)
+        }
+    }
+    w.pickups = move remaining
+
+    for pk in collected {
+        w.apply_pickup_effect(pk.kind, pk.pos, pk.group_id)
+    }
+
+    if w.auto_pickups && w.alive && !w.boss.active {
+        w.auto_pickup_timer -= dt
+        if w.auto_pickup_timer <= 0.0 {
+            w.spawn_random_pickup()
+            w.auto_pickup_timer = w.auto_pickup_interval
+        }
+    }
+}
+
+pub fn ArenaWorld.trigger_shield_pop(mut w: ArenaWorld) {
+    w.buffs.has_shield = false
+    w.buffs.shield_timer = 0.0
+    w.player.invuln_timer = std.f32.max(w.player.invuln_timer, 0.90)
+    w.screen_shake = std.f32.max(w.screen_shake, 0.55)
+
+    let c = w.player.pos
+    let bid = w.alloc_id()
+    w.pickup_bursts.push(PickupBurst {
+        id: bid
+        pos: c
+        group: PickupGroup.Control
+        age: 0.0
+        duration: 0.42
+        scale: 1.35
+    })
+    w.events.push(VisualEvent {
+        kind: VisualEventKind.PickupControl
+        prev_pos: c
+        pos: c
+        dir: w.player.facing
+        radius: 62.0
+        strength: 2.4
+    })
+    w.audio_cues.push(AudioCue {
+        kind: AudioCueKind.ShieldBreak
+        pos: c
+        gain: 0.96
+        pitch_scale: 1.0
+        step_index: 0i16
+        flags: AUDIO_FLAG_STEREO_WIDE
+    })
+    w.hud_notices.push(HudNotice {
+        kind: HudNoticeKind.PickupGrabbed
+        world_pos: c
+        value: 0u32
+        bonus: false
+        title: "¡ESCUDO ABSORBIO EL GOLPE!"
+        detail: "ENEMIGOS CERCANOS DESPEJADOS"
+        group: PickupGroup.Control
+        is_major_burst: true
+    })
+
+    let cleared: Vec<Npc> = []
+    let keep: Vec<Npc> = []
+    for n in w.npcs {
+        if n.pos.sub(c).len() <= 145.0 + n.radius {
+            cleared.push(n)
+        } else {
+            keep.push(n)
+        }
+    }
+    w.npcs = move keep
+    let shield_idx = PickupKind.ArcaneShield.to_u64()
+    for v in cleared {
+        w.pickup_stats[shield_idx].bonus_kills += 1u32
+        w.register_npc_kill(v, safe_normalize(v.pos.sub(c), vec2(1.0, 0.0)), 0.72, false, false, false, false)
+    }
+    w.check_heart_milestone()
+}
+
+pub fn ArenaWorld.add_heart_bonus(mut w: ArenaWorld, bonus: u32) {
+    w.heart_bonus += bonus
+    w.check_heart_milestone()
+}
+
+pub fn ArenaWorld.is_water_wet_at(w: ArenaWorld, pos: Vec2) -> bool {
+    if w.is_electro_coop() {
+        return false
+    }
+    if eval_water_sdf_cpu(pos) > 0.0 {
+        return false
+    }
+    let st = nearest_water_station(pos)
+    w.water_fill[st] > 0.35
+}
+
+pub fn ArenaWorld.water_fill_fraction(w: ArenaWorld) -> f32 {
+    if w.is_electro_coop() {
+        return if w.rain_zones.is_empty() { 0.0 } else { 1.0 }
+    }
+    let sum: f32 = 0.0
+    for i in 0u64..WATER_STATIONS {
+        sum += w.water_fill[i]
+    }
+    sum / WATER_STATIONS.to_f32()
+}
+
+pub fn ArenaWorld.evaporate_water_in_radius(mut w: ArenaWorld, center: Vec2, radius: f32) -> bool {
+    let any_wet = false
+    let reach = radius + 22.0
+    for i in 0u64..WATER_STATIONS {
+        if water_station_pos(i).sub(center).len() <= reach {
+            if w.water_fill[i] > 0.25 {
+                any_wet = true
+            }
+            w.water_fill[i] = 0.0
+            w.water_heat[i] = 1.0
+        }
+    }
+    any_wet
+}
+
+pub fn ArenaWorld.update_water(mut w: ArenaWorld, dt: f32) {
+    for i in 0u64..WATER_STATIONS {
+        w.water_heat[i] = std.f32.max(0.0, w.water_heat[i] - dt * 1.15)
+    }
+    if w.water_heat[0] < 0.32 {
+        w.water_fill[0] = std.f32.min(1.0, w.water_fill[0] + dt * 1.35)
+    }
+    for i in 1u64..WATER_STATIONS {
+        if w.water_heat[i] < 0.25 && w.water_fill[i - 1] > 0.65 {
+            w.water_fill[i] = std.f32.min(1.0, w.water_fill[i] + dt * 5.8)
+        }
+    }
+}
+
+pub fn ArenaWorld.compute_final_score(w: ArenaWorld) -> FinalScoreBreakdown {
+    let streak_bonus = w.best_skillshot_streak * 2u32
+    let dist_km = w.distance_km()
+    let max_possible_dist = std.f32.max(1.0, w.survival_time * w.config.player_speed)
+    let active_move_ratio = std.f32.clamp(w.distance_units / max_possible_dist, 0.0, 1.0)
+    let mobility_multiplier = 0.65 + 0.60 * active_move_ratio
+    let final_score: u32 = if w.kills == 0u32 {
+        0u32
+    } else {
+        let raw = (w.score + streak_bonus).to_f64() * mobility_multiplier.to_f64()
+        std.f64.max(0.0, std.f64.round(raw)).to_u32()
+    }
+    FinalScoreBreakdown {
+        kills: w.kills
+        combat_score: w.score
+        best_streak: w.best_skillshot_streak
+        streak_bonus
+        distance_km: dist_km
+        active_move_ratio
+        mobility_multiplier
+        final_score
+    }
+}
+
+pub fn ArenaWorld.spawn_short_circuit_arcs(mut w: ArenaWorld, center: Vec2, impact_dir: Vec2, count: i32, reach: f32, duration: f32) {
+    let base_ang = std.f32.atan2(impact_dir.y, impact_dir.x)
+    let denom = (if count > 1i32 { count } else { 1i32 }).to_f32()
+    let k: i32 = 0i32
+    while k < count && w.lightning_arcs.len() < 48 {
+        let spread = (k.to_f32() / denom) * 6.2831853 + (w.next_rand_float() - 0.5) * 0.65
+        let ang = base_ang + spread
+        let l = reach * (0.58 + 0.58 * w.next_rand_float())
+        let sc = std.f32.sin_cos(ang)
+        let end_pt = w.clamp_to_arena(center.add(vec2(sc.1, sc.0).scale(l)), 6.0)
+        let dur = duration * (0.80 + 0.35 * w.next_rand_float())
+        let seed_id = w.alloc_id()
+        w.lightning_arcs.push(LightningArc {
+            start_pos: center
+            end_pos: end_pt
+            age: 0.0
+            duration: dur
+            seed: seed_id
+        })
+        k += 1i32
+    }
+}
+
+pub fn ArenaWorld.register_npc_kill(
+    mut w: ArenaWorld,
+    npc: Npc,
+    impact_dir: Vec2,
+    audio_gain: f32,
+    emit_death_sfx: bool,
+    allow_explosive_chain: bool,
+    apply_hit_stop: bool,
+    is_collateral: bool
+) {
+    w.kills += 1u32
+    let pts = w.points_per_kill()
+    w.score += pts
+    if w.score > w.best_score { w.best_score = w.score }
+
+    let fallback_dir = safe_normalize(npc.pos.sub(w.player.pos), vec2(1.0, 0.0))
+    let dir = safe_normalize(impact_dir, fallback_dir)
+    let electro = w.is_electro_coop()
+
+    if w.dying_npcs.len() < 28 {
+        let hit_stop: f32 = if apply_hit_stop {
+            if electro { 0.026 } else { 0.032 }
+        } else {
+            0.0
+        }
+        w.dying_npcs.push(DyingNpc {
+            id: npc.id
+            pos: npc.pos
+            vel: dir.scale(if electro { 52.0 } else { 295.0 })
+            facing: npc.facing
+            impact_dir: dir
+            radius: npc.radius
+            anim_phase: npc.anim_phase
+            hit_stop_timer: hit_stop
+            age: 0.0
+            duration: if electro { 0.36 } else { 0.25 }
+            skid_accum: 0.0
+            detonated: false
+            is_collateral
+        })
+    } else {
+        w.events.push(VisualEvent {
+            kind: if electro { VisualEventKind.ShortCircuitBlast } else { VisualEventKind.NpcDeath }
+            prev_pos: npc.pos
+            pos: npc.pos
+            dir
+            radius: if electro { 15.0 } else { 26.0 }
+            strength: if electro { 1.25 } else { 1.85 }
+        })
+    }
+
+    if emit_death_sfx {
+        w.audio_cues.push(AudioCue {
+            kind: if electro { AudioCueKind.ShortCircuitBlast } else { AudioCueKind.NpcDeath }
+            pos: npc.pos
+            gain: audio_gain
+        })
+    }
+    w.hud_notices.push(HudNotice {
+        kind: HudNoticeKind.KillScore
+        world_pos: npc.pos
+        value: pts
+        bonus: pts >= 2u32
+        title: ""
+        detail: ""
+        group: PickupGroup.Treasure
+        is_major_burst: false
+    })
+
+    if allow_explosive_chain && w.buffs.explosive_kills_timer > 0.0 {
+        let blast_r: f32 = 82.0
+        let chained: Vec<Npc> = []
+        let rest: Vec<Npc> = Vec.with_capacity(w.npcs.len())
+        for other in w.npcs {
+            if other.id == npc.id { continue }
+            let d = other.pos.sub(npc.pos)
+            let r = blast_r + other.radius
+            if d.len_sq() <= r * r {
+                chained.push(other)
+            } else {
+                rest.push(other)
+            }
+        }
+        if !chained.is_empty() {
+            w.npcs = move rest
+            let bid = w.alloc_id()
+            w.pickup_bursts.push(PickupBurst {
+                id: bid
+                pos: npc.pos
+                group: PickupGroup.Attack
+                age: 0.0
+                duration: 0.34
+                scale: 0.95
+            })
+            w.events.push(VisualEvent {
+                kind: if electro { VisualEventKind.ShortCircuitBlast } else { VisualEventKind.FireballExplode }
+                prev_pos: npc.pos
+                pos: npc.pos
+                dir
+                radius: if electro { 26.0 } else { 42.0 }
+                strength: 2.0
+            })
+            w.audio_cues.push(AudioCue {
+                kind: if electro { AudioCueKind.ShortCircuitBlast } else { AudioCueKind.FireballImpact }
+                pos: npc.pos
+                gain: 0.78
+            })
+            let exp_idx = PickupKind.ExplosiveKills.to_u64()
+            for v in chained {
+                w.pickup_stats[exp_idx].bonus_kills += 1u32
+                if electro && w.lightning_arcs.len() < 48 {
+                    let arc_id = w.alloc_id()
+                    w.lightning_arcs.push(LightningArc {
+                        start_pos: npc.pos
+                        end_pos: v.pos
+                        age: 0.0
+                        duration: 0.22
+                        seed: arc_id
+                    })
+                }
+                w.register_npc_kill(v, safe_normalize(v.pos.sub(npc.pos), dir), 0.65, false, false, false, false)
+            }
+        }
+    }
+}
+
+pub fn ArenaWorld.update_dying_npcs(mut w: ArenaWorld, dt: f32) {
+    if w.dying_npcs.is_empty() { return }
+    let friction = std.f32.exp(-8.5 * dt)
+    let pad = w.config.border_margin * 0.65
+    let max_x = std.f32.max(pad, w.config.width - pad)
+    let max_y = std.f32.max(pad, w.config.height - pad)
+    let electro = w.is_electro_coop()
+    let alive: Vec<DyingNpc> = Vec.with_capacity(w.dying_npcs.len())
+
+    for d0 in w.dying_npcs {
+        let d = d0
+        if d.hit_stop_timer > 0.0 {
+            d.hit_stop_timer = std.f32.max(0.0, d.hit_stop_timer - dt)
+            alive.push(d)
+            continue
+        }
+        let prev = d.pos
+        d.age += dt
+        d.vel = d.vel.scale(friction)
+        d.pos = d.pos.add(d.vel.scale(dt))
+        d.pos.x = std.f32.clamp(d.pos.x, pad, max_x)
+        d.pos.y = std.f32.clamp(d.pos.y, pad, max_y)
+
+        let moved = d.pos.sub(prev).len()
+        d.skid_accum += moved
+        if !d.detonated && d.skid_accum >= 11.0 {
+            d.skid_accum = 0.0
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.Footstep
+                prev_pos: prev
+                pos: d.pos
+                dir: d.impact_dir
+                radius: 7.0
+                strength: 0.70
+            })
+        }
+
+        let climax_at: f32 = if electro { 0.255 } else { 0.165 }
+        if !d.detonated && d.age >= climax_at {
+            d.detonated = true
+            if electro {
+                w.events.push(VisualEvent {
+                    kind: VisualEventKind.ShortCircuitBlast
+                    prev_pos: prev
+                    pos: d.pos
+                    dir: d.impact_dir
+                    radius: 15.0
+                    strength: 1.25
+                })
+                w.screen_shake = std.f32.max(w.screen_shake, 0.20)
+            } else {
+                w.events.push(VisualEvent {
+                    kind: VisualEventKind.NpcDeath
+                    prev_pos: prev
+                    pos: d.pos
+                    dir: d.impact_dir
+                    radius: 27.0
+                    strength: 1.85
+                })
+                w.screen_shake = std.f32.max(w.screen_shake, 0.22)
+            }
+        }
+
+        if d.age < d.duration {
+            alive.push(d)
+        }
+    }
+    w.dying_npcs = move alive
+}
+
+pub fn ArenaWorld.process_rain_zone_hits(mut w: ArenaWorld, mut zone: RainZone) {
+    if w.npcs.is_empty() { return }
+    let n = w.npcs.len()
+    let hit: Vec<bool> = Vec.filled(n, false)
+    let frontier: Vec<u64> = []
+
+    for i in 0u64..n {
+        let r = zone.radius + w.npcs[i].radius
+        let d = w.npcs[i].pos.sub(zone.pos)
+        if d.len_sq() <= r * r {
+            hit[i] = true
+            frontier.push(i)
+        }
+    }
+    if frontier.is_empty() { return }
+
+    let chain_r: f32 = 42.0
+    for _ in 0u64..2u64 {
+        if frontier.is_empty() { break }
+        let next_frontier: Vec<u64> = []
+        for src_idx in frontier {
+            let src_pos = w.npcs[src_idx].pos
+            for j in 0u64..n {
+                if hit[j] { continue }
+                let r = chain_r + w.npcs[j].radius
+                let diff = w.npcs[j].pos.sub(src_pos)
+                if diff.len_sq() <= r * r {
+                    hit[j] = true
+                    next_frontier.push(j)
+                    if w.lightning_arcs.len() < 40 {
+                        let aid = w.alloc_id()
+                        w.lightning_arcs.push(LightningArc {
+                            start_pos: src_pos
+                            end_pos: w.npcs[j].pos
+                            age: 0.0
+                            duration: 0.24
+                            seed: aid
+                        })
+                    }
+                }
+            }
+        }
+        frontier = move next_frontier
+    }
+
+    let killed_indices: Vec<u64> = []
+    for i in 0u64..n {
+        if hit[i] { killed_indices.push(i) }
+    }
+    for a in 0u64..killed_indices.len() {
+        if w.lightning_arcs.len() >= 40 { break }
+        let pa = w.npcs[killed_indices[a]].pos
+        if a == 0 || (a % 3) == 0 {
+            let aid = w.alloc_id()
+            w.lightning_arcs.push(LightningArc {
+                start_pos: zone.pos.add(vec2(0.0, -12.0))
+                end_pos: pa
+                age: 0.0
+                duration: 0.20
+                seed: aid
+            })
+        }
+        if a + 1 < killed_indices.len() && w.lightning_arcs.len() < 40 {
+            let pb = w.npcs[killed_indices[a + 1]].pos
+            if pb.sub(pa).len() <= 135.0 {
+                let aid = w.alloc_id()
+                w.lightning_arcs.push(LightningArc {
+                    start_pos: pa
+                    end_pos: pb
+                    age: 0.0
+                    duration: 0.24
+                    seed: aid
+                })
+            }
+        }
+    }
+
+    let first_hit_of_zone = zone.kills == 0u32
+    zone.kills += killed_indices.len().to_u32()
+    if zone.from_player_q && first_hit_of_zone {
+        let was_x2 = w.is_double_score_active()
+        w.skillshot_streak += 1u32
+        if w.skillshot_streak > w.best_skillshot_streak {
+            w.best_skillshot_streak = w.skillshot_streak
+        }
+        if !was_x2 && w.is_double_score_active() {
+            w.hud_notices.push(HudNotice {
+                kind: HudNoticeKind.StreakX2Activated
+                world_pos: w.player.pos
+                value: w.skillshot_streak
+                bonus: true
+                title: ""
+                detail: ""
+                group: PickupGroup.Attack
+                is_major_burst: false
+            })
+        }
+    }
+
+    let sfx_emitted: i32 = 0i32
+    let killed_list: Vec<Npc> = []
+    let surviving: Vec<Npc> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        if hit[i] { killed_list.push(w.npcs[i]) } else { surviving.push(w.npcs[i]) }
+    }
+    w.npcs = move surviving
+    for victim in killed_list {
+        let out_dir = safe_normalize(victim.pos.sub(zone.pos), vec2(1.0, 0.0))
+        let emit_sfx = sfx_emitted < 2i32
+        if emit_sfx { sfx_emitted += 1i32 }
+        let gain: f32 = if sfx_emitted == 1i32 { 1.0 } else { 0.72 }
+        w.register_npc_kill(victim, out_dir, gain, emit_sfx, true, false, false)
+    }
+    w.screen_shake = std.f32.max(w.screen_shake, std.f32.min(0.75, 0.24 + 0.07 * killed_indices.len().to_f32()))
+    w.check_heart_milestone()
+}
+
+pub fn ArenaWorld.update_rain_zones(mut w: ArenaWorld, dt: f32) {
+    if w.rain_zones.is_empty() { return }
+    let old_zones = std.mem.replace(mut w.rain_zones, [])
+    let active: Vec<RainZone> = Vec.with_capacity(old_zones.len())
+
+    for z0 in old_zones {
+        let z = z0
+        z.age += dt
+        z.emit_accum += dt
+        if z.emit_accum >= 0.032 {
+            z.emit_accum = 0.0
+            let env = std.f32.clamp(1.0 - (z.age / std.f32.max(0.05, z.duration)) * 0.35, 0.35, 1.0)
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.RainFall
+                prev_pos: z.pos
+                pos: z.pos
+                dir: vec2(0.0, 1.0)
+                radius: z.radius
+                strength: env
+            })
+        }
+
+        w.process_rain_zone_hits(mut z)
+
+        if z.age < z.duration {
+            active.push(z)
+        } else if z.from_player_q && z.kills == 0u32 && w.skillshot_streak > 0u32 {
+            let lost_streak = w.skillshot_streak
+            let lost_x2 = w.is_double_score_active()
+            w.skillshot_streak = 0u32
+            if lost_streak >= 3u32 {
+                w.hud_notices.push(HudNotice {
+                    kind: HudNoticeKind.StreakBroken
+                    world_pos: z.pos
+                    value: lost_streak
+                    bonus: lost_x2
+                    title: ""
+                    detail: ""
+                    group: PickupGroup.Attack
+                    is_major_burst: false
+                })
+            }
+        }
+    }
+    w.rain_zones = move active
+}
+
+pub fn ArenaWorld.update_lightning_arcs(mut w: ArenaWorld, dt: f32) {
+    if w.lightning_arcs.is_empty() { return }
+    let alive: Vec<LightningArc> = Vec.with_capacity(w.lightning_arcs.len())
+    for a0 in w.lightning_arcs {
+        let arc = a0
+        arc.age += dt
+        if arc.age < arc.duration {
+            alive.push(arc)
+        }
+    }
+    w.lightning_arcs = move alive
+}
+
+pub fn ArenaWorld.check_heart_milestone(mut w: ArenaWorld) {
+    if w.boss.active { return }
+    let interval = if w.config.heart_kills_interval > 0u32 { w.config.heart_kills_interval } else { 1u32 }
+    let total_prog = w.heart_progress_total()
+    while total_prog >= w.next_heart_kills {
+        w.pending_heart_spawns += 1i32
+        w.next_heart_kills += interval
+    }
+    if !w.heart.active && w.pending_heart_spawns > 0i32 {
+        w.pending_heart_spawns -= 1i32
+        w.spawn_heart_pickup()
+    }
+}
+
+pub fn ArenaWorld.spawn_heart_pickup(mut w: ArenaWorld) {
+    let width = w.config.width
+    let height = w.config.height
+    let margin_x: f32 = 85.0
+    let margin_y: f32 = 75.0
+
+    let best_pos = vec2(
+        std.f32.clamp(width - w.player.pos.x, margin_x, width - margin_x),
+        std.f32.clamp(height - w.player.pos.y, margin_y, height - margin_y)
+    )
+    let best_score: f32 = -1.0
+
+    for _ in 0u64..48u64 {
+        let cand = vec2(
+            margin_x + w.next_rand_float() * (width - 2.0 * margin_x),
+            margin_y + w.next_rand_float() * (height - 2.0 * margin_y)
+        )
+        let dist_player = cand.sub(w.player.pos).len()
+        if dist_player >= 310.0 {
+            best_pos = cand
+            break
+        }
+        if dist_player > best_score {
+            best_score = dist_player
+            best_pos = cand
+        }
+    }
+
+    best_pos = w.clamp_to_arena(best_pos, 24.0)
+    w.heart = HeartPickup {
+        active: true
+        pos: best_pos
+        radius: w.config.heart_pickup_radius
+        age: 0.0
+        shimmer_accum: 0.0
+    }
+
+    w.events.push(VisualEvent {
+        kind: VisualEventKind.HeartSpawn
+        prev_pos: best_pos
+        pos: best_pos
+        dir: vec2(0.0, -1.0)
+        radius: 44.0
+        strength: 2.0
+    })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.HeartSpawn, pos: best_pos, gain: 0.85 })
+    w.hud_notices.push(HudNotice {
+        kind: HudNoticeKind.HeartSpawned
+        world_pos: best_pos
+        value: w.kills
+        bonus: false
+        title: ""
+        detail: ""
+        group: PickupGroup.Treasure
+        is_major_burst: false
+    })
+}
+
+pub fn ArenaWorld.trigger_revive_explosion(mut w: ArenaWorld) {
+    w.extra_lives = if w.extra_lives > 0i32 { w.extra_lives - 1i32 } else { 0i32 }
+    w.alive = true
+
+    let center = w.player.pos
+    w.player.invuln_timer = std.f32.max(w.player.invuln_timer, 1.65)
+    w.player.revive_pos = center
+    w.player.revive_anim_timer = 0.95
+    w.player.cast_anim_timer = 0.45
+    w.spawn_timer = std.f32.max(w.spawn_timer, 2.1)
+
+    let blast_r: f32 = 460.0
+    w.events.push(VisualEvent {
+        kind: VisualEventKind.ReviveExplosion
+        prev_pos: center
+        pos: center
+        dir: w.player.facing
+        radius: blast_r * 0.45
+        strength: 3.4
+    })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.ReviveExplosion, pos: center, gain: 1.0 })
+    w.hud_notices.push(HudNotice {
+        kind: HudNoticeKind.ReviveTriggered
+        world_pos: center
+        value: (1i32 + w.extra_lives).to_u32()
+        bonus: false
+        title: ""
+        detail: ""
+        group: PickupGroup.Control
+        is_major_burst: false
+    })
+    w.screen_shake = std.f32.max(w.screen_shake, 1.25)
+
+    let victims: Vec<Npc> = []
+    let surviving: Vec<Npc> = Vec.with_capacity(w.npcs.len())
+    for npc in w.npcs {
+        let d = npc.pos.sub(center)
+        let r = blast_r + npc.radius
+        if d.len_sq() <= r * r {
+            victims.push(npc)
+        } else {
+            surviving.push(npc)
+        }
+    }
+    w.npcs = move surviving
+    for v in victims {
+        w.register_npc_kill(v, safe_normalize(v.pos.sub(center), vec2(1.0, 0.0)), 0.70, false, false, false, false)
+    }
+    w.check_heart_milestone()
+}
+
+pub fn ArenaWorld.try_cast_q(mut w: ArenaWorld, target_world: Vec2) -> bool {
+    if !w.alive || w.player.q_cooldown_left > 0.0 {
+        return false
+    }
+
+    let base_dir = safe_normalize(target_world.sub(w.player.pos), w.player.facing)
+    w.player.facing = base_dir
+    w.player.q_cooldown_left = w.effective_q_cooldown()
+    w.player.cast_anim_timer = 0.16
+    w.player.q_muzzle_pos = w.player.pos.add(base_dir.scale(w.player.radius + 4.5))
+    w.player.q_muzzle_dir = base_dir
+    w.player.q_muzzle_timer = 0.055
+
+    let electro = w.is_electro_coop()
+    let has_triple = w.buffs.triple_q_timer > 0.0
+    let has_rapid = w.buffs.rapid_q_timer > 0.0
+    let bounces: i32 = if w.buffs.bounce_q_timer > 0.0 { 2i32 } else { 0i32 }
+
+    let cast_id = w.alloc_id()
+    w.q_casts.push(QCast { id: cast_id, bolts_left: if has_triple { 3i32 } else { 1i32 }, hit: false })
+
+    w.spawn_q_shot(base_dir, true, cast_id, electro, bounces)
+    if has_triple {
+        w.spawn_q_shot(rotate_vec(base_dir, -0.22), false, cast_id, electro, bounces)
+        w.spawn_q_shot(rotate_vec(base_dir, 0.22), false, cast_id, electro, bounces)
+    }
+
+    let q_flags: u8 =
+        (if w.is_double_score_active() { AUDIO_FLAG_OVERDRIVE_X2 } else { 0u8 }) |
+        (if has_rapid { AUDIO_FLAG_RAPID_Q } else { 0u8 }) |
+        (if electro { AUDIO_FLAG_ELECTRO_MODE } else { 0u8 })
+
+    w.audio_cues.push(AudioCue {
+        kind: if electro { AudioCueKind.CastRainQ } else { AudioCueKind.CastQ }
+        pos: w.player.pos
+        gain: 0.90
+        pitch_scale: 1.0
+        step_index: 0i16
+        flags: q_flags
+    })
+    if bounces > 0i32 {
+        w.audio_cues.push(AudioCue {
+            kind: AudioCueKind.RicochetQ
+            pos: w.player.pos
+            gain: 0.44
+            pitch_scale: 1.06
+            step_index: 0i16
+            flags: q_flags
+        })
+    }
+    if has_triple {
+        w.audio_cues.push(AudioCue {
+            kind: AudioCueKind.TripleQFan
+            pos: w.player.pos
+            gain: 0.68
+            pitch_scale: 1.0
+            step_index: 0i16
+            flags: q_flags | AUDIO_FLAG_STEREO_WIDE
+        })
+    }
+    w.add_camera_kick(base_dir.neg().scale(if has_triple { 2.4 } else { 1.75 }))
+    w.screen_shake = std.f32.max(w.screen_shake, 0.12)
+    true
+}
+
+priv fn ArenaWorld.spawn_q_shot(mut w: ArenaWorld, dir: Vec2, is_center: bool, cast_id: u32, electro: bool, bounces: i32) {
+    let pid = w.alloc_id()
+    let pos = w.player.pos.add(dir.scale(w.player.radius + w.config.q_radius * 0.65))
+    let prev_pos = w.player.pos.add(dir.scale(w.player.radius * 0.5))
+    w.projectiles.push(Projectile {
+        id: pid
+        kind: SkillKind.FireballQ
+        pos
+        prev_pos
+        vel: dir.scale(w.config.q_speed)
+        radius: w.config.q_radius
+        distance_left: w.config.q_range
+        age: 0.0
+        cast_shadow: true
+        from_player_q: is_center
+        is_water_bolt: electro
+        q_cast_id: cast_id
+        bounces_left: bounces
+        is_bounce_shot: false
+        hit_npc_ids: []
+    })
+    let ev_kind = if electro {
+        VisualEventKind.WaterWaveTrail
+    } else if bounces > 0i32 {
+        VisualEventKind.RicochetTrail
+    } else {
+        VisualEventKind.FireballTrail
+    }
+    w.events.push(VisualEvent {
+        kind: ev_kind
+        prev_pos
+        pos
+        dir
+        radius: 15.0
+        strength: if electro { 1.55 } else { 1.5 }
+    })
+}
+
+pub fn ArenaWorld.try_cast_e(mut w: ArenaWorld, target_world: Vec2) -> bool {
+    if !w.alive || w.player.e_cooldown_left > 0.0 {
+        return false
+    }
+
+    let origin = w.player.pos
+    let to_target = target_world.sub(origin)
+    let dist = to_target.len()
+    let dir = safe_normalize(to_target, w.player.facing)
+    let travel = std.f32.min(dist, w.config.e_max_range)
+    let dest = w.clamp_to_arena(origin.add(dir.scale(travel)), w.player.radius)
+
+    w.player.flash_ghost_pos = origin
+    w.player.flash_ghost_timer = 0.42
+    w.player.prev_pos = origin
+    w.player.pos = dest
+    w.player.facing = dir
+    w.player.has_move_target = false
+    w.player.move_target = dest
+    w.player.e_cooldown_left = w.config.e_cooldown
+    w.player.invuln_timer = std.f32.max(w.player.invuln_timer, w.config.e_invuln_duration)
+
+    let near_miss = w.has_near_miss_enemy_at(origin, 48.0)
+    w.events.push(VisualEvent { kind: VisualEventKind.FlashOrigin, prev_pos: origin, pos: dest, dir, radius: 38.0, strength: 1.9 })
+    w.events.push(VisualEvent { kind: VisualEventKind.FlashDest, prev_pos: origin, pos: dest, dir, radius: 42.0, strength: 2.2 })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.CastEOrigin, pos: origin, gain: 0.72 })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.CastEDest, pos: dest, gain: 0.92 })
+    if near_miss {
+        w.audio_cues.push(AudioCue {
+            kind: AudioCueKind.NearMissDodge
+            pos: dest
+            gain: 0.85
+            pitch_scale: 1.0
+            step_index: 0i16
+            flags: AUDIO_FLAG_STEREO_WIDE
+        })
+    }
+    w.add_camera_kick(dir.scale(2.1))
+    w.screen_shake = std.f32.max(w.screen_shake, 0.30)
+    true
+}
+
+pub fn ArenaWorld.try_cast_f(mut w: ArenaWorld, target_world: Vec2) -> bool {
+    if !w.alive {
+        return false
+    }
+    if w.boss.active {
+        return w.try_cast_castigo()
+    }
+    if w.player.f_cooldown_left > 0.0 {
+        return false
+    }
+
+    let origin = w.player.pos
+    let to_target = target_world.sub(origin)
+    let dist = to_target.len()
+    let dir = safe_normalize(to_target, w.player.facing)
+    let travel = std.f32.min(dist, w.config.f_max_range)
+    let dest = w.clamp_to_arena(origin.add(dir.scale(travel)), w.player.radius)
+
+    w.player.lol_flash_origin_pos = origin
+    w.player.lol_flash_dest_pos = dest
+    w.player.lol_flash_timer = 0.46
+    w.player.prev_pos = origin
+    w.player.pos = dest
+    w.player.facing = dir
+    w.player.has_move_target = false
+    w.player.move_target = dest
+    w.player.f_cooldown_left = w.config.f_cooldown
+    w.player.invuln_timer = std.f32.max(w.player.invuln_timer, w.config.f_invuln_duration)
+
+    let near_miss = w.has_near_miss_enemy_at(origin, 48.0)
+    w.events.push(VisualEvent { kind: VisualEventKind.LolFlash, prev_pos: origin, pos: dest, dir, radius: 44.0, strength: 2.3 })
+    w.audio_cues.push(AudioCue {
+        kind: AudioCueKind.CastF
+        pos: dest
+        gain: 0.98
+        pitch_scale: 1.0
+        step_index: 0i16
+        flags: AUDIO_FLAG_STEREO_WIDE
+    })
+    if near_miss {
+        w.audio_cues.push(AudioCue {
+            kind: AudioCueKind.NearMissDodge
+            pos: dest
+            gain: 0.88
+            pitch_scale: 1.05
+            step_index: 0i16
+            flags: AUDIO_FLAG_STEREO_WIDE
+        })
+    }
+    w.add_camera_kick(dir.scale(2.5))
+    w.screen_shake = std.f32.max(w.screen_shake, 0.28)
+    true
+}
+
+pub fn ArenaWorld.try_cast_r(mut w: ArenaWorld) -> bool {
+    if !w.alive || w.player.r_cooldown_left > 0.0 {
+        return false
+    }
+
+    let center = w.player.pos
+    let blast_r = w.config.r_blast_radius
+    w.player.r_cooldown_left = w.config.r_cooldown
+    w.player.invuln_timer = std.f32.max(w.player.invuln_timer, w.config.r_invuln_duration)
+    w.player.cast_anim_timer = 0.36
+
+    if w.is_electro_coop() {
+        w.events.push(VisualEvent { kind: VisualEventKind.RainFall, prev_pos: center, pos: center, dir: vec2(0.0, 1.0), radius: blast_r, strength: 1.5 })
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.CastStormR, pos: center, gain: 1.0 })
+        w.screen_shake = std.f32.max(w.screen_shake, 0.42)
+
+        let sid = w.alloc_id()
+        w.rain_zones.push(RainZone {
+            id: sid
+            pos: center
+            radius: blast_r
+            age: 0.0
+            duration: 1.85
+            emit_accum: 0.0
+            kills: 0u32
+            from_player_q: false
+        })
+
+        let caught: Vec<Npc> = []
+        let surviving: Vec<Npc> = Vec.with_capacity(w.npcs.len())
+        for npc in w.npcs {
+            let d = npc.pos.sub(center)
+            let r = blast_r + npc.radius
+            if d.len_sq() <= r * r { caught.push(npc) } else { surviving.push(npc) }
+        }
+        w.npcs = move surviving
+
+        if w.boss.active && !(w.boss.state is .Intro) && !(w.boss.state is .Dying) {
+            let rb = blast_r + w.boss.radius
+            let db = w.boss.pos.sub(center)
+            if db.len_sq() <= rb * rb {
+                let bpos = w.boss.pos
+                let dmg = w.config.player_r_boss_damage
+                w.damage_boss_normal(dmg, bpos, safe_normalize(db, vec2(1.0, 0.0)), true)
+            }
+        }
+
+        let sfx_count: i32 = 0i32
+        for i in 0u64..caught.len() {
+            if i + 1 < caught.len() && w.lightning_arcs.len() < 24 {
+                let pair_dist = caught[i + 1].pos.sub(caught[i].pos).len()
+                if pair_dist <= 115.0 {
+                    let aid = w.alloc_id()
+                    w.lightning_arcs.push(LightningArc {
+                        start_pos: caught[i].pos
+                        end_pos: caught[i + 1].pos
+                        age: 0.0
+                        duration: 0.22
+                        seed: aid
+                    })
+                }
+            }
+            let emit_sfx = sfx_count < 2i32
+            if emit_sfx { sfx_count += 1i32 }
+            w.register_npc_kill(caught[i], safe_normalize(caught[i].pos.sub(center), vec2(1.0, 0.0)), 0.85, emit_sfx, true, false, false)
+        }
+        if caught.len() >= 5 {
+            w.audio_cues.push(AudioCue {
+                kind: AudioCueKind.UltWipeChoir
+                pos: center
+                gain: 0.82
+                pitch_scale: 1.0
+                step_index: 0i16
+                flags: AUDIO_FLAG_STEREO_WIDE
+            })
+        }
+        w.check_heart_milestone()
+        return true
+    }
+
+    w.player.chaos_ring_pos = center
+    w.player.chaos_ring_timer = 0.72
+
+    w.events.push(VisualEvent { kind: VisualEventKind.WaterEvaporate, prev_pos: center, pos: center, dir: w.player.facing, radius: blast_r, strength: 2.6 })
+    w.events.push(VisualEvent { kind: VisualEventKind.ChaosExplosion, prev_pos: center, pos: center, dir: w.player.facing, radius: blast_r * 0.48, strength: 3.0 })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.CastR, pos: center, gain: 1.0 })
+    if w.evaporate_water_in_radius(center, blast_r) {
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.WaterSteam, pos: center, gain: 0.92 })
+    }
+    w.screen_shake = std.f32.max(w.screen_shake, 0.95)
+
+    let victims: Vec<Npc> = []
+    let surviving: Vec<Npc> = Vec.with_capacity(w.npcs.len())
+    for npc in w.npcs {
+        let d = npc.pos.sub(center)
+        let r = blast_r + npc.radius
+        if d.len_sq() <= r * r { victims.push(npc) } else { surviving.push(npc) }
+    }
+    w.npcs = move surviving
+    let sfx_classic: i32 = 0i32
+    for v in victims {
+        let emit_sfx = sfx_classic < 2i32
+        if emit_sfx { sfx_classic += 1i32 }
+        w.register_npc_kill(v, safe_normalize(v.pos.sub(center), vec2(1.0, 0.0)), 0.72, emit_sfx, false, false, false)
+    }
+    if victims.len() >= 5 {
+        w.audio_cues.push(AudioCue {
+            kind: AudioCueKind.UltWipeChoir
+            pos: center
+            gain: 0.84
+            pitch_scale: 1.0
+            step_index: 0i16
+            flags: AUDIO_FLAG_STEREO_WIDE
+        })
+    }
+    if w.boss.active && !(w.boss.state is .Intro) && !(w.boss.state is .Dying) {
+        let rb = blast_r + w.boss.radius
+        let db = w.boss.pos.sub(center)
+        if db.len_sq() <= rb * rb {
+            let bpos = w.boss.pos
+            let dmg = w.config.player_r_boss_damage
+            w.damage_boss_normal(dmg, bpos, safe_normalize(db, vec2(1.0, 0.0)), false)
+        }
+    }
+    w.check_heart_milestone()
+
+    for i in 0u64..12u64 {
+        let a = i.to_f32() * (6.2831853 / 12.0)
+        let sc = std.f32.sin_cos(a)
+        let dir = vec2(sc.1, sc.0)
+        let pid = w.alloc_id()
+        let prev_pos = center.add(dir.scale(10.0))
+        let pos = center.add(dir.scale(24.0))
+        w.projectiles.push(Projectile {
+            id: pid
+            kind: SkillKind.FireballQ
+            prev_pos
+            pos
+            vel: dir.scale(w.config.q_speed * 0.92)
+            radius: w.config.q_radius * 1.15
+            distance_left: w.config.q_range * 0.85
+            age: 0.0
+            cast_shadow: (i % 3) == 0
+            from_player_q: false
+            is_water_bolt: false
+            q_cast_id: 0u32
+            bounces_left: 0i32
+            is_bounce_shot: false
+            hit_npc_ids: []
+        })
+        w.events.push(VisualEvent { kind: VisualEventKind.FireballTrail, prev_pos, pos, dir, radius: 16.0, strength: 1.9 })
+    }
+    true
+}
+
+pub fn ArenaWorld.trigger_chaos_burst(mut w: ArenaWorld) {
+    for i in 0u64..12u64 {
+        let a = i.to_f32() * (6.2831853 / 12.0)
+        let sc = std.f32.sin_cos(a)
+        let dir = vec2(sc.1, sc.0)
+        let pid = w.alloc_id()
+        let prev_pos = w.player.pos
+        let pos = w.player.pos.add(dir.scale(20.0))
+        w.projectiles.push(Projectile {
+            id: pid
+            kind: SkillKind.FireballQ
+            prev_pos
+            pos
+            vel: dir.scale(w.config.q_speed)
+            radius: w.config.q_radius
+            distance_left: w.config.q_range
+            age: 0.0
+            cast_shadow: (i % 3) == 0
+            from_player_q: false
+            is_water_bolt: false
+            q_cast_id: 0u32
+            bounces_left: 0i32
+            is_bounce_shot: false
+            hit_npc_ids: []
+        })
+        w.events.push(VisualEvent { kind: VisualEventKind.FireballTrail, prev_pos, pos, dir, radius: 16.0, strength: 1.8 })
+    }
+    for _ in 0u64..6u64 {
+        w.spawn_wave_npc()
+    }
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.CastR, pos: w.player.pos, gain: 0.85 })
+    w.screen_shake = std.f32.max(w.screen_shake, 0.45)
+}
+
+pub fn ArenaWorld.spawn_npc_at(mut w: ArenaWorld, pos: Vec2, speed_override: f32) {
+    let id = w.alloc_id()
+    let spd: f32 = if speed_override > 0.0 {
+        speed_override
+    } else {
+        let ramp = std.f32.min(1.0, w.survival_time / 155.0 + w.score.to_f32() / 220.0)
+        let jitter = 0.92 + 0.16 * w.next_rand_float()
+        (w.config.npc_base_speed + ramp * (w.config.npc_max_speed - w.config.npc_base_speed)) * jitter
+    }
+    let facing = safe_normalize(w.player.pos.sub(pos), vec2(1.0, 0.0))
+    let anim_phase = w.next_rand_float() * 6.283185
+    let in_water = w.is_water_wet_at(pos)
+    w.npcs.push(Npc {
+        id
+        pos
+        vel: vec2(0.0, 0.0)
+        facing
+        radius: w.config.npc_radius
+        speed: spd
+        anim_phase
+        step_accum: 0.0
+        in_water
+    })
+}
+
+priv fn sample_edge(width: f32, height: f32, off: f32, side: i32, u: f32) -> Vec2 {
+    match side {
+        0i32 => vec2(u * width, -off)
+        1i32 => vec2(u * width, height + off)
+        2i32 => vec2(-off, u * height)
+        _ => vec2(width + off, u * height)
+    }
+}
+
+pub fn ArenaWorld.spawn_wave_npc(mut w: ArenaWorld) {
+    let allowed_raw = 4i32 + (w.score / 7u32).to_i32()
+    let allowed_now = if allowed_raw < w.config.max_active_npcs { allowed_raw } else { w.config.max_active_npcs }
+    if w.npcs.len().to_i32() >= allowed_now {
+        return
+    }
+
+    let width = w.config.width
+    let height = w.config.height
+    let off = w.config.npc_spawn_offscreen
+    let min_dist = w.config.npc_min_spawn_dist
+
+    let best_pos = sample_edge(width, height, off, 0i32, 0.5)
+    let best_side: i32 = 0i32
+    let best_score: f32 = -1.0
+
+    for _ in 0u64..20u64 {
+        let side = (w.next_rand_float() * 4.0).to_i32() % 4i32
+        let u = 0.06 + w.next_rand_float() * 0.88
+        let cand = sample_edge(width, height, off, side, u)
+        let dist_player = cand.sub(w.player.pos).len()
+
+        let min_npc_dist: f32 = 1.0e6
+        for existing in w.npcs {
+            min_npc_dist = std.f32.min(min_npc_dist, cand.sub(existing.pos).len())
+        }
+
+        let sc = dist_player + std.f32.min(min_npc_dist, 140.0) * 0.85
+        if dist_player >= min_dist && min_npc_dist >= 72.0 {
+            best_pos = cand
+            best_side = side
+            break
+        }
+        if sc > best_score {
+            best_score = sc
+            best_pos = cand
+            best_side = side
+        }
+    }
+
+    w.spawn_npc_at(best_pos, -1.0)
+
+    if w.score >= 10u32 && w.npcs.len().to_i32() < allowed_now && w.next_rand_float() < w.config.pair_chance {
+        let edge_tan = if best_side == 0i32 || best_side == 1i32 { vec2(1.0, 0.0) } else { vec2(0.0, 1.0) }
+        let sign: f32 = if w.next_rand_float() < 0.5 { -1.0 } else { 1.0 }
+        let pair_pos = best_pos.add(edge_tan.scale(sign * 48.0))
+        if best_side == 0i32 || best_side == 1i32 {
+            pair_pos.x = std.f32.clamp(pair_pos.x, 20.0, width - 20.0)
+        } else {
+            pair_pos.y = std.f32.clamp(pair_pos.y, 20.0, height - 20.0)
+        }
+        if pair_pos.sub(w.player.pos).len() >= min_dist * 0.85 {
+            w.spawn_npc_at(pair_pos, -1.0)
+        }
+    }
+}
+
+priv fn ArenaWorld.emit_cooldown_deny(mut w: ArenaWorld) {
+    if w.player.cooldown_deny_quiet_timer <= 0.0 {
+        w.player.cooldown_deny_quiet_timer = 0.14
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.CooldownDeny, pos: w.player.pos, gain: 0.78 })
+    }
+}
+
+pub fn ArenaWorld.update_player(mut w: ArenaWorld, dt: f32, input: InputState) {
+    w.player.prev_pos = w.player.pos
+    w.player.prev_e_cooldown = w.player.e_cooldown_left
+    w.player.prev_f_cooldown = w.player.f_cooldown_left
+    w.player.prev_r_cooldown = w.player.r_cooldown_left
+    w.player.q_cooldown_left = std.f32.max(0.0, w.player.q_cooldown_left - dt)
+    w.player.e_cooldown_left = std.f32.max(0.0, w.player.e_cooldown_left - dt)
+    w.player.f_cooldown_left = std.f32.max(0.0, w.player.f_cooldown_left - dt)
+    w.player.r_cooldown_left = std.f32.max(0.0, w.player.r_cooldown_left - dt)
+    w.player.invuln_timer = std.f32.max(0.0, w.player.invuln_timer - dt)
+    if w.player.invuln_timer <= 0.0 {
+        w.player.boss_revive_blink = false
+    }
+    w.player.cast_anim_timer = std.f32.max(0.0, w.player.cast_anim_timer - dt)
+    w.player.q_muzzle_timer = std.f32.max(0.0, w.player.q_muzzle_timer - dt)
+    w.player.q_buffer_timer = std.f32.max(0.0, w.player.q_buffer_timer - dt)
+    w.player.cooldown_deny_quiet_timer = std.f32.max(0.0, w.player.cooldown_deny_quiet_timer - dt)
+    w.player.move_marker_timer = std.f32.max(0.0, w.player.move_marker_timer - dt)
+    w.player.flash_ghost_timer = std.f32.max(0.0, w.player.flash_ghost_timer - dt)
+    w.player.lol_flash_timer = std.f32.max(0.0, w.player.lol_flash_timer - dt)
+    w.player.chaos_ring_timer = std.f32.max(0.0, w.player.chaos_ring_timer - dt)
+    w.player.revive_anim_timer = std.f32.max(0.0, w.player.revive_anim_timer - dt)
+    w.player.heart_grab_anim_timer = std.f32.max(0.0, w.player.heart_grab_anim_timer - dt)
+
+    if w.alive {
+        if w.player.prev_e_cooldown > 0.001 && w.player.e_cooldown_left <= 0.001 {
+            w.audio_cues.push(AudioCue { kind: AudioCueKind.SkillReadyE, pos: w.player.pos, gain: 0.72 })
+        }
+        if w.player.prev_f_cooldown > 0.001 && w.player.f_cooldown_left <= 0.001 && !w.boss.active {
+            w.audio_cues.push(AudioCue { kind: AudioCueKind.SkillReadyF, pos: w.player.pos, gain: 0.80 })
+        }
+        if w.player.prev_r_cooldown > 0.001 && w.player.r_cooldown_left <= 0.001 {
+            w.audio_cues.push(AudioCue {
+                kind: AudioCueKind.SkillReadyR
+                pos: w.player.pos
+                gain: 0.92
+                pitch_scale: 1.0
+                step_index: 0i16
+                flags: AUDIO_FLAG_STEREO_WIDE
+            })
+        }
+    }
+
+    let has_wasd = input.move_axis.len_sq() > 0.01
+
+    if input.stop_move {
+        if w.player.has_move_target {
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.Footstep
+                prev_pos: w.player.prev_pos
+                pos: w.player.pos
+                dir: w.player.facing.neg()
+                radius: 7.5
+                strength: 0.55
+            })
+            w.audio_cues.push(AudioCue { kind: AudioCueKind.StopBrake, pos: w.player.pos, gain: 0.70 })
+        }
+        w.player.has_move_target = false
+        w.player.move_target = w.player.pos
+        w.player.move_marker_timer = 0.0
+    } else if has_wasd {
+        w.player.has_move_target = false
+        w.player.move_target = w.player.pos
+        w.player.move_marker_timer = 0.0
+    } else if input.right_click_pressed || input.right_click_held {
+        w.player.move_target = w.clamp_to_arena(input.cursor_world, w.player.radius)
+        w.player.has_move_target = true
+        if input.right_click_pressed {
+            w.player.move_marker_pos = w.player.move_target
+            w.player.move_marker_timer = 0.40
+            w.audio_cues.push(AudioCue { kind: AudioCueKind.MoveClick, pos: w.player.move_target, gain: 0.55 })
+        }
+    }
+
+    if input.cast_r {
+        if !w.try_cast_r() { w.emit_cooldown_deny() }
+    }
+    if input.cast_e {
+        if !w.try_cast_e(input.cursor_world) { w.emit_cooldown_deny() }
+    }
+    if input.cast_f {
+        if !w.try_cast_f(input.cursor_world) && !w.boss.active { w.emit_cooldown_deny() }
+    }
+    if input.cast_q {
+        if !w.try_cast_q(input.cursor_world) {
+            if w.player.q_cooldown_left <= 0.085 {
+                w.player.q_buffer_timer = 0.095
+                w.player.q_buffer_target = input.cursor_world
+            } else {
+                w.emit_cooldown_deny()
+            }
+        }
+    } else if w.player.q_buffer_timer > 0.0 && w.player.q_cooldown_left <= 0.0 {
+        w.player.q_buffer_timer = 0.0
+        let _ = w.try_cast_q(input.cursor_world)
+    }
+
+    let eff_speed = if w.buffs.speed_haste_timer > 0.0 {
+        w.config.player_speed * 1.35
+    } else {
+        w.config.player_speed
+    }
+
+    let walk_start = w.player.pos
+    if has_wasd && !input.stop_move {
+        let dir = safe_normalize(input.move_axis, w.player.facing)
+        let step_dist = eff_speed * dt
+        w.player.pos = w.player.pos.add(dir.scale(step_dist))
+        if w.player.cast_anim_timer <= 0.0 {
+            w.player.facing = dir
+        }
+        w.player.anim_phase += dt * 12.0
+        w.player.footstep_accum += step_dist
+        if w.player.footstep_accum >= 20.0 {
+            w.player.footstep_accum = 0.0
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.Footstep
+                prev_pos: w.player.prev_pos
+                pos: w.player.pos
+                dir: dir.neg()
+                radius: 7.0
+                strength: 0.55
+            })
+        }
+    } else if w.player.has_move_target {
+        let delta = w.player.move_target.sub(w.player.pos)
+        let dist = delta.len()
+        let step_dist = eff_speed * dt
+        if dist <= step_dist || dist < 1.5 {
+            w.player.pos = w.player.move_target
+            w.player.has_move_target = false
+        } else {
+            let dir = delta.scale(1.0 / dist)
+            w.player.pos = w.player.pos.add(dir.scale(step_dist))
+            if w.player.cast_anim_timer <= 0.0 {
+                w.player.facing = dir
+            }
+            w.player.anim_phase += dt * 12.0
+            w.player.footstep_accum += step_dist
+            if w.player.footstep_accum >= 20.0 {
+                w.player.footstep_accum = 0.0
+                w.events.push(VisualEvent {
+                    kind: VisualEventKind.Footstep
+                    prev_pos: w.player.prev_pos
+                    pos: w.player.pos
+                    dir: dir.neg()
+                    radius: 7.0
+                    strength: 0.55
+                })
+            }
+        }
+    }
+
+    let p_clamped = w.clamp_to_arena(w.player.pos, w.player.radius)
+    w.player.pos = p_clamped
+    let walked_now = p_clamped.sub(walk_start).len()
+    w.distance_units += walked_now
+    let wet = w.is_water_wet_at(p_clamped)
+    if walked_now > 0.01 && wet {
+        w.player.water_step_accum += walked_now
+        if w.player.water_step_accum >= 28.0 {
+            w.player.water_step_accum = 0.0
+            w.audio_cues.push(AudioCue { kind: AudioCueKind.WaterStep, pos: p_clamped, gain: 0.65 })
+        }
+    } else if !wet {
+        w.player.water_step_accum = std.f32.min(w.player.water_step_accum, 10.0)
+    }
+
+    if w.heart.active {
+        w.heart.age += dt
+        w.heart.shimmer_accum += dt
+        if w.heart.shimmer_accum >= 0.16 {
+            w.heart.shimmer_accum = 0.0
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.HeartSpawn
+                prev_pos: w.heart.pos
+                pos: w.heart.pos
+                dir: vec2(0.0, -1.0)
+                radius: 24.0
+                strength: 0.75
+            })
+        }
+        let grab_r = w.player.radius + w.heart.radius
+        let dh = w.player.pos.sub(w.heart.pos)
+        if dh.len_sq() <= grab_r * grab_r {
+            let hpos = w.heart.pos
+            w.heart.active = false
+            w.extra_lives += 1i32
+            w.player.heart_grab_pos = hpos
+            w.player.heart_grab_anim_timer = 1.30
+            w.screen_shake = std.f32.max(w.screen_shake, 0.24)
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.HeartPickup
+                prev_pos: hpos
+                pos: hpos
+                dir: vec2(0.0, -1.0)
+                radius: 68.0
+                strength: 2.8
+            })
+            w.audio_cues.push(AudioCue { kind: AudioCueKind.HeartPickup, pos: hpos, gain: 1.0 })
+            w.hud_notices.push(HudNotice {
+                kind: HudNoticeKind.HeartCollected
+                world_pos: hpos
+                value: (1i32 + w.extra_lives).to_u32()
+                bonus: false
+                title: ""
+                detail: ""
+                group: PickupGroup.Treasure
+                is_major_burst: false
+            })
+            if !w.boss.active && w.total_hearts() >= w.config.boss_trigger_hearts {
+                w.spawn_boss()
+            } else {
+                w.check_heart_milestone()
+            }
+        }
+    }
+
+    w.update_pickups_and_buffs(dt)
+}
+
+priv fn ArenaWorld.register_q_cast_hit(mut w: ArenaWorld, cast_id: u32) -> (bool, i32) {
+    if cast_id == 0u32 { return (false, 0i32) }
+    let found_idx: i64 = -1i64
+    for i in 0u64..w.q_casts.len() {
+        if w.q_casts[i].id == cast_id {
+            found_idx = i.to_i64()
+            break
+        }
+    }
+    if found_idx < 0i64 { return (false, 0i32) }
+    let idx = found_idx.to_u64()
+    if w.q_casts[idx].hit { return (false, 0i32) }
+    w.q_casts[idx].hit = true
+
+    let was_x2 = w.is_double_score_active()
+    w.skillshot_streak += 1u32
+    if w.skillshot_streak > w.best_skillshot_streak {
+        w.best_skillshot_streak = w.skillshot_streak
+    }
+    let unlocked_x2 = false
+    let milestone_tier: i32 = 0i32
+    if !was_x2 && w.is_double_score_active() {
+        unlocked_x2 = true
+        w.hud_notices.push(HudNotice {
+            kind: HudNoticeKind.StreakX2Activated
+            world_pos: w.player.pos
+            value: w.skillshot_streak
+            bonus: true
+            title: ""
+            detail: ""
+            group: PickupGroup.Attack
+            is_major_burst: false
+        })
+    } else if w.skillshot_streak < w.config.skillshot_streak_threshold && (w.skillshot_streak % 5u32) == 0u32 {
+        milestone_tier = (w.skillshot_streak / 5u32).to_i32()
+    }
+    (unlocked_x2, milestone_tier)
+}
+
+priv fn ArenaWorld.resolve_q_cast_bolt(mut w: ArenaWorld, cast_id: u32, pos: Vec2) {
+    if cast_id == 0u32 { return }
+    let found_idx: i64 = -1i64
+    for i in 0u64..w.q_casts.len() {
+        if w.q_casts[i].id == cast_id {
+            found_idx = i.to_i64()
+            break
+        }
+    }
+    if found_idx < 0i64 { return }
+    let idx = found_idx.to_u64()
+    w.q_casts[idx].bolts_left -= 1i32
+    if w.q_casts[idx].bolts_left > 0i32 { return }
+    let missed = !w.q_casts[idx].hit
+    let next_casts: Vec<QCast> = Vec.with_capacity(w.q_casts.len())
+    for i in 0u64..w.q_casts.len() {
+        if i != idx { next_casts.push(w.q_casts[i]) }
+    }
+    w.q_casts = move next_casts
+    if !missed || w.skillshot_streak == 0u32 { return }
+
+    let lost_streak = w.skillshot_streak
+    let lost_x2 = w.is_double_score_active()
+    w.skillshot_streak = 0u32
+    if lost_streak >= 3u32 {
+        w.hud_notices.push(HudNotice {
+            kind: HudNoticeKind.StreakBroken
+            world_pos: pos
+            value: lost_streak
+            bonus: lost_x2
+            title: ""
+            detail: ""
+            group: PickupGroup.Attack
+            is_major_burst: false
+        })
+        w.audio_cues.push(AudioCue {
+            kind: AudioCueKind.StreakBroken
+            pos
+            gain: if lost_x2 { 0.90 } else { 0.62 }
+            pitch_scale: 1.0
+            step_index: lost_streak.to_i16()
+            flags: if lost_x2 { AUDIO_FLAG_OVERDRIVE_X2 } else { 0u8 }
+        })
+    }
+}
+
+priv fn vec_u32_contains(xs: Vec<u32>, target: u32) -> bool {
+    for x in xs {
+        if x == target { return true }
+    }
+    false
+}
+
+pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
+    let n_npcs = w.npcs.len()
+    let npc_killed: Vec<bool> = Vec.filled(n_npcs, false)
+    let npc_hit_stop: Vec<bool> = Vec.filled(n_npcs, false)
+    let npc_collateral: Vec<bool> = Vec.filled(n_npcs, false)
+    let npc_kill_dir: Vec<Vec2> = Vec.filled(n_npcs, vec2(1.0, 0.0))
+
+    let old_projs = std.mem.replace(mut w.projectiles, [])
+    let surviving_projectiles: Vec<Projectile> = Vec.with_capacity(old_projs.len())
+    let spawned_bounces: Vec<Projectile> = []
+
+    for proj0 in move old_projs {
+        let proj = move proj0
+        proj.prev_pos = proj.pos
+        let step_v = proj.vel.scale(dt)
+        let step_len = step_v.len()
+        proj.pos = proj.pos.add(step_v)
+        proj.distance_left -= step_len
+        proj.age += dt
+
+        let dir = safe_normalize(proj.vel, vec2(1.0, 0.0))
+        let destroy = proj.distance_left <= 0.0 ||
+            proj.pos.x < 6.0 || proj.pos.x > w.config.width - 6.0 ||
+            proj.pos.y < 6.0 || proj.pos.y > w.config.height - 6.0
+
+        if !destroy && w.boss.active && !(w.boss.state is .Dying) {
+            if segment_circle_hit(proj.prev_pos, proj.pos, w.boss.pos, proj.radius + w.boss.radius) {
+                destroy = true
+                let hit_res = w.register_q_cast_hit(proj.q_cast_id)
+                let unlocked_x2_now = hit_res.0
+                let hit_milestone_tier = hit_res.1
+                let boss_dmg = if proj.from_player_q { w.config.player_q_boss_damage } else { w.config.player_q_boss_damage * 0.50 }
+                let at_barrier = w.boss.hp <= w.config.castigo_execute_hp + 0.5
+                w.damage_boss_normal(boss_dmg, proj.pos, dir, proj.is_water_bolt)
+                let hit_flags: u8 =
+                    (if w.is_double_score_active() { AUDIO_FLAG_OVERDRIVE_X2 } else { 0u8 }) |
+                    (if proj.is_water_bolt { AUDIO_FLAG_ELECTRO_MODE } else { 0u8 })
+                let streak_step: i16 = (if w.skillshot_streak > 1u32 { w.skillshot_streak } else { 1u32 }).to_i16()
+                if !at_barrier {
+                    w.audio_cues.push(AudioCue {
+                        kind: AudioCueKind.QHitmarker
+                        pos: proj.pos
+                        gain: 0.88
+                        pitch_scale: 1.0
+                        step_index: streak_step
+                        flags: hit_flags
+                    })
+                    if unlocked_x2_now {
+                        w.audio_cues.push(AudioCue {
+                            kind: AudioCueKind.StreakOverdriveX2
+                            pos: w.player.pos
+                            gain: 1.0
+                            pitch_scale: 1.0
+                            step_index: 25i16
+                            flags: AUDIO_FLAG_STEREO_WIDE
+                        })
+                    } else if hit_milestone_tier > 0i32 {
+                        w.audio_cues.push(AudioCue {
+                            kind: AudioCueKind.StreakMilestone
+                            pos: proj.pos
+                            gain: 0.78
+                            pitch_scale: 1.0
+                            step_index: hit_milestone_tier.to_i16()
+                            flags: AUDIO_FLAG_STEREO_WIDE
+                        })
+                    }
+                    w.audio_cues.push(AudioCue {
+                        kind: if proj.is_water_bolt { AudioCueKind.ShortCircuitBlast } else { AudioCueKind.FireballImpact }
+                        pos: proj.pos
+                        gain: 0.88
+                        pitch_scale: 1.0
+                        step_index: streak_step
+                        flags: hit_flags
+                    })
+                }
+                w.add_camera_kick(dir.scale(2.8))
+            }
+        }
+
+        if !destroy {
+            for i in 0u64..n_npcs {
+                if npc_killed[i] { continue }
+                let npc_i = w.npcs[i]
+                if vec_u32_contains(proj.hit_npc_ids, npc_i.id) { continue }
+                if segment_circle_hit(proj.prev_pos, proj.pos, npc_i.pos, proj.radius + npc_i.radius) {
+                    npc_killed[i] = true
+                    npc_hit_stop[i] = true
+                    npc_kill_dir[i] = dir
+                    proj.hit_npc_ids.push(npc_i.id)
+                    destroy = true
+
+                    if proj.is_bounce_shot {
+                        let bidx = PickupKind.BounceQ.to_u64()
+                        w.pickup_stats[bidx].bonus_kills += 1u32
+                    }
+
+                    let hit_res = w.register_q_cast_hit(proj.q_cast_id)
+                    let unlocked_x2_now = hit_res.0
+                    let hit_milestone_tier = hit_res.1
+
+                    let splash_hits: Vec<u64> = []
+                    for j in 0u64..n_npcs {
+                        if npc_killed[j] { continue }
+                        let npc_j = w.npcs[j]
+                        let sr = w.config.q_splash_radius + npc_j.radius
+                        let sd = npc_j.pos.sub(proj.pos)
+                        if sd.len_sq() <= sr * sr {
+                            npc_killed[j] = true
+                            npc_hit_stop[j] = true
+                            npc_kill_dir[j] = safe_normalize(sd.add(dir.scale(18.0)), dir)
+                            splash_hits.push(j)
+                            if proj.is_water_bolt && w.lightning_arcs.len() < 48 {
+                                let aid = w.alloc_id()
+                                w.lightning_arcs.push(LightningArc {
+                                    start_pos: npc_i.pos
+                                    end_pos: npc_j.pos
+                                    age: 0.0
+                                    duration: 0.24
+                                    seed: aid
+                                })
+                            }
+                        }
+                    }
+                    let is_collateral = !splash_hits.is_empty()
+                    if is_collateral {
+                        npc_collateral[i] = true
+                        for j in splash_hits { npc_collateral[j] = true }
+                    }
+
+                    let hit_flags: u8 =
+                        (if w.is_double_score_active() { AUDIO_FLAG_OVERDRIVE_X2 } else { 0u8 }) |
+                        (if proj.is_water_bolt { AUDIO_FLAG_ELECTRO_MODE } else { 0u8 })
+                    let streak_step: i16 = (if w.skillshot_streak > 1u32 { w.skillshot_streak } else { 1u32 }).to_i16()
+
+                    w.audio_cues.push(AudioCue {
+                        kind: AudioCueKind.QHitmarker
+                        pos: proj.pos
+                        gain: 0.88
+                        pitch_scale: 1.0
+                        step_index: streak_step
+                        flags: hit_flags
+                    })
+                    if is_collateral {
+                        w.audio_cues.push(AudioCue {
+                            kind: AudioCueKind.QCollateral
+                            pos: proj.pos
+                            gain: 0.88
+                            pitch_scale: 1.0
+                            step_index: streak_step
+                            flags: hit_flags | AUDIO_FLAG_STEREO_WIDE
+                        })
+                    }
+                    if unlocked_x2_now {
+                        w.audio_cues.push(AudioCue {
+                            kind: AudioCueKind.StreakOverdriveX2
+                            pos: w.player.pos
+                            gain: 1.0
+                            pitch_scale: 1.0
+                            step_index: 25i16
+                            flags: AUDIO_FLAG_STEREO_WIDE
+                        })
+                    } else if hit_milestone_tier > 0i32 {
+                        w.audio_cues.push(AudioCue {
+                            kind: AudioCueKind.StreakMilestone
+                            pos: proj.pos
+                            gain: 0.78
+                            pitch_scale: 1.0
+                            step_index: hit_milestone_tier.to_i16()
+                            flags: AUDIO_FLAG_STEREO_WIDE
+                        })
+                    }
+
+                    if proj.is_water_bolt {
+                        w.events.push(VisualEvent {
+                            kind: VisualEventKind.WaterWaveTrail
+                            prev_pos: proj.prev_pos
+                            pos: proj.pos
+                            dir
+                            radius: 13.0
+                            strength: 1.15
+                        })
+                        w.audio_cues.push(AudioCue {
+                            kind: AudioCueKind.ShortCircuitBlast
+                            pos: proj.pos
+                            gain: 1.0
+                            pitch_scale: 1.0
+                            step_index: streak_step
+                            flags: hit_flags
+                        })
+                    } else {
+                        w.events.push(VisualEvent {
+                            kind: VisualEventKind.FireballExplode
+                            prev_pos: proj.prev_pos
+                            pos: proj.pos
+                            dir
+                            radius: 22.0
+                            strength: if is_collateral { 1.85 } else { 1.50 }
+                        })
+                        w.audio_cues.push(AudioCue {
+                            kind: AudioCueKind.FireballImpact
+                            pos: proj.pos
+                            gain: 1.0
+                            pitch_scale: 1.0
+                            step_index: streak_step
+                            flags: hit_flags
+                        })
+                    }
+                    w.add_camera_kick(dir.scale(if is_collateral { 5.2 } else { 3.4 }))
+                    w.screen_shake = std.f32.max(w.screen_shake, if is_collateral { 0.44 } else { 0.34 })
+
+                    if proj.bounces_left > 0i32 {
+                        let best_dist_sq: f32 = 285.0 * 285.0
+                        let best_idx: i64 = -1i64
+                        for k in 0u64..n_npcs {
+                            if npc_killed[k] { continue }
+                            let dv = w.npcs[k].pos.sub(npc_i.pos)
+                            let d_sq = dv.len_sq()
+                            if d_sq < best_dist_sq {
+                                best_dist_sq = d_sq
+                                best_idx = k.to_i64()
+                            }
+                        }
+                        if best_idx >= 0i64 {
+                            let target_pos = w.npcs[best_idx.to_u64()].pos
+                            let b_dir = safe_normalize(target_pos.sub(npc_i.pos), vec2(1.0, 0.0))
+                            let bpid = w.alloc_id()
+                            let next_hits: Vec<u32> = Vec.with_capacity(proj.hit_npc_ids.len())
+                            for hid in proj.hit_npc_ids { next_hits.push(hid) }
+                            spawned_bounces.push(Projectile {
+                                id: bpid
+                                kind: SkillKind.FireballQ
+                                prev_pos: npc_i.pos
+                                pos: npc_i.pos.add(b_dir.scale(8.0))
+                                vel: b_dir.scale(w.config.q_speed * 1.15)
+                                radius: w.config.q_radius * 1.05
+                                distance_left: 320.0
+                                age: 0.0
+                                cast_shadow: true
+                                from_player_q: false
+                                is_water_bolt: proj.is_water_bolt
+                                q_cast_id: 0u32
+                                bounces_left: proj.bounces_left - 1i32
+                                is_bounce_shot: true
+                                hit_npc_ids: move next_hits
+                            })
+                            w.events.push(VisualEvent {
+                                kind: if proj.is_water_bolt { VisualEventKind.WaterWaveTrail } else { VisualEventKind.RicochetTrail }
+                                prev_pos: npc_i.pos
+                                pos: target_pos
+                                dir: b_dir
+                                radius: 14.0
+                                strength: 1.8
+                            })
+                            w.audio_cues.push(AudioCue { kind: AudioCueKind.RicochetQ, pos: npc_i.pos, gain: 0.85 })
+                        }
+                    }
+                    break
+                }
+            }
+        }
+
+        if destroy {
+            w.resolve_q_cast_bolt(proj.q_cast_id, proj.pos)
+        } else {
+            let trail_kind = if proj.is_water_bolt {
+                VisualEventKind.WaterWaveTrail
+            } else if proj.is_bounce_shot || proj.bounces_left > 0i32 {
+                VisualEventKind.RicochetTrail
+            } else {
+                VisualEventKind.FireballTrail
+            }
+            w.events.push(VisualEvent {
+                kind: trail_kind
+                prev_pos: proj.prev_pos
+                pos: proj.pos
+                dir
+                radius: if proj.is_water_bolt { 12.0 } else { 11.5 }
+                strength: 1.35
+            })
+            surviving_projectiles.push(move proj)
+        }
+    }
+
+    for bp in move spawned_bounces {
+        surviving_projectiles.push(move bp)
+    }
+    w.projectiles = move surviving_projectiles
+
+    let killed_npcs: Vec<Npc> = []
+    let killed_dirs: Vec<Vec2> = []
+    let killed_hit_stop: Vec<bool> = []
+    let killed_collat: Vec<bool> = []
+    let surviving_npcs: Vec<Npc> = Vec.with_capacity(n_npcs)
+    for i in 0u64..n_npcs {
+        if npc_killed[i] {
+            killed_npcs.push(w.npcs[i])
+            killed_dirs.push(npc_kill_dir[i])
+            killed_hit_stop.push(npc_hit_stop[i])
+            killed_collat.push(npc_collateral[i])
+        } else {
+            surviving_npcs.push(w.npcs[i])
+        }
+    }
+    w.npcs = move surviving_npcs
+
+    for i in 0u64..killed_npcs.len() {
+        w.register_npc_kill(killed_npcs[i], killed_dirs[i], 0.82, false, true, killed_hit_stop[i], killed_collat[i])
+    }
+    w.check_heart_milestone()
+}
+
+pub fn ArenaWorld.update_npcs(mut w: ArenaWorld, dt: f32) {
+    let frost_mult: f32 = if w.buffs.slow_minions_timer > 0.0 { 0.55 } else { 1.0 }
+    let n = w.npcs.len()
+    let outer_pad = w.config.npc_spawn_offscreen + 20.0
+
+    for i in 0u64..n {
+        let npc = w.npcs[i]
+        let prev_pos = npc.pos
+        let desired = safe_normalize(w.player.pos.sub(npc.pos), npc.facing)
+
+        let sep = vec2(0.0, 0.0)
+        for j in 0u64..n {
+            if i == j { continue }
+            let other = w.npcs[j]
+            let diff = npc.pos.sub(other.pos)
+            let min_sep = (npc.radius + other.radius) * 1.15
+            let d_sq = diff.len_sq()
+            if d_sq > 1.0e-5 && d_sq < min_sep * min_sep {
+                let d = std.f32.sqrt(d_sq)
+                sep = sep.add(diff.scale((1.0 / d) * ((min_sep - d) / min_sep)))
+            }
+        }
+
+        npc.in_water = w.is_water_wet_at(npc.pos)
+        let base_spd = if npc.in_water { npc.speed * w.config.water_npc_slow_mult } else { npc.speed }
+        let eff_speed = base_spd * frost_mult
+
+        let move_dir = safe_normalize(desired.add(sep.scale(0.95)), desired)
+        npc.vel = move_dir.scale(eff_speed)
+        npc.pos = npc.pos.add(npc.vel.scale(dt))
+        npc.pos.x = std.f32.clamp(npc.pos.x, -outer_pad, w.config.width + outer_pad)
+        npc.pos.y = std.f32.clamp(npc.pos.y, -outer_pad, w.config.height + outer_pad)
+        npc.facing = safe_normalize(w.player.pos.sub(npc.pos), move_dir)
+        npc.anim_phase += dt * (if npc.in_water || frost_mult < 0.99 { 6.2 } else { 9.0 })
+
+        npc.step_accum += eff_speed * dt
+        if npc.step_accum >= 32.0 {
+            npc.step_accum = 0.0
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.Footstep
+                prev_pos
+                pos: npc.pos
+                dir: move_dir.neg()
+                radius: 4.5
+                strength: 0.25
+            })
+        }
+        w.npcs[i] = npc
+
+        if !w.god_mode && w.player.invuln_timer <= 0.0 {
+            let hit_dist = (w.player.radius + npc.radius) * 0.85
+            let d = w.player.pos.sub(npc.pos)
+            if d.len_sq() <= hit_dist * hit_dist {
+                if w.buffs.has_shield {
+                    w.trigger_shield_pop()
+                    return
+                }
+                if w.extra_lives > 0i32 {
+                    w.trigger_revive_explosion()
+                    return
+                }
+                w.alive = false
+                w.screen_shake = 0.85
+                w.events.push(VisualEvent {
+                    kind: VisualEventKind.PlayerHit
+                    prev_pos: w.player.pos
+                    pos: w.player.pos
+                    dir: safe_normalize(d, vec2(1.0, 0.0))
+                    radius: 46.0
+                    strength: 2.5
+                })
+                w.audio_cues.push(AudioCue { kind: AudioCueKind.PlayerDefeated, pos: w.player.pos, gain: 1.0 })
+                break
+            }
+        }
+    }
+}
+
+pub fn ArenaWorld.step(mut w: ArenaWorld, dt: f32, input: InputState) {
+    w.screen_shake = std.f32.max(0.0, w.screen_shake - dt * 2.2)
+    let spring_acc = w.camera_kick.scale(-420.0).add(w.camera_kick_vel.scale(-34.0))
+    w.camera_kick_vel = w.camera_kick_vel.add(spring_acc.scale(dt))
+    w.camera_kick = w.camera_kick.add(w.camera_kick_vel.scale(dt))
+    if w.camera_kick.len_sq() < 1.0e-5 && w.camera_kick_vel.len_sq() < 1.0e-4 {
+        w.camera_kick = vec2(0.0, 0.0)
+        w.camera_kick_vel = vec2(0.0, 0.0)
+    }
+
+    if input.restart {
+        w.reset(0u32)
+        return
+    }
+
+    if w.is_run_over() {
+        return
+    }
+
+    w.survival_time += dt
+    if !w.is_electro_coop() {
+        w.update_water(dt)
+    }
+    w.update_player(dt, input)
+    w.update_rain_zones(dt)
+    w.update_projectiles(dt)
+    w.update_dying_npcs(dt)
+    w.update_lightning_arcs(dt)
+    w.update_boss(dt)
+    w.update_npcs(dt)
+
+    if w.alive && w.auto_spawn && !w.boss.active && !w.victory {
+        if w.kills >= w.config.boss_trigger_kills {
+            w.spawn_boss()
+            return
+        }
+        w.spawn_timer -= dt
+        if w.spawn_timer <= 0.0 {
+            w.spawn_wave_npc()
+            w.spawn_timer = w.current_spawn_interval()
+        }
+    }
+}
+
+pub fn ArenaWorld.consume_events(mut w: ArenaWorld) -> Vec<VisualEvent> {
+    std.mem.replace(mut w.events, [])
+}
+
+pub fn ArenaWorld.consume_audio_cues(mut w: ArenaWorld) -> Vec<AudioCue> {
+    std.mem.replace(mut w.audio_cues, [])
+}
+
+pub fn ArenaWorld.consume_hud_notices(mut w: ArenaWorld) -> Vec<HudNotice> {
+    std.mem.replace(mut w.hud_notices, [])
+}
+
+pub fn ArenaWorld.consume_obstacles_dirty(mut w: ArenaWorld) -> bool {
+    let dirty = w.obstacles_dirty
+    w.obstacles_dirty = false
+    dirty
+}
+
+pub fn ArenaWorld.collect_hitboxes(w: ArenaWorld) -> Vec<HitboxDebug> {
+    let out: Vec<HitboxDebug> = Vec.with_capacity(2 + w.npcs.len() + w.projectiles.len())
+    out.push(HitboxDebug { center: w.player.pos, radius: w.player.radius, category: 0u32 })
+    for npc in w.npcs {
+        out.push(HitboxDebug { center: npc.pos, radius: npc.radius, category: 1u32 })
+    }
+    for proj in w.projectiles {
+        out.push(HitboxDebug { center: proj.pos, radius: proj.radius, category: 2u32 })
+    }
+    for rz in w.rain_zones {
+        out.push(HitboxDebug { center: rz.pos, radius: rz.radius, category: 6u32 })
+    }
+    if w.heart.active {
+        out.push(HitboxDebug { center: w.heart.pos, radius: w.heart.radius, category: 5u32 })
+    }
+    if w.boss.active {
+        out.push(HitboxDebug { center: w.boss.pos, radius: w.boss.radius, category: 1u32 })
+        for bp in w.boss_projectiles {
+            out.push(HitboxDebug { center: bp.pos, radius: bp.radius, category: 2u32 })
+        }
+    }
+    out
+}

@@ -1,0 +1,268 @@
+namespace sandshot_sim
+
+// Material IDs matching shaders/common/types.glsl (6-bit packed in R32UI cell)
+pub const MAT_GRASS: u32 = 0u32
+pub const MAT_DIRT: u32 = 1u32
+pub const MAT_ROCK: u32 = 2u32
+pub const MAT_WATER: u32 = 3u32
+pub const MAT_FIRE: u32 = 4u32
+pub const MAT_EMBER: u32 = 5u32
+pub const MAT_ASH: u32 = 6u32
+pub const MAT_SCORCH: u32 = 7u32
+pub const MAT_ARMOR_SHARD: u32 = 8u32
+pub const MAT_SKULL: u32 = 9u32
+pub const MAT_BUSH: u32 = 10u32
+pub const MAT_CLIFF: u32 = 11u32
+
+@repr(C) @derive(Copy)
+pub struct GpuVec2 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct GpuVec4 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub w: f32 = 0.0
+}
+
+// Exact std140 layout matching shaders/common/types.glsl uParams (288 bytes)
+@repr(C) @derive(Copy)
+pub struct GpuSimParams {
+    pub sim_width: u32 = 1280u32
+    pub sim_height: u32 = 720u32
+    pub fluid_width: u32 = 640u32
+    pub fluid_height: u32 = 360u32
+
+    pub arena_width: f32 = 960.0
+    pub arena_height: f32 = 540.0
+    pub dt: f32 = 0.016666668
+    pub time: f32 = 0.0
+
+    pub frame_index: u32 = 0u32
+    pub emitter_count: u32 = 0u32
+    pub entity_count: u32 = 0u32
+    pub hitbox_count: u32 = 0u32
+
+    pub particle_count: u32 = 131072u32
+    pub show_hitboxes: u32 = 0u32
+    pub show_fluid_debug: u32 = 0u32
+    pub player_alive: u32 = 1u32
+
+    pub vorticity_strength: f32 = 22.0
+    pub fluid_dissipation: f32 = 0.988
+    pub dye_dissipation: f32 = 0.962
+    pub fire_spread_rate: f32 = 0.22
+
+    pub bloom_intensity: f32 = 0.72
+    pub ambient_light: f32 = 0.46
+    pub screen_shake_x: f32 = 0.0
+    pub screen_shake_y: f32 = 0.0
+
+    pub player_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+    pub cursor_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+
+    pub move_marker_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+    pub move_marker_alpha: f32 = 0.0
+    pub e_range: f32 = 180.0
+
+    pub flash_ghost_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+    pub flash_ghost_alpha: f32 = 0.0
+    pub player_invuln: f32 = 0.0
+
+    pub chaos_ring_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+    pub chaos_ring_alpha: f32 = 0.0
+    pub chaos_blast_radius: f32 = 265.0
+
+    pub revive_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+    pub revive_alpha: f32 = 0.0
+    pub player_awakened: u32 = 0u32
+
+    pub heart_grab_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+    pub heart_grab_alpha: f32 = 0.0
+    pub heart_grab_pad: f32 = 0.0
+
+    pub lol_flash_origin_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+    pub lol_flash_dest_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+
+    pub lol_flash_alpha: f32 = 0.0
+    pub f_range: f32 = 210.0
+    pub game_mode: u32 = 0u32
+    pub boss_active: u32 = 0u32
+
+    pub boss_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 155.0 }
+    pub boss_execute_ready: f32 = 0.0
+    pub castigo_range: f32 = 235.0
+
+    pub castigo_beam_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 155.0 }
+    pub castigo_beam_alpha: f32 = 0.0
+    pub castigo_deny_alpha: f32 = 0.0
+
+    pub player_boss_blink: u32 = 0u32
+    pub boss_hp_frac: f32 = 0.0
+    pub sim_dt: f32 = 0.0
+    pub boss_pad1: f32 = 0.0
+
+    pub q_muzzle_pos: GpuVec2 = GpuVec2 { x: 480.0, y: 270.0 }
+    pub q_muzzle_dir: GpuVec2 = GpuVec2 { x: 1.0, y: 0.0 }
+
+    pub q_muzzle_alpha: f32 = 0.0
+    pub q_streak_norm: f32 = 0.0
+    pub q_overdrive: u32 = 0u32
+    pub q_visual_pad: f32 = 0.0
+}
+
+// 48 bytes exact std430
+@repr(C) @derive(Copy)
+pub struct GpuEmitter {
+    pub prev_pos: GpuVec2 = GpuVec2 {}
+    pub pos: GpuVec2 = GpuVec2 {}
+    pub dir: GpuVec2 = GpuVec2 { x: 1.0, y: 0.0 }
+    pub radius: f32 = 12.0
+    pub strength: f32 = 1.0
+    pub kind: u32 = 0u32
+    pub pad0: u32 = 0u32
+    pub pad1: u32 = 0u32
+    pub pad2: u32 = 0u32
+}
+
+// 32 bytes exact std430
+@repr(C) @derive(Copy)
+pub struct GpuEntity {
+    pub pos: GpuVec2 = GpuVec2 {}
+    pub facing: GpuVec2 = GpuVec2 { x: 1.0, y: 0.0 }
+    pub radius: f32 = 14.0
+    pub anim_phase: f32 = 0.0
+    pub kind: u32 = 0u32
+    pub flags: u32 = 0u32
+}
+
+// 16 bytes exact std430
+@repr(C) @derive(Copy)
+pub struct GpuHitbox {
+    pub center: GpuVec2 = GpuVec2 {}
+    pub radius: f32 = 0.0
+    pub category: u32 = 0u32
+}
+
+// 48 bytes exact std430
+@repr(C) @derive(Copy)
+pub struct GpuParticle {
+    pub pos: GpuVec2 = GpuVec2 {}
+    pub vel: GpuVec2 = GpuVec2 {}
+    pub z: f32 = 0.0
+    pub vz: f32 = 0.0
+    pub life: f32 = 0.0
+    pub max_life: f32 = 1.0
+    pub color: GpuVec4 = GpuVec4 { x: 1.0, y: 0.5, z: 0.1, w: 0.0 }
+}
+
+// 16 bytes exact
+@repr(C) @derive(Copy)
+pub struct PushConstants {
+    pub pass_index: u32 = 0u32
+    pub src_parity: u32 = 0u32
+    pub aux0: u32 = 0u32
+    pub aux1: u32 = 0u32
+}
+
+@derive(Copy)
+pub struct GpuPassTimings {
+    pub fluid_inject_advect_ms: f32 = 0.0
+    pub fluid_vorticity_ms: f32 = 0.0
+    pub fluid_pressure_ms: f32 = 0.0
+    pub sand_ca_ms: f32 = 0.0
+    pub particles_ms: f32 = 0.0
+    pub composite_light_ms: f32 = 0.0
+    pub bloom_tone_map_ms: f32 = 0.0
+    pub imgui_hud_ms: f32 = 0.0
+    pub total_gpu_ms: f32 = 0.0
+}
+
+pub struct SimQualityPreset {
+    pub name: str
+    pub short_label: str
+    pub sim_width: u32
+    pub sim_height: u32
+    pub fluid_width: u32
+    pub fluid_height: u32
+    pub particle_count: u32
+    pub pressure_iters: i32
+    pub sand_passes: i32
+}
+
+pub const QUALITY_PRESET_COUNT: i32 = 5i32
+pub const DEFAULT_QUALITY_PRESET: i32 = 2i32
+
+pub fn quality_preset(idx: i32) -> SimQualityPreset {
+    match idx {
+        0i32 => SimQualityPreset {
+            name: "Muy Bajo 360p (PC modesta - 0.23M, 24k part.)"
+            short_label: "MUY BAJO"
+            sim_width: 640u32
+            sim_height: 360u32
+            fluid_width: 256u32
+            fluid_height: 144u32
+            particle_count: 24576u32
+            pressure_iters: 8i32
+            sand_passes: 1i32
+        }
+        1i32 => SimQualityPreset {
+            name: "Bajo 540p (Rendimiento - 0.52M, 65k part.)"
+            short_label: "BAJO"
+            sim_width: 960u32
+            sim_height: 540u32
+            fluid_width: 384u32
+            fluid_height: 216u32
+            particle_count: 65536u32
+            pressure_iters: 16i32
+            sand_passes: 1i32
+        }
+        2i32 => SimQualityPreset {
+            name: "Medio 720p (Estandar - 0.92M, 131k part.)"
+            short_label: "MEDIO"
+            sim_width: 1280u32
+            sim_height: 720u32
+            fluid_width: 640u32
+            fluid_height: 360u32
+            particle_count: 131072u32
+            pressure_iters: 24i32
+            sand_passes: 2i32
+        }
+        3i32 => SimQualityPreset {
+            name: "Alto 1080p (2.07M celdas, 262k part.)"
+            short_label: "ALTO"
+            sim_width: 1920u32
+            sim_height: 1080u32
+            fluid_width: 960u32
+            fluid_height: 540u32
+            particle_count: 262144u32
+            pressure_iters: 24i32
+            sand_passes: 2i32
+        }
+        _ => SimQualityPreset {
+            name: "Ultra 1440p (GPU Stress - 3.69M, 524k part.)"
+            short_label: "ULTRA"
+            sim_width: 2560u32
+            sim_height: 1440u32
+            fluid_width: 1280u32
+            fluid_height: 720u32
+            particle_count: 524288u32
+            pressure_iters: 24i32
+            sand_passes: 2i32
+        }
+    }
+}
+
+pub const VERSION: u32 = 1u32
+
+test "gpu structs match std140/std430 exact sizes" {
+    assert std.mem.size_of<GpuSimParams>() == 304
+    assert std.mem.size_of<GpuEmitter>() == 48
+    assert std.mem.size_of<GpuEntity>() == 32
+    assert std.mem.size_of<GpuHitbox>() == 16
+    assert std.mem.size_of<GpuParticle>() == 48
+    assert std.mem.size_of<PushConstants>() == 16
+}

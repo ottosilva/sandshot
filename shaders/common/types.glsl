@@ -167,7 +167,7 @@ layout(std140, set = 0, binding = 0) uniform SimParamsUbo {
 
     uint playerBossBlink;
     float bossHpFrac;
-    float bossPad0;
+    float simDt;
     float bossPad1;
 
     vec2 qMuzzlePos;
@@ -195,9 +195,9 @@ layout(set = 0, binding = 12, rgba16f) uniform image2D   uDye0;
 layout(set = 0, binding = 13, rgba16f) uniform image2D   uDye1;
 layout(set = 0, binding = 14)          uniform sampler2D sDye0;
 layout(set = 0, binding = 15)          uniform sampler2D sDye1;
-layout(set = 0, binding = 16, r32f)    uniform image2D   uDivCurl;
-layout(set = 0, binding = 17, r32f)    uniform image2D   uPress0;
-layout(set = 0, binding = 18, r32f)    uniform image2D   uPress1;
+layout(set = 0, binding = 16, r16f)    uniform image2D   uDivCurl;
+layout(set = 0, binding = 17, r16f)    uniform image2D   uPress0;
+layout(set = 0, binding = 18, r16f)    uniform image2D   uPress1;
 layout(set = 0, binding = 19, rgba16f) uniform image2D   uObstacleSdf;
 layout(set = 0, binding = 20, rgba16f) uniform image2D   uHdr;
 layout(set = 0, binding = 21)          uniform sampler2D sHdr;

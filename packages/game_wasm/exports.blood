@@ -1,0 +1,610 @@
+namespace sandshot_wasm
+
+priv fn put_u32(mut out: [u8], mut off: u64, v: u32) {
+    if off + 4u64 > out.len() {
+        return
+    }
+    out[off] = (v & 0xFFu32).to_u8()
+    out[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    out[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    out[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+    off += 4u64
+}
+
+@overflow(wrap)
+priv fn i32_to_bits(v: i32) -> u32 {
+    let b0 = (v & 0xFFi32).to_u32()
+    let b1 = ((v >> 8i32) & 0xFFi32).to_u32()
+    let b2 = ((v >> 16i32) & 0xFFi32).to_u32()
+    let b3 = ((v >> 24i32) & 0xFFi32).to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+priv fn put_i32(mut out: [u8], mut off: u64, v: i32) {
+    put_u32(mut out, mut off, i32_to_bits(v))
+}
+
+priv fn put_f32(mut out: [u8], mut off: u64, v: f32) {
+    put_u32(mut out, mut off, std.f32.to_bits(v))
+}
+
+priv fn put_bool(mut out: [u8], mut off: u64, v: bool) {
+    put_u32(mut out, mut off, if v { 1u32 } else { 0u32 })
+}
+
+priv fn put_vec2(mut out: [u8], mut off: u64, v: sandshot_game.Vec2) {
+    put_f32(mut out, mut off, v.x)
+    put_f32(mut out, mut off, v.y)
+}
+
+priv fn put_str(mut out: [u8], mut off: u64, s: str) {
+    let n = s.len()
+    if off + 4u64 + n > out.len() {
+        put_u32(mut out, mut off, 0u32)
+        return
+    }
+    put_u32(mut out, mut off, n.to_u32())
+    for i in 0u64..n {
+        out[off + i] = s.byte(i)
+    }
+    off += n
+}
+
+@export("sand_wasm_version")
+pub fn wasm_version() -> u32 {
+    sandshot_game.version()
+}
+
+@export("sand_eval_water_sdf")
+pub fn eval_water_sdf(x: f32, y: f32) -> f32 {
+    sandshot_game.eval_water_sdf_cpu(sandshot_game.vec2(x, y))
+}
+
+@export("sand_world_new")
+pub fn world_new(diff: i32, seed: u32, mode: i32) -> u64 {
+    let d = sandshot_game.difficulty_from_i32(diff)
+    let m = sandshot_game.game_mode_from_i32(mode)
+    let w = sandshot_game.ArenaWorld.new(d, seed, m)
+    std.hot.box_new<sandshot_game.ArenaWorld>(move w)
+}
+
+@export("sand_world_free")
+pub fn world_free(h: u64) {
+    if h != 0u64 {
+        std.hot.box_drop<sandshot_game.ArenaWorld>(h)
+    }
+}
+
+@export("sand_world_reset")
+pub fn world_reset(h: u64, seed: u32) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w => w.reset(seed) })
+}
+
+@export("sand_world_set_difficulty")
+pub fn world_set_difficulty(h: u64, diff: i32, reset_now: u32) {
+    let d = sandshot_game.difficulty_from_i32(diff)
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w => w.set_difficulty(d, reset_now != 0u32) })
+}
+
+@export("sand_world_set_game_mode")
+pub fn world_set_game_mode(h: u64, mode: i32, reset_now: u32) {
+    let m = sandshot_game.game_mode_from_i32(mode)
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w => w.set_game_mode(m, reset_now != 0u32) })
+}
+
+@export("sand_world_set_flags")
+pub fn world_set_flags(h: u64, auto_spawn: i32, god_mode: i32, auto_pickups: i32) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w =>
+        if auto_spawn >= 0i32 { w.auto_spawn = auto_spawn != 0i32 }
+        if god_mode >= 0i32 { w.god_mode = god_mode != 0i32 }
+        if auto_pickups >= 0i32 { w.auto_pickups = auto_pickups != 0i32 }
+    })
+}
+
+@export("sand_world_set_best_score")
+pub fn world_set_best_score(h: u64, best: u32) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w =>
+        if best > w.best_score { w.best_score = best }
+    })
+}
+
+@export("sand_world_push_overrides")
+pub fn world_push_overrides(h: u64, px: f32, py: f32, invuln: f32, q_cd: f32, r_cd: f32, boss_kills: u32) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w =>
+        w.player.pos = sandshot_game.vec2(px, py)
+        w.player.invuln_timer = invuln
+        w.player.q_cooldown_left = q_cd
+        w.player.r_cooldown_left = r_cd
+        w.config.boss_trigger_kills = boss_kills
+    })
+}
+
+@export("sand_world_set_boss_hp")
+pub fn world_set_boss_hp(h: u64, hp: f32) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w => w.set_boss_hp_for_testing(hp) })
+}
+
+@export("sand_world_spawn_boss_now")
+pub fn world_spawn_boss_now(h: u64) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w => w.spawn_boss_now() })
+}
+
+@export("sand_world_spawn_npc_at")
+pub fn world_spawn_npc_at(h: u64, x: f32, y: f32, speed_override: f32) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w =>
+        w.spawn_npc_at(sandshot_game.vec2(x, y), speed_override)
+    })
+}
+
+@export("sand_world_spawn_pickup")
+pub fn world_spawn_pickup(h: u64, kind: u32, apply_directly: u32) {
+    let k = sandshot_game.pickup_kind_from_u32(kind)
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w =>
+        w.spawn_pickup(k, apply_directly != 0u32)
+    })
+}
+
+@export("sand_world_spawn_pickup_at")
+pub fn world_spawn_pickup_at(h: u64, kind: u32, x: f32, y: f32) {
+    let k = sandshot_game.pickup_kind_from_u32(kind)
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w =>
+        if k == sandshot_game.PickupKind.None {
+            return
+        }
+        let id = w.alloc_id()
+        let rad: f32 = if k == sandshot_game.PickupKind.GoldCoins { 20.0 } else { 25.0 }
+        let life: f32 = if k == sandshot_game.PickupKind.GoldCoins { 16.0 } else { 19.0 }
+        w.pickups.push(sandshot_game.FloorPickup {
+            id: id
+            kind: k
+            pos: w.clamp_to_arena(sandshot_game.vec2(x, y), rad + 4.0)
+            radius: rad
+            age: 0.0
+            max_life: life
+            group_id: 0u32
+        })
+    })
+}
+
+@export("sand_world_spawn_pickup_group")
+pub fn world_spawn_pickup_group(h: u64, group: u32, apply_directly: u32) {
+    let g = sandshot_game.pickup_group_from_u32(group)
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w =>
+        w.spawn_pickup_from_group(g, apply_directly != 0u32)
+    })
+}
+
+@export("sand_world_reset_cooldowns")
+pub fn world_reset_cooldowns(h: u64) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w => w.reset_cooldowns() })
+}
+
+@export("sand_world_trigger_chaos_burst")
+pub fn world_trigger_chaos_burst(h: u64) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w => w.trigger_chaos_burst() })
+}
+
+@export("sand_world_try_cast_q")
+pub fn world_try_cast_q(h: u64, tx: f32, ty: f32) -> u32 {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, u32>(h, { mut w =>
+        if w.try_cast_q(sandshot_game.vec2(tx, ty)) { 1u32 } else { 0u32 }
+    })
+}
+
+@export("sand_world_try_cast_e")
+pub fn world_try_cast_e(h: u64, tx: f32, ty: f32) -> u32 {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, u32>(h, { mut w =>
+        if w.try_cast_e(sandshot_game.vec2(tx, ty)) { 1u32 } else { 0u32 }
+    })
+}
+
+@export("sand_world_try_cast_f")
+pub fn world_try_cast_f(h: u64, tx: f32, ty: f32) -> u32 {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, u32>(h, { mut w =>
+        if w.try_cast_f(sandshot_game.vec2(tx, ty)) { 1u32 } else { 0u32 }
+    })
+}
+
+@export("sand_world_try_cast_r")
+pub fn world_try_cast_r(h: u64) -> u32 {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, u32>(h, { mut w =>
+        if w.try_cast_r() { 1u32 } else { 0u32 }
+    })
+}
+
+@export("sand_world_is_water_wet_at")
+pub fn world_is_water_wet_at(h: u64, x: f32, y: f32) -> u32 {
+    std.hot.with_box<sandshot_game.ArenaWorld, u32>(h, { w =>
+        if w.is_water_wet_at(sandshot_game.vec2(x, y)) { 1u32 } else { 0u32 }
+    })
+}
+
+@export("sand_world_is_player_in_castigo_range")
+pub fn world_is_player_in_castigo_range(h: u64) -> u32 {
+    std.hot.with_box<sandshot_game.ArenaWorld, u32>(h, { w =>
+        if w.is_player_in_castigo_range() { 1u32 } else { 0u32 }
+    })
+}
+
+@export("sand_world_step")
+pub fn world_step(h: u64, dt: f32, cx: f32, cy: f32, mx: f32, my: f32, flags: u32) {
+    let inp = sandshot_game.InputState {
+        cursor_world: sandshot_game.vec2(cx, cy)
+        move_axis: sandshot_game.vec2(mx, my)
+        right_click_held: (flags & 1u32) != 0u32
+        right_click_pressed: (flags & 2u32) != 0u32
+        cast_q: (flags & 4u32) != 0u32
+        cast_e: (flags & 8u32) != 0u32
+        cast_f: (flags & 16u32) != 0u32
+        cast_r: (flags & 32u32) != 0u32
+        stop_move: (flags & 64u32) != 0u32
+        restart: (flags & 128u32) != 0u32
+    }
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w => w.step(dt, inp) })
+}
+
+@export("sand_world_sync_snapshot")
+pub fn world_sync_snapshot(h: u64, mut out: [u8]) -> u32 {
+    let w = std.hot.box_take<sandshot_game.ArenaWorld>(h)
+    let off: u64 = 0u64
+
+        // 1. World Scalars (25 u32/i32/f32 fields)
+        put_u32(mut out, mut off, w.game_mode.to_u32())
+        put_i32(mut out, mut off, w.difficulty.to_i32())
+        put_bool(mut out, mut off, w.alive)
+        put_bool(mut out, mut off, w.victory)
+        put_bool(mut out, mut off, w.is_run_over())
+        put_bool(mut out, mut off, w.is_boss_active())
+        put_bool(mut out, mut off, w.is_castigo_active())
+        put_bool(mut out, mut off, w.is_double_score_active())
+        put_bool(mut out, mut off, w.auto_spawn)
+        put_bool(mut out, mut off, w.god_mode)
+        put_bool(mut out, mut off, w.auto_pickups)
+        put_i32(mut out, mut off, w.total_hearts())
+        put_u32(mut out, mut off, w.kills)
+        put_u32(mut out, mut off, w.heart_bonus)
+        put_u32(mut out, mut off, w.next_heart_kills)
+        put_u32(mut out, mut off, w.heart_progress_mod())
+        put_u32(mut out, mut off, w.skillshot_streak)
+        put_u32(mut out, mut off, w.best_skillshot_streak)
+        put_u32(mut out, mut off, w.score)
+        put_u32(mut out, mut off, w.best_score)
+        put_u32(mut out, mut off, w.coins_collected)
+        put_u32(mut out, mut off, w.bosses_defeated)
+        put_f32(mut out, mut off, w.survival_time)
+        put_f32(mut out, mut off, w.distance_km())
+        put_f32(mut out, mut off, w.effective_q_cooldown())
+        put_f32(mut out, mut off, w.screen_shake)
+        put_vec2(mut out, mut off, w.camera_kick)
+
+        // 2. ArenaConfig (35 fields)
+        let c = w.config
+        put_f32(mut out, mut off, c.width)
+        put_f32(mut out, mut off, c.height)
+        put_f32(mut out, mut off, c.border_margin)
+        put_f32(mut out, mut off, c.player_speed)
+        put_f32(mut out, mut off, c.player_radius)
+        put_f32(mut out, mut off, c.q_cooldown)
+        put_f32(mut out, mut off, c.q_speed)
+        put_f32(mut out, mut off, c.q_radius)
+        put_f32(mut out, mut off, c.q_range)
+        put_f32(mut out, mut off, c.q_splash_radius)
+        put_f32(mut out, mut off, c.short_circuit_arc_radius)
+        put_f32(mut out, mut off, c.e_cooldown)
+        put_f32(mut out, mut off, c.e_max_range)
+        put_f32(mut out, mut off, c.e_invuln_duration)
+        put_f32(mut out, mut off, c.f_cooldown)
+        put_f32(mut out, mut off, c.f_max_range)
+        put_f32(mut out, mut off, c.f_invuln_duration)
+        put_f32(mut out, mut off, c.r_cooldown)
+        put_f32(mut out, mut off, c.r_blast_radius)
+        put_f32(mut out, mut off, c.r_invuln_duration)
+        put_u32(mut out, mut off, c.heart_kills_interval)
+        put_f32(mut out, mut off, c.heart_pickup_radius)
+        put_u32(mut out, mut off, c.skillshot_streak_threshold)
+        put_f32(mut out, mut off, c.units_per_km)
+        put_f32(mut out, mut off, c.water_npc_slow_mult)
+        put_i32(mut out, mut off, c.boss_trigger_hearts)
+        put_u32(mut out, mut off, c.boss_trigger_kills)
+        put_f32(mut out, mut off, c.boss_max_hp)
+        put_f32(mut out, mut off, c.boss_pace_mult)
+        put_f32(mut out, mut off, c.boss_revive_invuln_duration)
+        put_f32(mut out, mut off, c.castigo_execute_hp)
+        put_f32(mut out, mut off, c.castigo_range)
+        put_f32(mut out, mut off, c.player_q_boss_damage)
+        put_f32(mut out, mut off, c.player_r_boss_damage)
+        put_f32(mut out, mut off, c.npc_base_speed)
+        put_f32(mut out, mut off, c.npc_max_speed)
+        put_f32(mut out, mut off, c.npc_radius)
+        put_f32(mut out, mut off, c.base_spawn_interval)
+        put_f32(mut out, mut off, c.min_spawn_interval)
+        put_f32(mut out, mut off, c.npc_min_spawn_dist)
+        put_f32(mut out, mut off, c.npc_spawn_offscreen)
+        put_f32(mut out, mut off, c.pair_chance)
+        put_i32(mut out, mut off, c.max_active_npcs)
+        put_f32(mut out, mut off, c.spawn_ramp_mult)
+
+        // 3. Player
+        let p = w.player
+        put_vec2(mut out, mut off, p.pos)
+        put_vec2(mut out, mut off, p.prev_pos)
+        put_vec2(mut out, mut off, p.move_target)
+        put_vec2(mut out, mut off, p.facing)
+        put_bool(mut out, mut off, p.has_move_target)
+        put_f32(mut out, mut off, p.radius)
+        put_f32(mut out, mut off, p.anim_phase)
+        put_f32(mut out, mut off, p.cast_anim_timer)
+        put_f32(mut out, mut off, p.invuln_timer)
+        put_bool(mut out, mut off, p.boss_revive_blink)
+        put_f32(mut out, mut off, p.move_marker_timer)
+        put_vec2(mut out, mut off, p.move_marker_pos)
+        put_vec2(mut out, mut off, p.flash_ghost_pos)
+        put_f32(mut out, mut off, p.flash_ghost_timer)
+        put_vec2(mut out, mut off, p.lol_flash_origin_pos)
+        put_vec2(mut out, mut off, p.lol_flash_dest_pos)
+        put_f32(mut out, mut off, p.lol_flash_timer)
+        put_vec2(mut out, mut off, p.chaos_ring_pos)
+        put_f32(mut out, mut off, p.chaos_ring_timer)
+        put_vec2(mut out, mut off, p.revive_pos)
+        put_f32(mut out, mut off, p.revive_anim_timer)
+        put_vec2(mut out, mut off, p.heart_grab_pos)
+        put_f32(mut out, mut off, p.heart_grab_anim_timer)
+        put_f32(mut out, mut off, p.q_cooldown_left)
+        put_f32(mut out, mut off, p.e_cooldown_left)
+        put_f32(mut out, mut off, p.f_cooldown_left)
+        put_f32(mut out, mut off, p.r_cooldown_left)
+        put_vec2(mut out, mut off, p.q_muzzle_pos)
+        put_vec2(mut out, mut off, p.q_muzzle_dir)
+        put_f32(mut out, mut off, p.q_muzzle_timer)
+        put_f32(mut out, mut off, p.q_buffer_timer)
+
+        // 4. HeartPickup
+        let hp = w.heart
+        put_bool(mut out, mut off, hp.active)
+        put_vec2(mut out, mut off, hp.pos)
+        put_f32(mut out, mut off, hp.radius)
+        put_f32(mut out, mut off, hp.age)
+
+        // 5. BossState
+        let b = w.boss
+        put_bool(mut out, mut off, b.active)
+        put_u32(mut out, mut off, b.kind.to_u32())
+        put_u32(mut out, mut off, b.state.to_u32())
+        put_vec2(mut out, mut off, b.pos)
+        put_vec2(mut out, mut off, b.vel)
+        put_vec2(mut out, mut off, b.facing)
+        put_vec2(mut out, mut off, b.dash_target)
+        put_f32(mut out, mut off, b.radius)
+        put_f32(mut out, mut off, b.hp)
+        put_f32(mut out, mut off, b.max_hp)
+        put_f32(mut out, mut off, b.display_hp)
+        put_f32(mut out, mut off, b.anim_phase)
+        put_f32(mut out, mut off, b.state_timer)
+        put_f32(mut out, mut off, b.sub_timer)
+        put_f32(mut out, mut off, b.hit_flash)
+        put_f32(mut out, mut off, b.castigo_beam_timer)
+        put_vec2(mut out, mut off, b.castigo_beam_pos)
+        put_f32(mut out, mut off, b.castigo_deny_flash)
+        put_i32(mut out, mut off, b.pattern_index)
+        put_i32(mut out, mut off, b.sub_step)
+        put_u32(mut out, mut off, b.tier)
+        put_f32(mut out, mut off, b.beam_sign)
+        put_bool(mut out, mut off, b.phase2)
+        put_bool(mut out, mut off, b.execute_ready)
+
+        // 6. ActiveBuffs
+        let ab = w.buffs
+        put_f32(mut out, mut off, ab.slow_minions_timer)
+        put_f32(mut out, mut off, ab.bounce_q_timer)
+        put_f32(mut out, mut off, ab.rapid_q_timer)
+        put_f32(mut out, mut off, ab.triple_q_timer)
+        put_f32(mut out, mut off, ab.speed_haste_timer)
+        put_f32(mut out, mut off, ab.explosive_kills_timer)
+        put_bool(mut out, mut off, ab.has_shield)
+        put_f32(mut out, mut off, ab.shield_timer)
+
+        // 7. FinalScoreBreakdown
+        let br = w.compute_final_score()
+        put_u32(mut out, mut off, br.kills)
+        put_u32(mut out, mut off, br.combat_score)
+        put_u32(mut out, mut off, br.best_streak)
+        put_u32(mut out, mut off, br.streak_bonus)
+        put_f32(mut out, mut off, br.distance_km)
+        put_f32(mut out, mut off, br.active_move_ratio)
+        put_f32(mut out, mut off, br.mobility_multiplier)
+        put_u32(mut out, mut off, br.final_score)
+
+        // 8. NPCs
+        put_u32(mut out, mut off, w.npcs.len().to_u32())
+        for i in 0u64..w.npcs.len() {
+            let n = w.npcs[i]
+            put_u32(mut out, mut off, n.id)
+            put_vec2(mut out, mut off, n.pos)
+            put_vec2(mut out, mut off, n.vel)
+            put_vec2(mut out, mut off, n.facing)
+            put_f32(mut out, mut off, n.radius)
+            put_f32(mut out, mut off, n.speed)
+            put_f32(mut out, mut off, n.anim_phase)
+            put_bool(mut out, mut off, n.in_water)
+        }
+
+        // 9. Dying NPCs
+        put_u32(mut out, mut off, w.dying_npcs.len().to_u32())
+        for i in 0u64..w.dying_npcs.len() {
+            let dn = w.dying_npcs[i]
+            put_u32(mut out, mut off, dn.id)
+            put_vec2(mut out, mut off, dn.pos)
+            put_vec2(mut out, mut off, dn.vel)
+            put_vec2(mut out, mut off, dn.facing)
+            put_vec2(mut out, mut off, dn.impact_dir)
+            put_f32(mut out, mut off, dn.radius)
+            put_f32(mut out, mut off, dn.anim_phase)
+            put_f32(mut out, mut off, dn.age)
+            put_f32(mut out, mut off, dn.duration)
+            put_f32(mut out, mut off, dn.hit_stop_timer)
+            put_bool(mut out, mut off, dn.is_collateral)
+        }
+
+        // 10. Projectiles
+        put_u32(mut out, mut off, w.projectiles.len().to_u32())
+        for i in 0u64..w.projectiles.len() {
+            let pr = w.projectiles[i]
+            put_u32(mut out, mut off, pr.id)
+            put_vec2(mut out, mut off, pr.prev_pos)
+            put_vec2(mut out, mut off, pr.pos)
+            put_vec2(mut out, mut off, pr.vel)
+            put_f32(mut out, mut off, pr.radius)
+            put_f32(mut out, mut off, pr.distance_left)
+            put_f32(mut out, mut off, pr.age)
+            put_bool(mut out, mut off, pr.cast_shadow)
+            put_bool(mut out, mut off, pr.from_player_q)
+            put_bool(mut out, mut off, pr.is_water_bolt)
+            put_u32(mut out, mut off, pr.q_cast_id)
+            put_i32(mut out, mut off, pr.bounces_left)
+            put_bool(mut out, mut off, pr.is_bounce_shot)
+        }
+
+        // 11. RainZones
+        put_u32(mut out, mut off, w.rain_zones.len().to_u32())
+        for i in 0u64..w.rain_zones.len() {
+            let rz = w.rain_zones[i]
+            put_u32(mut out, mut off, rz.id)
+            put_vec2(mut out, mut off, rz.pos)
+            put_f32(mut out, mut off, rz.radius)
+            put_f32(mut out, mut off, rz.age)
+            put_f32(mut out, mut off, rz.duration)
+            put_u32(mut out, mut off, rz.kills)
+            put_bool(mut out, mut off, rz.from_player_q)
+        }
+
+        // 12. LightningArcs
+        put_u32(mut out, mut off, w.lightning_arcs.len().to_u32())
+        for i in 0u64..w.lightning_arcs.len() {
+            let la = w.lightning_arcs[i]
+            put_vec2(mut out, mut off, la.start_pos)
+            put_vec2(mut out, mut off, la.end_pos)
+            put_f32(mut out, mut off, la.age)
+            put_f32(mut out, mut off, la.duration)
+            put_u32(mut out, mut off, la.seed)
+        }
+
+        // 13. FloorPickups
+        put_u32(mut out, mut off, w.pickups.len().to_u32())
+        for i in 0u64..w.pickups.len() {
+            let pk = w.pickups[i]
+            put_u32(mut out, mut off, pk.id)
+            put_u32(mut out, mut off, pk.kind.to_u64().to_u32())
+            put_vec2(mut out, mut off, pk.pos)
+            put_f32(mut out, mut off, pk.radius)
+            put_f32(mut out, mut off, pk.age)
+            put_f32(mut out, mut off, pk.max_life)
+            put_u32(mut out, mut off, pk.group_id)
+        }
+
+        // 14. PickupBursts
+        put_u32(mut out, mut off, w.pickup_bursts.len().to_u32())
+        for i in 0u64..w.pickup_bursts.len() {
+            let pb = w.pickup_bursts[i]
+            put_u32(mut out, mut off, pb.id)
+            put_vec2(mut out, mut off, pb.pos)
+            put_u32(mut out, mut off, pb.group.to_u64().to_u32())
+            put_f32(mut out, mut off, pb.age)
+            put_f32(mut out, mut off, pb.duration)
+            put_f32(mut out, mut off, pb.scale)
+        }
+
+        // 15. BossProjectiles
+        put_u32(mut out, mut off, w.boss_projectiles.len().to_u32())
+        for i in 0u64..w.boss_projectiles.len() {
+            let bp = w.boss_projectiles[i]
+            put_u32(mut out, mut off, bp.id)
+            put_vec2(mut out, mut off, bp.prev_pos)
+            put_vec2(mut out, mut off, bp.pos)
+            put_vec2(mut out, mut off, bp.vel)
+            put_f32(mut out, mut off, bp.radius)
+            put_f32(mut out, mut off, bp.age)
+            put_f32(mut out, mut off, bp.max_life)
+            put_f32(mut out, mut off, bp.curve_rate)
+            put_u32(mut out, mut off, bp.style.to_u32())
+        }
+
+        // 16. BossHazards
+        put_u32(mut out, mut off, w.boss_hazards.len().to_u32())
+        for i in 0u64..w.boss_hazards.len() {
+            let hz = w.boss_hazards[i]
+            put_u32(mut out, mut off, hz.id)
+            put_u32(mut out, mut off, hz.kind.to_u32())
+            put_vec2(mut out, mut off, hz.pos)
+            put_vec2(mut out, mut off, hz.dir)
+            put_f32(mut out, mut off, hz.radius)
+            put_f32(mut out, mut off, hz.length)
+            put_f32(mut out, mut off, hz.angular_vel)
+            put_f32(mut out, mut off, hz.age)
+            put_f32(mut out, mut off, hz.telegraph_duration)
+            put_f32(mut out, mut off, hz.active_duration)
+            put_bool(mut out, mut off, hz.is_electro)
+            put_bool(mut out, mut off, hz.impact_emitted)
+        }
+
+        std.hot.box_put<sandshot_game.ArenaWorld>(h, move w)
+        off.to_u32()
+}
+
+@export("sand_world_consume_events")
+pub fn world_consume_events(h: u64, mut out: [u8]) -> u32 {
+    let w = std.hot.box_take<sandshot_game.ArenaWorld>(h)
+    let evs = w.consume_events()
+    std.hot.box_put<sandshot_game.ArenaWorld>(h, move w)
+    let off: u64 = 0u64
+    put_u32(mut out, mut off, evs.len().to_u32())
+    for i in 0u64..evs.len() {
+        let e = evs[i]
+        put_u32(mut out, mut off, e.kind.to_u32())
+        put_vec2(mut out, mut off, e.prev_pos)
+        put_vec2(mut out, mut off, e.pos)
+        put_vec2(mut out, mut off, e.dir)
+        put_f32(mut out, mut off, e.radius)
+        put_f32(mut out, mut off, e.strength)
+    }
+    off.to_u32()
+}
+
+@export("sand_world_consume_audio_cues")
+pub fn world_consume_audio_cues(h: u64, mut out: [u8]) -> u32 {
+    let w = std.hot.box_take<sandshot_game.ArenaWorld>(h)
+    let cues = w.consume_audio_cues()
+    std.hot.box_put<sandshot_game.ArenaWorld>(h, move w)
+    let off: u64 = 0u64
+    put_u32(mut out, mut off, cues.len().to_u32())
+    for i in 0u64..cues.len() {
+        let c = cues[i]
+        put_u32(mut out, mut off, c.kind.to_u64().to_u32())
+        put_vec2(mut out, mut off, c.pos)
+        put_f32(mut out, mut off, c.gain)
+        put_f32(mut out, mut off, c.pitch_scale)
+        put_i32(mut out, mut off, c.step_index.to_i32())
+        put_u32(mut out, mut off, c.flags.to_u32())
+    }
+    off.to_u32()
+}
+
+@export("sand_world_consume_hud_notices")
+pub fn world_consume_hud_notices(h: u64, mut out: [u8]) -> u32 {
+    let w = std.hot.box_take<sandshot_game.ArenaWorld>(h)
+    let notices = w.consume_hud_notices()
+    std.hot.box_put<sandshot_game.ArenaWorld>(h, move w)
+    let off: u64 = 0u64
+    put_u32(mut out, mut off, notices.len().to_u32())
+    for i in 0u64..notices.len() {
+        let n = notices[i]
+        put_u32(mut out, mut off, n.kind.to_u32())
+        put_vec2(mut out, mut off, n.world_pos)
+        put_u32(mut out, mut off, n.value)
+        put_bool(mut out, mut off, n.bonus)
+        put_u32(mut out, mut off, n.group.to_u64().to_u32())
+        put_bool(mut out, mut off, n.is_major_burst)
+        put_str(mut out, mut off, n.title)
+        put_str(mut out, mut off, n.detail)
+    }
+    off.to_u32()
+}

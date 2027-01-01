@@ -1,0 +1,71 @@
+namespace sandshot_audio
+
+test "lazy audio init and incremental warmup skips boss until requested" {
+    let silent = SoundEngine.new(true)
+    assert silent.loaded_pool_count() == 0u64
+    assert !silent.warmup_next_pool()
+
+    let se = SoundEngine.new(false)
+    assert se.pools.len() == sandshot_game.AUDIO_CUE_COUNT
+    // Only UiHover (47) and UiClick (48) are eagerly baked on startup
+    assert se.loaded_pool_count() == 2u64
+    assert se.pools[47].loaded && se.pools[48].loaded
+
+    let steps: u64 = 0u64
+    while se.warmup_next_pool() {
+        steps += 1u64
+    }
+    // 51 total - 2 preloaded - 6 boss cues (37..42) = 43 pools warmed incrementally
+    assert steps == 43u64
+    assert se.loaded_pool_count() == 45u64
+    assert !se.pools[37].loaded
+
+    se.enable_boss_warmup()
+    while se.warmup_next_pool() {}
+    assert se.loaded_pool_count() == sandshot_game.AUDIO_CUE_COUNT
+}
+
+test "all 51 audio cues synthesize finite non-silent i16 stereo buffers" {
+    let se = SoundEngine.new(false)
+    se.ensure_all_pools()
+    assert se.pools.len() == sandshot_game.AUDIO_CUE_COUNT
+    for i in 0u64..se.pools.len() {
+        assert !se.pools[i].variants.is_empty()
+        for v in 0u64..se.pools[i].variants.len() {
+            let clip = se.pools[i].variants[v]
+            assert clip.frame_count() > 0u64
+            let peak: i32 = 0i32
+            for s in 0u64..clip.samples.len() {
+                let a = clip.samples[s].to_i32()
+                let ab = if a < 0i32 { -a } else { a }
+                if ab > peak { peak = ab }
+            }
+            assert peak > 100i32
+        }
+    }
+}
+
+test "round-robin voices micro-ducking limiter idle fast-path and wav export" {
+    let se = SoundEngine.new(false)
+    // Idle fast-path produces silence cleanly with zero active voices
+    let out: Vec<f32> = Vec.filled<f32>(512 * 2, 1.0)
+    se.mix_frames(mut out, 512)
+    assert se.active_voices_telemetry == 0i32
+    assert out[0] == 0.0 && out[1023] == 0.0
+
+    se.ambient_active = true
+    se.play(sandshot_game.AudioCueKind.CastQ, -0.3, 0.9, 1.0, 0i16, 0u8, 1.0)
+    se.play(sandshot_game.AudioCueKind.QHitmarker, 0.2, 0.9, 1.0, 5i16, sandshot_game.AUDIO_FLAG_OVERDRIVE_X2, 1.05)
+    se.play(sandshot_game.AudioCueKind.CastR, 0.0, 1.0, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, 1.1)
+
+    se.mix_frames(mut out, 512)
+    assert se.active_voices_telemetry == 3i32
+    assert se.world_duck_db_telemetry < -1.0
+    assert se.combat_duck_db_telemetry < -0.5
+    assert se.peak_l_telemetry > 0.05 && se.peak_l_telemetry <= 1.0
+    assert se.peak_r_telemetry > 0.05 && se.peak_r_telemetry <= 1.0
+
+    let wav = se.export_cue_wav(sandshot_game.AudioCueKind.QHitmarker, 0)?
+    assert wav.len() > 44
+    assert wav[0] == 'R' && wav[1] == 'I' && wav[2] == 'F' && wav[3] == 'F'
+}

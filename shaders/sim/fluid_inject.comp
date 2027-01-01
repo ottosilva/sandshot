@@ -59,7 +59,8 @@ void main() {
     vec2 arenaPos = fluidToArena(vec2(coord) + 0.5);
     float fluidScale = float(uParams.fluidWidth) / uParams.arenaWidth;
 
-    float dtScale = clamp(uParams.dt * 60.0, 0.15, 2.0);
+    float effSimDt = (uParams.simDt > 0.0001) ? uParams.simDt : uParams.dt;
+    float dtScale = clamp(effSimDt * 60.0, 0.15, 2.0);
 
     if (uParams.gameMode == 1u) {
         // Mode B: Subtle cool transformer vent steam & electric blue Tesla pylon ionization wisps!

@@ -1,0 +1,971 @@
+namespace sandshot
+
+priv fn begin_alias_edit(mut s: HudState) {
+    s.alias_draft = s.active_alias.clone()
+    s.editing_alias = true
+    s.focus_alias_input = true
+    s.alias_error = ""
+}
+
+priv fn draw_modal_chrome(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32) {
+    draw_chamfer_panel(mut d, x, y, w, h, 12.0, rgba(16u8, 25u8, 38u8, 245u8), rgba(8u8, 14u8, 24u8, 246u8), COL_GOLD_ANTIQUE, 1.6, true)
+    d.rect_hgrad(x + 18.0, y + 3.0, w * 0.5 - 18.0, 3.0, rgba(235u8, 130u8, 35u8, 0u8), rgba(255u8, 224u8, 120u8, 255u8))
+    d.rect_hgrad(x + w * 0.5, y + 3.0, w * 0.5 - 18.0, 3.0, rgba(255u8, 224u8, 120u8, 255u8), rgba(235u8, 130u8, 35u8, 0u8))
+    d.chamfer_rect_stroke(x + 5.0, y + 5.0, w - 10.0, h - 10.0, 8.5, rgba(232u8, 194u8, 88u8, 65u8), 1.0)
+    draw_corner_clasps(mut d, x, y, w, h, 12.0, 16.0, COL_GOLD_BRIGHT)
+}
+
+priv fn draw_recent_alias_chips(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    mut state: HudState,
+    mut actions: HudActions,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    base_id: u32,
+    exclude_active: bool,
+) {
+    let chips: Vec<str> = []
+    for i in 0u64..state.recent_aliases.len() {
+        let al = state.recent_aliases[i]
+        if exclude_active && al == state.active_alias {
+            continue
+        }
+        chips.push(al.clone())
+        if chips.len() >= 5u64 {
+            break
+        }
+    }
+    if chips.is_empty() {
+        return
+    }
+    d.text(fonts, x, y, "Jugadores recientes:", 13.0, rgba(174u8, 194u8, 214u8, 230u8))
+    y += 18.0
+    let cx = x
+    for i in 0u64..chips.len() {
+        let cw = std.f32.min(w, text_width(fonts, chips[i], 13.5) + 18.0)
+        if cx > x && cx + cw > x + w {
+            cx = x
+            y += 30.0
+        }
+        if ui_button(mut d, mut inp, fonts, base_id + i.to_u32(), cx, y, cw, 26.0, chips[i], 13.5, rgba(30u8, 52u8, 79u8, 240u8), rgba(50u8, 86u8, 128u8, 255u8), rgba(118u8, 152u8, 186u8, 180u8), COL_TEXT_IVORY) {
+            actions.alias_changed = true
+            actions.pending_alias = chips[i].clone()
+            state.editing_alias = false
+            state.needs_initial_alias = false
+            state.alias_error = ""
+        }
+        cx += cw + 6.0
+    }
+    y += 32.0
+}
+
+priv fn draw_inline_alias(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    mut state: HudState,
+    mut actions: HudActions,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    base_id: u32,
+    show_reassign: bool,
+) {
+    if !state.editing_alias {
+        d.text(fonts, x, y + 6.0, "Jugador:", 14.5, rgba(168u8, 192u8, 214u8, 235u8))
+        let al = if state.active_alias.is_empty() { "Jugador" } else { state.active_alias.clone() }
+        d.text(fonts, x + 68.0, y + 6.0, al, 15.5, rgba(255u8, 224u8, 112u8, 255u8))
+        if ui_button(mut d, mut inp, fonts, base_id, x + w - 122.0, y, 122.0, 26.0, "Cambiar alias", 13.5, rgba(33u8, 56u8, 84u8, 242u8), rgba(52u8, 88u8, 128u8, 255u8), rgba(124u8, 156u8, 190u8, 175u8), COL_TEXT_IVORY) {
+            begin_alias_edit(mut state)
+        }
+        y += 32.0
+        if show_reassign && state.last_saved_run_id > 0i64 && !state.last_saved_run_alias.is_empty() && state.last_saved_run_alias != state.active_alias {
+            d.text(fonts, x, y, "Partida guardada como: ${state.last_saved_run_alias}", 13.0, rgba(184u8, 204u8, 224u8, 230u8))
+            y += 18.0
+            if ui_button(mut d, mut inp, fonts, base_id + 1u32, x, y, w, 26.0, "Reasignar esta partida a ${state.active_alias}", 13.5, rgba(46u8, 108u8, 76u8, 242u8), rgba(62u8, 138u8, 96u8, 255u8), rgba(120u8, 214u8, 156u8, 210u8), COL_TEXT_IVORY) {
+                actions.reassign_last_run_alias = true
+            }
+            y += 32.0
+        }
+        return
+    }
+
+    d.text(fonts, x, y, "Cambiar alias del jugador:", 14.0, rgba(255u8, 220u8, 102u8, 255u8))
+    y += 20.0
+    let auto_f = state.focus_alias_input
+    state.focus_alias_input = false
+    let enter = ui_text_input(mut d, mut inp, fonts, base_id + 2u32, x, y, w, 30.0, mut state.alias_draft, 20u64, "Nuevo alias (1-20 caracteres)...", auto_f)
+    y += 36.0
+    let hw = (w - 8.0) * 0.5
+    let save = ui_button(mut d, mut inp, fonts, base_id + 3u32, x, y, hw, 28.0, "Guardar", 14.0, rgba(40u8, 142u8, 86u8, 255u8), rgba(56u8, 174u8, 108u8, 255u8), rgba(132u8, 234u8, 172u8, 215u8), COL_TEXT_IVORY)
+    if ui_button(mut d, mut inp, fonts, base_id + 4u32, x + hw + 8.0, y, hw, 28.0, "Cancelar", 14.0, rgba(36u8, 52u8, 76u8, 240u8), rgba(56u8, 78u8, 112u8, 255u8), rgba(116u8, 140u8, 174u8, 175u8), COL_TEXT_IVORY) {
+        state.editing_alias = false
+        state.alias_error = ""
+        inp.focused_input_id = 0u32
+    }
+    y += 34.0
+    if enter || save {
+        let clean = sandshot_core.sanitize_alias(state.alias_draft)
+        if clean.is_empty() {
+            state.alias_error = "Ingresa un alias válido (al menos 1 carácter)."
+            state.focus_alias_input = true
+        } else {
+            actions.alias_changed = true
+            actions.pending_alias = clean
+            state.editing_alias = false
+            state.alias_error = ""
+            inp.focused_input_id = 0u32
+        }
+    }
+    if !state.alias_error.is_empty() {
+        d.text(fonts, x, y, state.alias_error, 13.0, rgba(255u8, 115u8, 90u8, 255u8))
+        y += 18.0
+    }
+    draw_recent_alias_chips(mut d, mut inp, fonts, mut state, mut actions, x, mut y, w, base_id + 10u32, true)
+}
+
+priv fn draw_leaderboard_modal(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    mut state: HudState,
+    mut actions: HudActions,
+    back_label: str,
+) -> bool {
+    let win_w: f32 = 576.0
+    let win_h: f32 = 532.0
+    let x = (d.screen_w - win_w) * 0.5
+    let y0 = (d.screen_h - win_h) * 0.5
+    inp.claim_panel(x, y0, win_w, win_h)
+    draw_modal_chrome(mut d, x, y0, win_w, win_h)
+
+    let pad: f32 = 22.0
+    let ix = x + pad
+    let iw = win_w - pad * 2.0
+    let y = y0 + 22.0
+
+    d.text_centered_outlined(fonts, x + win_w * 0.5, y + 12.0, "RANKING TOP 10", 28.0, rgba(255u8, 214u8, 86u8, 255u8), rgba(4u8, 8u8, 14u8, 225u8))
+    y += 38.0
+
+    // Mode filters
+    let mw = (iw - 12.0) / 3.0
+    let m_labels: [str; 3] = ["TODOS LOS MODOS", "A · CLÁSICO", "B · CORTOCIRCUITO"]
+    let m_vals: [i32; 3] = [-1i32, 0i32, 1i32]
+    let m_cols: [u32; 3] = [rgba(62u8, 112u8, 168u8, 255u8), rgba(204u8, 122u8, 26u8, 255u8), rgba(26u8, 142u8, 198u8, 255u8)]
+    for i in 0u64..3u64 {
+        let sel = state.leaderboard_mode_filter == m_vals[i]
+        let bg = if sel { m_cols[i] } else { rgba(28u8, 41u8, 61u8, 235u8) }
+        let hov = if sel { m_cols[i] } else { rgba(46u8, 66u8, 96u8, 255u8) }
+        if ui_button(mut d, mut inp, fonts, 2100u32 + i.to_u32(), ix + i.to_f32() * (mw + 6.0), y, mw, 28.0, m_labels[i], 12.5, bg, hov, if sel { COL_GOLD_BRIGHT } else { rgba(86u8, 112u8, 146u8, 165u8) }, if sel { COL_TEXT_IVORY } else { rgba(190u8, 204u8, 220u8, 240u8) }) {
+            if state.leaderboard_mode_filter != m_vals[i] {
+                state.leaderboard_mode_filter = m_vals[i]
+                actions.leaderboard_filter_changed = true
+            }
+        }
+    }
+    y += 34.0
+
+    // Difficulty filters
+    let fw = (iw - 24.0) / 5.0
+    let f_labels: [str; 5] = ["TODAS", "FÁCIL", "MEDIO", "DIFÍCIL", "HARDCORE"]
+    let f_vals: [i32; 5] = [-1i32, 0i32, 1i32, 2i32, 3i32]
+    let f_cols: [u32; 5] = [
+        rgba(46u8, 128u8, 198u8, 255u8),
+        rgba(41u8, 148u8, 82u8, 255u8),
+        rgba(214u8, 138u8, 26u8, 255u8),
+        rgba(198u8, 46u8, 46u8, 255u8),
+        rgba(122u8, 46u8, 184u8, 255u8),
+    ]
+    for i in 0u64..5u64 {
+        let sel = state.leaderboard_filter == f_vals[i]
+        let bg = if sel { f_cols[i] } else { rgba(28u8, 41u8, 61u8, 235u8) }
+        let hov = if sel { f_cols[i] } else { rgba(46u8, 66u8, 96u8, 255u8) }
+        if ui_button(mut d, mut inp, fonts, 2110u32 + i.to_u32(), ix + i.to_f32() * (fw + 6.0), y, fw, 28.0, f_labels[i], 12.0, bg, hov, if sel { COL_GOLD_BRIGHT } else { rgba(86u8, 112u8, 146u8, 165u8) }, if sel { COL_TEXT_IVORY } else { rgba(190u8, 204u8, 220u8, 240u8) }) {
+            if state.leaderboard_filter != f_vals[i] {
+                state.leaderboard_filter = f_vals[i]
+                actions.leaderboard_filter_changed = true
+            }
+        }
+    }
+    y += 38.0
+    d.line(ix, y, ix + iw, y, rgba(160u8, 138u8, 76u8, 110u8), 1.0)
+    y += 10.0
+
+    if state.top_scores.is_empty() {
+        d.text_centered(fonts, x + win_w * 0.5, y + 70.0, "Aún no hay puntajes registrados.", 16.0, rgba(184u8, 198u8, 216u8, 230u8))
+        d.text_centered(fonts, x + win_w * 0.5, y + 96.0, "¡Termina una partida para entrar al Top 10!", 14.0, rgba(142u8, 184u8, 220u8, 218u8))
+    } else {
+        // Table headers
+        d.rect_filled(ix, y, iw, 24.0, rgba(22u8, 34u8, 52u8, 235u8))
+        d.text(fonts, ix + 8.0, y + 5.0, "#", 13.0, COL_GOLD_ANTIQUE)
+        d.text(fonts, ix + 52.0, y + 5.0, "Alias", 13.0, COL_GOLD_ANTIQUE)
+        d.text(fonts, ix + 250.0, y + 5.0, "Puntaje", 13.0, COL_GOLD_ANTIQUE)
+        d.text(fonts, ix + 340.0, y + 5.0, "Tiempo", 13.0, COL_GOLD_ANTIQUE)
+        d.text(fonts, ix + 432.0, y + 5.0, "Dificultad", 13.0, COL_GOLD_ANTIQUE)
+        y += 26.0
+
+        let rows = if state.top_scores.len() > 10u64 { 10u64 } else { state.top_scores.len() }
+        for i in 0u64..rows {
+            let entry = state.top_scores[i]
+            let is_last = state.last_saved_run_id > 0i64 && entry.id == state.last_saved_run_id
+            let row_bg = if is_last {
+                rgba(245u8, 196u8, 66u8, 52u8)
+            } else if (i % 2u64) == 1u64 {
+                rgba(18u8, 28u8, 44u8, 155u8)
+            } else {
+                rgba(12u8, 20u8, 32u8, 120u8)
+            }
+            d.rect_filled(ix, y, iw, 27.0, row_bg)
+
+            let rank_col = if i == 0u64 { rgba(255u8, 220u8, 72u8, 255u8) } else if i == 1u64 { rgba(214u8, 228u8, 242u8, 255u8) } else if i == 2u64 { rgba(235u8, 154u8, 86u8, 255u8) } else { rgba(194u8, 210u8, 225u8, 255u8) }
+            d.text(fonts, ix + 8.0, y + 6.0, "#${i + 1u64}", 14.0, rank_col)
+
+            let is_me = !state.active_alias.is_empty() && entry.alias == state.active_alias
+            let alias_col = if is_last { rgba(255u8, 240u8, 158u8, 255u8) } else if is_me { rgba(140u8, 230u8, 255u8, 255u8) } else { COL_TEXT_IVORY }
+            d.text(fonts, ix + 52.0, y + 6.0, entry.alias, 14.0, alias_col)
+            d.text(fonts, ix + 250.0, y + 6.0, "${entry.score}", 14.0, rgba(255u8, 242u8, 198u8, 255u8))
+            d.text(fonts, ix + 340.0, y + 6.0, format_duration(entry.survival_time), 13.5, rgba(188u8, 224u8, 245u8, 245u8))
+
+            let m_tag = if state.leaderboard_mode_filter < 0i32 {
+                if entry.game_mode == sandshot_game.GameMode.ElectroCoop { " [B]" } else { " [A]" }
+            } else { "" }
+            d.text(fonts, ix + 432.0, y + 6.0, "${sandshot_game.difficulty_label(entry.difficulty)}${m_tag}", 13.0, difficulty_color(entry.difficulty))
+            y += 28.0
+        }
+    }
+
+    if !state.active_alias.is_empty() {
+        d.text_centered(fonts, x + win_w * 0.5, y0 + win_h - 74.0, "Jugador actual: ${state.active_alias}", 13.5, rgba(174u8, 198u8, 224u8, 230u8))
+    }
+
+    ui_button(mut d, mut inp, fonts, 2199u32, ix, y0 + win_h - 56.0, iw, 38.0, back_label, 15.0, rgba(41u8, 122u8, 184u8, 255u8), rgba(56u8, 148u8, 214u8, 255u8), rgba(140u8, 212u8, 255u8, 215u8), COL_TEXT_IVORY)
+}
+
+priv fn draw_stat_card(
+    mut d: UiDraw,
+    fonts: FontAtlas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    accent: u32,
+    label: str,
+    val_txt: str,
+    val_col: u32,
+    sub_txt: str,
+    sub_col: u32,
+    show_x2: bool,
+) {
+    draw_chamfer_panel(mut d, x, y, w, h, 6.0, rgba(15u8, 26u8, 40u8, 238u8), COL_OBSIDIAN_DEEP, mul_alpha(accent, 0.55), 1.2, false)
+    d.rect_filled(x + 2.0, y + 8.0, 3.0, h - 16.0, accent)
+    let tx = x + 13.0
+    d.text(fonts, tx, y + 7.0, label, 11.0, COL_TEXT_SLATE)
+    d.text_outlined(fonts, tx, y + 20.0, val_txt, 22.0, val_col, rgba(0u8, 0u8, 0u8, 210u8))
+    if show_x2 {
+        let vw = text_width(fonts, val_txt, 22.0)
+        draw_chamfer_panel(mut d, tx + vw + 8.0, y + 23.0, 30.0, 18.0, 4.0, COL_SOLAR_GOLD, COL_AMBER_FIRE, COL_GOLD_BRIGHT, 1.2, false)
+        d.text_centered(fonts, tx + vw + 23.0, y + 32.0, "x2", 12.5, rgba(16u8, 10u8, 4u8, 255u8))
+    }
+    d.text(fonts, tx, y + h - 18.0, sub_txt, 12.0, sub_col)
+}
+
+// ============================================================================
+// Main Menu, Settings, Game Over, Profiler [F1] & Sound Lab [F2]
+// ============================================================================
+
+pub fn draw_game_hud_and_profiler(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    mut world: sandshot_game.ArenaWorld,
+    engine: VulkanEngine,
+    mut tuning: SimTuning,
+    mut settings: sandshot_core.UserSettings,
+    mut sound: sandshot_audio.SoundEngine,
+    mut state: HudState,
+    ui_dt: f32,
+    t_now: f32,
+    now_sec: f64,
+) -> HudActions needs { Platform } {
+    let actions = HudActions {}
+    tick_hud_animations(mut state, world, mut sound, ui_dt, now_sec)
+
+    // 1. Gameplay HUD layer (always behind any active modal!)
+    draw_gameplay_hud(mut d, mut inp, fonts, world, engine, settings, mut state, mut sound, t_now, now_sec)
+
+    // 2. Main Menu / Initial Alias / Settings / Leaderboard
+    if state.show_main_menu {
+        // Darkened backdrop behind menu (never obscures modal!)
+        d.rect_filled(0.0, 0.0, d.screen_w, d.screen_h, rgba(5u8, 10u8, 16u8, 128u8))
+        inp.want_capture_mouse = true
+
+        if state.needs_initial_alias {
+            let win_w: f32 = 448.0
+            let win_h: f32 = 408.0
+            let x = (d.screen_w - win_w) * 0.5
+            let y0 = (d.screen_h - win_h) * 0.5
+            draw_modal_chrome(mut d, x, y0, win_w, win_h)
+            let ix = x + 24.0
+            let iw = win_w - 48.0
+            let y = y0 + 28.0
+
+            d.text_centered_outlined(fonts, x + win_w * 0.5, y + 18.0, "SANDSHOT", 38.0, rgba(255u8, 214u8, 86u8, 255u8), rgba(4u8, 8u8, 14u8, 230u8))
+            y += 46.0
+            d.text_centered(fonts, x + win_w * 0.5, y + 6.0, "2.5D PIXEL-VOXEL ARENA · BLOOD + VULKAN 1.3", 13.0, rgba(142u8, 199u8, 240u8, 235u8))
+            y += 24.0
+            d.line(ix, y, ix + iw, y, rgba(160u8, 138u8, 76u8, 110u8), 1.0)
+            y += 16.0
+
+            d.text_centered(fonts, x + win_w * 0.5, y + 6.0, "INGRESA TU ALIAS", 17.0, rgba(255u8, 234u8, 158u8, 255u8))
+            y += 24.0
+            d.text_centered(fonts, x + win_w * 0.5, y + 6.0, "Se guardará para tus próximas partidas.", 13.0, rgba(178u8, 199u8, 219u8, 230u8))
+            y += 28.0
+
+            let auto_f = state.focus_alias_input
+            state.focus_alias_input = false
+            let enter = ui_text_input(mut d, mut inp, fonts, 2001u32, ix, y, iw, 34.0, mut state.alias_draft, 20u64, "Tu alias (1-20 caracteres)...", auto_f)
+            y += 40.0
+
+            if !state.alias_error.is_empty() {
+                d.text(fonts, ix, y, state.alias_error, 13.0, rgba(255u8, 115u8, 90u8, 255u8))
+                y += 18.0
+            }
+
+            let cont = ui_button(mut d, mut inp, fonts, 2002u32, ix, y, iw, 44.0, "CONTINUAR", 16.0, rgba(41u8, 143u8, 209u8, 255u8), rgba(61u8, 168u8, 235u8, 255u8), rgba(145u8, 218u8, 255u8, 225u8), COL_TEXT_IVORY)
+            y += 52.0
+            if enter || cont {
+                let clean = sandshot_core.sanitize_alias(state.alias_draft)
+                if clean.is_empty() {
+                    state.alias_error = "Ingresa un alias para guardar tus puntajes."
+                    state.focus_alias_input = true
+                } else {
+                    actions.alias_changed = true
+                    actions.pending_alias = clean
+                    state.needs_initial_alias = false
+                    state.editing_alias = false
+                    state.alias_error = ""
+                    inp.focused_input_id = 0u32
+                }
+            }
+
+            draw_recent_alias_chips(mut d, mut inp, fonts, mut state, mut actions, ix, mut y, iw, 2010u32, false)
+
+            if ui_button(mut d, mut inp, fonts, 2003u32, ix, y0 + win_h - 52.0, iw, 36.0, "SALIR DEL JUEGO", 14.5, rgba(173u8, 41u8, 46u8, 245u8), rgba(214u8, 56u8, 61u8, 255u8), rgba(255u8, 130u8, 134u8, 195u8), COL_TEXT_IVORY) {
+                actions.request_quit = true
+            }
+        } else if state.menu_screen == MenuScreen.Leaderboard {
+            if draw_leaderboard_modal(mut d, mut inp, fonts, mut state, mut actions, "<  VOLVER AL MENÚ") {
+                state.menu_screen = MenuScreen.Main
+            }
+        } else if state.menu_screen == MenuScreen.Settings {
+            let win_w: f32 = 496.0
+            let win_h: f32 = 626.0
+            let x = (d.screen_w - win_w) * 0.5
+            let y0 = (d.screen_h - win_h) * 0.5
+            draw_modal_chrome(mut d, x, y0, win_w, win_h)
+            let ix = x + 22.0
+            let iw = win_w - 44.0
+            let y = y0 + 20.0
+
+            d.text_centered_outlined(fonts, x + win_w * 0.5, y + 12.0, "CONTROLES Y AJUSTES", 24.0, rgba(255u8, 214u8, 86u8, 255u8), rgba(4u8, 8u8, 14u8, 225u8))
+            y += 32.0
+            d.text_centered(fonts, x + win_w * 0.5, y + 5.0, "Movimiento: WASD (suelta para frenar) o Click Derecho", 12.5, rgba(168u8, 210u8, 240u8, 235u8))
+            y += 22.0
+
+            let q_desc = if settings.game_mode == sandshot_game.GameMode.ElectroCoop { "Disparo de Agua (Cortocircuito)" } else { "Bola de Fuego" }
+            let r_desc = if settings.game_mode == sandshot_game.GameMode.ElectroCoop { "Tormenta Cortocircuito (30s)" } else { "Caos Ultimate (30s)" }
+            let rb_labels: [str; 7] = [q_desc, "Destello Arcano", "Flash / Castigo (Boss)", r_desc, "Detener Click Der.", "Hitboxes", "Mutear Audio"]
+            let rb_codes: [i32; 7] = [settings.keys.cast_q, settings.keys.cast_e, settings.keys.cast_f, settings.keys.cast_r, settings.keys.stop_move, settings.keys.toggle_hitboxes, settings.keys.toggle_mute]
+            let rb_acts: [RebindAction; 7] = [RebindAction.CastQ, RebindAction.CastE, RebindAction.CastF, RebindAction.CastR, RebindAction.StopMove, RebindAction.ToggleHitboxes, RebindAction.ToggleMute]
+            for i in 0u64..7u64 {
+                let listening = state.rebinding == rb_acts[i]
+                d.text(fonts, ix, y + 6.0, rb_labels[i], 14.0, COL_TEXT_IVORY)
+                let btn_lbl = if listening { "Presiona tecla..." } else { sandshot_core.scancode_name(rb_codes[i]) }
+                let bg = if listening { rgba(216u8, 132u8, 30u8, 255u8) } else { rgba(32u8, 52u8, 78u8, 240u8) }
+                let hov = if listening { rgba(235u8, 154u8, 44u8, 255u8) } else { rgba(52u8, 82u8, 120u8, 255u8) }
+                if ui_button(mut d, mut inp, fonts, 2300u32 + i.to_u32(), ix + iw - 148.0, y, 148.0, 27.0, btn_lbl, 13.5, bg, hov, if listening { COL_GOLD_BRIGHT } else { rgba(110u8, 142u8, 178u8, 170u8) }, COL_TEXT_IVORY) {
+                    state.rebinding = if listening { RebindAction.None } else { rb_acts[i] }
+                }
+                y += 31.0
+            }
+
+            if ui_button(mut d, mut inp, fonts, 2320u32, ix, y + 2.0, iw, 28.0, "Restaurar controles por defecto", 13.5, rgba(30u8, 46u8, 68u8, 240u8), rgba(48u8, 74u8, 108u8, 255u8), rgba(112u8, 140u8, 175u8, 165u8), COL_TEXT_IVORY) {
+                settings.keys.reset_defaults()
+                state.rebinding = RebindAction.None
+                actions.settings_changed = true
+            }
+            y += 38.0
+            d.line(ix, y, ix + iw, y, rgba(160u8, 138u8, 76u8, 100u8), 1.0)
+            y += 10.0
+
+            d.text_centered(fonts, x + win_w * 0.5, y + 6.0, "GRÁFICOS Y RESOLUCIÓN", 13.5, rgba(194u8, 210u8, 224u8, 230u8))
+            y += 20.0
+            let qbw = (iw - 20.0) / 5.0
+            for qi in 0i32..sandshot_sim.QUALITY_PRESET_COUNT {
+                let qp = sandshot_sim.quality_preset(qi)
+                let sel = tuning.quality_preset == qi
+                let bg = if sel { rgba(41u8, 143u8, 209u8, 255u8) } else { rgba(28u8, 41u8, 61u8, 235u8) }
+                let hov = if sel { rgba(61u8, 168u8, 235u8, 255u8) } else { rgba(46u8, 66u8, 96u8, 255u8) }
+                if ui_button(mut d, mut inp, fonts, 2330u32 + qi.to_u32(), ix + qi.to_f32() * (qbw + 5.0), y, qbw, 30.0, qp.short_label, 12.0, bg, hov, if sel { COL_GOLD_BRIGHT } else { rgba(86u8, 112u8, 146u8, 165u8) }, if sel { COL_TEXT_IVORY } else { rgba(190u8, 204u8, 220u8, 240u8) }) {
+                    if tuning.quality_preset != qi {
+                        tuning.quality_preset = qi
+                        tuning.active_particles = qp.particle_count.to_i32()
+                        tuning.pressure_iters = qp.pressure_iters
+                        tuning.sand_passes = qp.sand_passes
+                        settings.quality_preset = qi
+                        actions.preset_changed = true
+                        actions.settings_changed = true
+                    }
+                }
+            }
+            y += 35.0
+            let cur_qp = sandshot_sim.quality_preset(tuning.quality_preset)
+            let pk_k = cur_qp.particle_count / 1000u32
+            d.text_centered(fonts, x + win_w * 0.5, y + 6.0, "${cur_qp.sim_width}x${cur_qp.sim_height} · Fluido ${cur_qp.fluid_width}x${cur_qp.fluid_height} · ${pk_k}k part.", 12.5, rgba(158u8, 199u8, 230u8, 225u8))
+            y += 22.0
+            d.line(ix, y, ix + iw, y, rgba(160u8, 138u8, 76u8, 100u8), 1.0)
+            y += 10.0
+
+            if ui_slider_f32(mut d, mut inp, fonts, 2340u32, ix, y, iw, 26.0, "Volumen General", mut settings.master_volume, 0.0, 1.30, true) {
+                actions.settings_changed = true
+            }
+            y += 31.0
+            if ui_slider_f32(mut d, mut inp, fonts, 2341u32, ix, y, iw, 26.0, "Hitmarker Q", mut settings.hitmarker_volume, 0.0, 1.50, true) {
+                actions.settings_changed = true
+            }
+            y += 31.0
+            if ui_slider_f32(mut d, mut inp, fonts, 2342u32, ix, y, iw, 26.0, "Ambiente", mut settings.ambient_volume, 0.0, 1.00, true) {
+                actions.settings_changed = true
+            }
+            y += 32.0
+
+            let cw = iw / 3.0
+            if ui_checkbox(mut d, mut inp, fonts, 2343u32, ix, y, cw, 26.0, "Silenciar", mut settings.audio_muted) {
+                actions.settings_changed = true
+            }
+            if ui_checkbox(mut d, mut inp, fonts, 2344u32, ix + cw, y, cw, 26.0, "Ambiente ON", mut settings.ambient_enabled) {
+                actions.settings_changed = true
+            }
+            if ui_checkbox(mut d, mut inp, fonts, 2345u32, ix + cw * 2.0, y, cw, 26.0, "Full [F11]", mut settings.fullscreen) {
+                actions.fullscreen_changed = true
+                actions.settings_changed = true
+            }
+
+            if ui_button(mut d, mut inp, fonts, 2350u32, ix, y0 + win_h - 52.0, iw, 36.0, "<  VOLVER AL MENÚ", 15.0, rgba(41u8, 122u8, 184u8, 255u8), rgba(56u8, 148u8, 214u8, 255u8), rgba(140u8, 212u8, 255u8, 215u8), COL_TEXT_IVORY) {
+                state.menu_screen = MenuScreen.Main
+                state.rebinding = RebindAction.None
+            }
+        } else {
+            // Main Menu Screen
+            let extra_h: f32 = (if state.has_started_once { 44.0 } else { 0.0 }) + (if state.editing_alias { 112.0 } else { 0.0 })
+            let win_w: f32 = 456.0
+            let win_h: f32 = 574.0 + extra_h
+            let x = (d.screen_w - win_w) * 0.5
+            let y0 = std.f32.max(12.0, (d.screen_h - win_h) * 0.5)
+            draw_modal_chrome(mut d, x, y0, win_w, win_h)
+            let ix = x + 24.0
+            let iw = win_w - 48.0
+            let y = y0 + 24.0
+
+            d.text_centered_outlined(fonts, x + win_w * 0.5, y + 18.0, "SANDSHOT", 38.0, rgba(255u8, 214u8, 86u8, 255u8), rgba(4u8, 8u8, 14u8, 230u8))
+            y += 44.0
+            d.text_centered(fonts, x + win_w * 0.5, y + 6.0, "2.5D PIXEL-VOXEL ARENA · BLOOD + VULKAN 1.3", 13.0, rgba(142u8, 199u8, 240u8, 235u8))
+            y += 22.0
+            d.line(ix, y, ix + iw, y, rgba(160u8, 138u8, 76u8, 110u8), 1.0)
+            y += 10.0
+
+            draw_inline_alias(mut d, mut inp, fonts, mut state, mut actions, ix, mut y, iw, 2200u32, false)
+            d.line(ix, y, ix + iw, y, rgba(160u8, 138u8, 76u8, 100u8), 1.0)
+            y += 10.0
+
+            d.text_centered(fonts, x + win_w * 0.5, y + 6.0, "MODO DE JUEGO", 13.5, rgba(194u8, 210u8, 224u8, 225u8))
+            y += 20.0
+            let mw = (iw - 10.0) * 0.5
+            let sel_a = settings.game_mode == sandshot_game.GameMode.Classic
+            let sel_b = settings.game_mode == sandshot_game.GameMode.ElectroCoop
+            if ui_button(mut d, mut inp, fonts, 2220u32, ix, y, mw, 36.0, "A · CLÁSICO", 14.0, if sel_a { rgba(209u8, 122u8, 26u8, 255u8) } else { rgba(28u8, 41u8, 61u8, 235u8) }, if sel_a { rgba(235u8, 148u8, 41u8, 255u8) } else { rgba(46u8, 66u8, 96u8, 255u8) }, if sel_a { COL_GOLD_BRIGHT } else { rgba(86u8, 112u8, 146u8, 165u8) }, COL_TEXT_IVORY) {
+                if !sel_a {
+                    settings.game_mode = sandshot_game.GameMode.Classic
+                    actions.game_mode_changed = true
+                    actions.settings_changed = true
+                }
+            }
+            if ui_button(mut d, mut inp, fonts, 2221u32, ix + mw + 10.0, y, mw, 36.0, "B · CORTOCIRCUITO", 13.5, if sel_b { rgba(26u8, 138u8, 199u8, 255u8) } else { rgba(28u8, 41u8, 61u8, 235u8) }, if sel_b { rgba(41u8, 168u8, 230u8, 255u8) } else { rgba(46u8, 66u8, 96u8, 255u8) }, if sel_b { COL_TEAL_BRIGHT } else { rgba(86u8, 112u8, 146u8, 165u8) }, COL_TEXT_IVORY) {
+                if !sel_b {
+                    settings.game_mode = sandshot_game.GameMode.ElectroCoop
+                    actions.game_mode_changed = true
+                    actions.settings_changed = true
+                }
+            }
+            y += 42.0
+            if sel_b {
+                d.text_centered(fonts, x + win_w * 0.5, y + 5.0, "Subestación · Pollos Robot · Agua Q · Jefe: Volt-Rex Mk.IX", 12.0, rgba(115u8, 224u8, 255u8, 235u8))
+            } else {
+                d.text_centered(fonts, x + win_w * 0.5, y + 5.0, "Santuario · Lanceros · Fuego Q · Jefe: Ignis Rex", 12.0, rgba(240u8, 199u8, 112u8, 220u8))
+            }
+            y += 22.0
+
+            d.text_centered(fonts, x + win_w * 0.5, y + 6.0, "DIFICULTAD", 13.5, rgba(194u8, 210u8, 224u8, 225u8))
+            y += 20.0
+            let dw = (iw - 21.0) / 4.0
+            let d_lbls: [str; 4] = ["FÁCIL", "MEDIO", "DIFÍCIL", "HARDCORE"]
+            let d_vals: [sandshot_game.Difficulty; 4] = [sandshot_game.Difficulty.Easy, sandshot_game.Difficulty.Medium, sandshot_game.Difficulty.Hard, sandshot_game.Difficulty.Hardcore]
+            let d_bgs: [u32; 4] = [rgba(41u8, 148u8, 82u8, 255u8), rgba(214u8, 138u8, 26u8, 255u8), rgba(199u8, 46u8, 46u8, 255u8), rgba(122u8, 46u8, 184u8, 255u8)]
+            for i in 0u64..4u64 {
+                let sel = settings.difficulty == d_vals[i]
+                let bg = if sel { d_bgs[i] } else { rgba(28u8, 41u8, 61u8, 235u8) }
+                let hov = if sel { d_bgs[i] } else { rgba(46u8, 66u8, 96u8, 255u8) }
+                if ui_button(mut d, mut inp, fonts, 2230u32 + i.to_u32(), ix + i.to_f32() * (dw + 7.0), y, dw, 36.0, d_lbls[i], 12.5, bg, hov, if sel { COL_GOLD_BRIGHT } else { rgba(86u8, 112u8, 146u8, 165u8) }, COL_TEXT_IVORY) {
+                    if !sel {
+                        settings.difficulty = d_vals[i]
+                        actions.difficulty_changed = true
+                        actions.settings_changed = true
+                    }
+                }
+            }
+            y += 48.0
+
+            let play_lbl = if state.has_started_once { "REANUDAR" } else { "JUGAR" }
+            if ui_button(mut d, mut inp, fonts, 2240u32, ix, y, iw, 46.0, play_lbl, 17.5, rgba(36u8, 138u8, 199u8, 255u8), rgba(51u8, 163u8, 224u8, 255u8), rgba(145u8, 220u8, 255u8, 230u8), COL_TEXT_IVORY) {
+                state.show_main_menu = false
+                state.has_started_once = true
+                state.editing_alias = false
+                state.rebinding = RebindAction.None
+            }
+            y += 54.0
+
+            if state.has_started_once {
+                if ui_button(mut d, mut inp, fonts, 2241u32, ix, y, iw, 36.0, "NUEVA PARTIDA", 15.0, rgba(36u8, 56u8, 84u8, 240u8), rgba(56u8, 86u8, 122u8, 255u8), rgba(124u8, 156u8, 190u8, 175u8), COL_TEXT_IVORY) {
+                    actions.request_restart = true
+                    state.show_main_menu = false
+                    state.editing_alias = false
+                    state.rebinding = RebindAction.None
+                }
+                y += 44.0
+            }
+
+            if ui_button(mut d, mut inp, fonts, 2242u32, ix, y, iw, 36.0, "RANKING TOP 10", 15.0, rgba(82u8, 61u8, 20u8, 245u8), rgba(122u8, 92u8, 30u8, 255u8), COL_GOLD_ANTIQUE, rgba(255u8, 230u8, 133u8, 255u8)) {
+                state.menu_screen = MenuScreen.Leaderboard
+                state.editing_alias = false
+                state.rebinding = RebindAction.None
+            }
+            y += 44.0
+
+            if ui_button(mut d, mut inp, fonts, 2243u32, ix, y, iw, 36.0, "CONTROLES Y AJUSTES", 15.0, rgba(34u8, 54u8, 82u8, 240u8), rgba(54u8, 84u8, 122u8, 255u8), rgba(120u8, 150u8, 185u8, 175u8), COL_TEXT_IVORY) {
+                sound.play(sandshot_game.AudioCueKind.UiClick, 0.0, 0.75, 1.0, 0i16, 0u8, now_sec)
+                state.menu_screen = MenuScreen.Settings
+                state.editing_alias = false
+                state.rebinding = RebindAction.None
+            }
+            y += 44.0
+
+            if ui_button(mut d, mut inp, fonts, 2244u32, ix, y, iw, 36.0, "LABORATORIO DE SONIDO  [F2]", 14.5, rgba(26u8, 92u8, 107u8, 245u8), rgba(38u8, 128u8, 148u8, 255u8), rgba(105u8, 220u8, 220u8, 195u8), rgba(173u8, 250u8, 240u8, 255u8)) {
+                sound.play(sandshot_game.AudioCueKind.UiClick, 0.0, 0.78, 1.0, 0i16, 0u8, now_sec)
+                state.show_main_menu = false
+                state.has_started_once = true
+                state.show_sound_lab = true
+                state.editing_alias = false
+                state.rebinding = RebindAction.None
+            }
+            y += 48.0
+
+            if ui_button(mut d, mut inp, fonts, 2245u32, ix, y, iw, 38.0, "SALIR DEL JUEGO", 15.0, rgba(173u8, 41u8, 46u8, 245u8), rgba(214u8, 56u8, 61u8, 255u8), rgba(255u8, 130u8, 134u8, 195u8), COL_TEXT_IVORY) {
+                actions.request_quit = true
+            }
+            y += 46.0
+
+            let footer = if sel_b {
+                "Q: Agua (cortocircuito) · E/F: Flash · R: Tormenta · F1: Profiler"
+            } else {
+                "WASD o Click der.: Mover · Q/E/F/R · 25 Q = x2 · F1: Profiler"
+            }
+            d.text_centered(fonts, x + win_w * 0.5, y + 6.0, footer, 12.0, rgba(158u8, 184u8, 204u8, 210u8))
+        }
+    }
+
+    // 3. Game Over / Victory Prorated Score Modal
+    if world.is_run_over() && !state.show_main_menu {
+        d.rect_filled(0.0, 0.0, d.screen_w, d.screen_h, rgba(8u8, 6u8, 14u8, 145u8))
+        inp.want_capture_mouse = true
+
+        if state.show_game_over_leaderboard {
+            if draw_leaderboard_modal(mut d, mut inp, fonts, mut state, mut actions, "<  VOLVER A RESULTADOS") {
+                state.show_game_over_leaderboard = false
+            }
+        } else {
+            let br = if state.last_run_breakdown.kills > 0u32 || state.last_run_breakdown.final_score > 0u32 || state.last_run_breakdown.distance_km > 0.0 {
+                state.last_run_breakdown
+            } else {
+                world.compute_final_score()
+            }
+
+            let extra_h: f32 = if state.editing_alias { 112.0 } else { 0.0 }
+            let win_w: f32 = 516.0
+            let win_h: f32 = 546.0 + extra_h
+            let x = (d.screen_w - win_w) * 0.5
+            let y0 = std.f32.max(12.0, (d.screen_h - win_h) * 0.5)
+            draw_modal_chrome(mut d, x, y0, win_w, win_h)
+            let ix = x + 22.0
+            let iw = win_w - 44.0
+            let y = y0 + 18.0
+
+            if world.victory {
+                d.text_centered_outlined(fonts, x + win_w * 0.5, y + 14.0, "¡VICTORIA!", 30.0, rgba(255u8, 214u8, 82u8, 255u8), rgba(4u8, 8u8, 14u8, 230u8))
+            } else {
+                d.text_centered_outlined(fonts, x + win_w * 0.5, y + 14.0, "DERROTADO", 30.0, rgba(242u8, 72u8, 72u8, 255u8), rgba(4u8, 8u8, 14u8, 230u8))
+            }
+            y += 34.0
+            draw_filigree_rule(mut d, x + win_w * 0.5, y, 165.0, COL_GOLD_ANTIQUE, 0.92)
+            y += 12.0
+
+            // Hero Prorated Final Score Plaque
+            let hero_h: f32 = 86.0
+            draw_chamfer_panel(mut d, ix, y, iw, hero_h, 8.0, rgba(34u8, 28u8, 16u8, 240u8), rgba(14u8, 16u8, 24u8, 242u8), COL_GOLD_ANTIQUE, 1.5, false)
+            draw_corner_clasps(mut d, ix, y, iw, hero_h, 8.0, 10.0, COL_GOLD_BRIGHT)
+            d.text_centered(fonts, x + win_w * 0.5, y + 12.0, "PUNTAJE FINAL PRORRATEADO", 11.0, COL_GOLD_ANTIQUE)
+
+            let count_t = ease_out_cubic(std.f32.clamp(state.game_over_reveal_timer / 0.65, 0.0, 1.0))
+            let shown_fin = std.f32.round(br.final_score.to_f32() * count_t).to_u32()
+            d.text_centered_outlined(fonts, x + win_w * 0.5, y + 40.0, "${shown_fin}", 42.0, rgba(255u8, 242u8, 184u8, 255u8), rgba(0u8, 0u8, 0u8, 225u8))
+
+            let badge_txt = if state.last_run_was_practice {
+                "MODO PRÁCTICA (NO GUARDADO)"
+            } else if state.last_run_was_new_best {
+                "NUEVO RÉCORD GLOBAL (#1)"
+            } else if br.final_score > 0u32 && state.last_saved_run_rank >= 1i32 && state.last_saved_run_rank <= 10i32 {
+                "ENTRASTE AL TOP 10 · PUESTO #${state.last_saved_run_rank}"
+            } else {
+                "MEJOR HISTÓRICO: ${world.best_score} PTS"
+            }
+            let badge_bg = if state.last_run_was_new_best { rgba(66u8, 46u8, 12u8, 240u8) } else if state.last_saved_run_rank >= 1i32 && state.last_saved_run_rank <= 10i32 && !state.last_run_was_practice { rgba(12u8, 46u8, 56u8, 240u8) } else { rgba(24u8, 30u8, 42u8, 230u8) }
+            let badge_rim = if state.last_run_was_new_best { COL_SOLAR_GOLD } else if state.last_saved_run_rank >= 1i32 && state.last_saved_run_rank <= 10i32 && !state.last_run_was_practice { COL_TEAL_ARCANE } else { COL_GOLD_MUTED }
+            let badge_col = if state.last_run_was_new_best { COL_GOLD_BRIGHT } else if state.last_saved_run_rank >= 1i32 && state.last_saved_run_rank <= 10i32 && !state.last_run_was_practice { COL_TEAL_BRIGHT } else { COL_TEXT_SLATE }
+            let pw = text_width(fonts, badge_txt, 11.5) + 26.0
+            draw_chamfer_panel(mut d, x + win_w * 0.5 - pw * 0.5, y + hero_h - 22.0, pw, 18.0, 4.0, badge_bg, COL_OBSIDIAN_DEEP, badge_rim, 1.1, false)
+            d.text_centered(fonts, x + win_w * 0.5, y + hero_h - 13.0, badge_txt, 11.5, badge_col)
+            y += hero_h + 10.0
+
+            // 2x2 Stat Card Grid
+            let gutter: f32 = 8.0
+            let cw = (iw - gutter) * 0.5
+            let ch: f32 = 66.0
+            draw_stat_card(mut d, fonts, ix, y, cw, ch, COL_GOLD_ANTIQUE, "OBJETIVOS ASESINADOS", "${br.kills}", COL_TEXT_IVORY, "+${br.combat_score} pts combate", COL_GOLD_BRIGHT, false)
+            let reached_x2 = br.best_streak >= world.config.skillshot_streak_threshold
+            draw_stat_card(mut d, fonts, ix + cw + gutter, y, cw, ch, if reached_x2 { COL_SOLAR_GOLD } else { COL_TEAL_ARCANE }, "MAYOR RACHA (Q)", "${br.best_streak}", if reached_x2 { COL_SOLAR_GOLD } else { COL_TEXT_IVORY }, "+${br.streak_bonus} bono precisión", COL_AMBER_FIRE, reached_x2)
+
+            let kite_tier = if br.active_move_ratio >= 0.78 { "Maestro Kiter" } else if br.active_move_ratio >= 0.55 { "Ágil" } else if br.active_move_ratio >= 0.30 { "Moderado" } else { "Estático" }
+            let kite_col = if br.active_move_ratio >= 0.78 { rgba(78u8, 240u8, 186u8, 255u8) } else if br.active_move_ratio >= 0.55 { rgba(92u8, 228u8, 242u8, 255u8) } else if br.active_move_ratio >= 0.30 { COL_GOLD_ANTIQUE } else { rgba(240u8, 110u8, 100u8, 255u8) }
+            draw_stat_card(mut d, fonts, ix, y + ch + gutter, cw, ch, COL_TEAL_ARCANE, "DISTANCIA RECORRIDA", "${fmt_f32_2(br.distance_km)} km", COL_TEAL_BRIGHT, "${kite_tier} · ${fmt_f32_2(br.mobility_multiplier)}x", kite_col, false)
+            let dcol = difficulty_color(world.difficulty)
+            draw_stat_card(mut d, fonts, ix + cw + gutter, y + ch + gutter, cw, ch, dcol, "TIEMPO SOBREVIVIDO", format_duration(world.survival_time), COL_TEXT_IVORY, "${sandshot_game.difficulty_label(world.difficulty)} · Mejor: ${world.best_score}", dcol, false)
+            y += ch * 2.0 + gutter + 10.0
+
+            // Formula Ribbon
+            draw_chamfer_panel(mut d, ix, y, iw, 28.0, 5.0, rgba(28u8, 24u8, 16u8, 236u8), COL_OBSIDIAN_DEEP, COL_GOLD_MUTED, 1.1, false)
+            let f_txt = "(${br.combat_score} combate + ${br.streak_bonus} racha) x ${fmt_f32_2(br.mobility_multiplier)}x mov = ${br.final_score} pts"
+            d.text_centered(fonts, x + win_w * 0.5, y + 14.0, f_txt, 12.5, COL_GOLD_BRIGHT)
+            y += 36.0
+
+            draw_inline_alias(mut d, mut inp, fonts, mut state, mut actions, ix, mut y, iw, 2400u32, !state.last_run_was_practice)
+
+            if ui_button(mut d, mut inp, fonts, 2420u32, ix, y, iw, 38.0, "JUGAR DE NUEVO  [SPACE]", 15.5, rgba(28u8, 112u8, 153u8, 255u8), rgba(41u8, 143u8, 191u8, 255u8), rgba(135u8, 214u8, 252u8, 220u8), COL_TEXT_IVORY) {
+                state.editing_alias = false
+                actions.request_restart = true
+            }
+            y += 44.0
+            let hw = (iw - 8.0) * 0.5
+            if ui_button(mut d, mut inp, fonts, 2421u32, ix, y, hw, 34.0, "RANKING TOP 10", 14.0, rgba(76u8, 56u8, 18u8, 245u8), rgba(118u8, 86u8, 28u8, 255u8), COL_GOLD_ANTIQUE, rgba(255u8, 230u8, 133u8, 255u8)) {
+                state.editing_alias = false
+                state.show_game_over_leaderboard = true
+            }
+            if ui_button(mut d, mut inp, fonts, 2422u32, ix + hw + 8.0, y, hw, 34.0, "MENÚ  [ESC]", 14.0, rgba(26u8, 41u8, 61u8, 245u8), rgba(41u8, 64u8, 94u8, 255u8), rgba(116u8, 145u8, 178u8, 175u8), COL_TEXT_IVORY) {
+                state.editing_alias = false
+                state.show_game_over_leaderboard = false
+                state.show_main_menu = true
+                state.menu_screen = MenuScreen.Main
+            }
+            y += 40.0
+            if ui_button(mut d, mut inp, fonts, 2423u32, ix, y, iw, 30.0, "SALIR DEL JUEGO", 13.5, rgba(118u8, 28u8, 36u8, 245u8), rgba(158u8, 41u8, 51u8, 255u8), rgba(224u8, 112u8, 120u8, 185u8), COL_TEXT_IVORY) {
+                actions.request_quit = true
+            }
+        }
+    }
+
+    // 4. Collapsible Vulkan GPU Profiler Drawer [F1 / Tab]
+    if state.show_profiler_panel {
+        let pw: f32 = 368.0
+        let ph: f32 = std.f32.min(620.0, d.screen_h - 112.0)
+        let px: f32 = 14.0
+        let py: f32 = 96.0
+        inp.claim_panel(px, py, pw, ph)
+        draw_chamfer_panel(mut d, px, py, pw, ph, 8.0, rgba(12u8, 20u8, 32u8, 238u8), rgba(7u8, 12u8, 20u8, 242u8), COL_GOLD_ANTIQUE, 1.4, true)
+        let ix = px + 14.0
+        let iw = pw - 28.0
+        let y = py + 12.0
+
+        d.text(fonts, ix, y, "Vulkan GPU Profiler [F1]", 15.0, COL_GOLD_BRIGHT)
+        if ui_button(mut d, mut inp, fonts, 3001u32, px + pw - 34.0, py + 8.0, 24.0, 22.0, "X", 12.5, rgba(80u8, 24u8, 30u8, 220u8), rgba(145u8, 40u8, 48u8, 255u8), COL_GOLD_MUTED, COL_TEXT_IVORY) {
+            state.show_profiler_panel = false
+        }
+        y += 22.0
+
+        let t = engine.timings
+        d.text(fonts, ix, y, engine.gpu_name, 13.0, rgba(115u8, 242u8, 189u8, 255u8))
+        y += 17.0
+        d.text(fonts, ix, y, "FPS: ${fmt_f32_1(state.fps_smoothed)} (${fmt_f32_2(state.frame_ms_smoothed)} ms) | GPU: ${fmt_f32_2(t.total_gpu_ms)} ms", 12.5, COL_TEXT_IVORY)
+        y += 16.0
+        d.text(fonts, ix, y, "Grid: ${engine.sim_w}x${engine.sim_h} | Fluid: ${engine.fluid_w}x${engine.fluid_h} | ValErr: ${engine.validation_errors()}", 12.0, COL_TEXT_SLATE)
+        y += 18.0
+
+        let p_names: [str; 8] = ["Fluid Inject+Advect", "Fluid Vorticity", "Fluid Pressure", "Sand CA (Margolus)", "2.5D Particles", "2.5D Voxel + SDF", "HDR Bloom + ACES", "Blood UI Overlay"]
+        let p_vals: [f32; 8] = [t.fluid_inject_advect_ms, t.fluid_vorticity_ms, t.fluid_pressure_ms, t.sand_ca_ms, t.particles_ms, t.composite_light_ms, t.bloom_tone_map_ms, t.imgui_hud_ms]
+        for i in 0u64..8u64 {
+            let bw: f32 = 128.0
+            d.rect_filled(ix, y, bw, 14.0, rgba(18u8, 28u8, 42u8, 225u8))
+            let frac = std.f32.clamp(p_vals[i] / 8.0, 0.0, 1.0)
+            d.rect_hgrad(ix, y, bw * frac, 14.0, rgba(46u8, 142u8, 198u8, 235u8), rgba(92u8, 232u8, 206u8, 255u8))
+            d.text(fonts, ix + 5.0, y + 1.0, "${fmt_f32_3(p_vals[i])} ms", 11.0, COL_TEXT_IVORY)
+            d.text(fonts, ix + bw + 8.0, y + 1.0, p_names[i], 11.5, COL_TEXT_SLATE)
+            y += 17.0
+        }
+        y += 6.0
+
+        let qp = sandshot_sim.quality_preset(tuning.quality_preset)
+        if ui_button(mut d, mut inp, fonts, 3005u32, ix, y, iw, 24.0, "Calidad: ${qp.short_label} (${qp.sim_width}x${qp.sim_height}) [Click]", 12.0, rgba(32u8, 56u8, 86u8, 240u8), rgba(48u8, 86u8, 130u8, 255u8), COL_GOLD_MUTED, COL_TEXT_IVORY) {
+            let nxt = (tuning.quality_preset + 1i32) % sandshot_sim.QUALITY_PRESET_COUNT
+            let np = sandshot_sim.quality_preset(nxt)
+            tuning.quality_preset = nxt
+            tuning.active_particles = np.particle_count.to_i32()
+            tuning.pressure_iters = np.pressure_iters
+            tuning.sand_passes = np.sand_passes
+            settings.quality_preset = nxt
+            actions.preset_changed = true
+            actions.settings_changed = true
+        }
+        y += 28.0
+
+        let _ = ui_slider_i32(mut d, mut inp, fonts, 3006u32, ix, y, iw, 22.0, "Particles", mut tuning.active_particles, 16384i32, MAX_PARTICLES)
+        y += 25.0
+        let _ = ui_slider_i32(mut d, mut inp, fonts, 3007u32, ix, y, iw, 22.0, "Jacobi Iters", mut tuning.pressure_iters, 8i32, 48i32)
+        tuning.pressure_iters = if (tuning.pressure_iters / 4i32) * 4i32 < 8i32 { 8i32 } else { (tuning.pressure_iters / 4i32) * 4i32 }
+        y += 25.0
+        let _ = ui_slider_i32(mut d, mut inp, fonts, 3008u32, ix, y, iw, 22.0, "Sand Passes", mut tuning.sand_passes, 1i32, 4i32)
+        y += 26.0
+
+        let hw = (iw - 6.0) * 0.5
+        if ui_checkbox(mut d, mut inp, fonts, 3009u32, ix, y, hw, 22.0, "VSync", mut tuning.vsync) { actions.vsync_changed = true }
+        let _ = ui_checkbox(mut d, mut inp, fonts, 3010u32, ix + hw + 6.0, y, hw, 22.0, "Auto Chaos", mut state.chaos_loop)
+        y += 25.0
+        let _ = ui_checkbox(mut d, mut inp, fonts, 3011u32, ix, y, hw, 22.0, "Hitboxes [H]", mut tuning.show_hitboxes)
+        let _ = ui_checkbox(mut d, mut inp, fonts, 3012u32, ix + hw + 6.0, y, hw, 22.0, "Fluid [V]", mut tuning.show_fluid_debug)
+        y += 25.0
+        let _ = ui_checkbox(mut d, mut inp, fonts, 3013u32, ix, y, hw, 22.0, "God Mode", mut world.god_mode)
+        let _ = ui_checkbox(mut d, mut inp, fonts, 3014u32, ix + hw + 6.0, y, hw, 22.0, "Spawn Waves", mut world.auto_spawn)
+        y += 27.0
+
+        if ui_button(mut d, mut inp, fonts, 3015u32, ix, y, hw, 26.0, "Stress Burst", 12.5, rgba(132u8, 48u8, 22u8, 240u8), rgba(182u8, 72u8, 32u8, 255u8), COL_AMBER_FIRE, COL_TEXT_IVORY) {
+            actions.request_chaos_burst = true
+        }
+        if ui_button(mut d, mut inp, fonts, 3016u32, ix + hw + 6.0, y, hw, 26.0, "Reset Arena", 12.5, rgba(32u8, 62u8, 92u8, 240u8), rgba(48u8, 94u8, 138u8, 255u8), COL_TEAL_ARCANE, COL_TEXT_IVORY) {
+            actions.request_reset_terrain = true
+        }
+        y += 30.0
+
+        let _ = ui_slider_f32(mut d, mut inp, fonts, 3017u32, ix, y, iw, 22.0, "Bloom", mut tuning.bloom_intensity, 0.0, 1.8, false)
+        y += 25.0
+        let _ = ui_slider_f32(mut d, mut inp, fonts, 3018u32, ix, y, iw, 22.0, "Ambient Light", mut tuning.ambient_light, 0.25, 1.10, false)
+        y += 27.0
+
+        if world.is_boss_active() {
+            if ui_button(mut d, mut inp, fonts, 3019u32, ix, y, iw, 26.0, "Bajar Boss a 300 HP (Castigo)", 12.5, rgba(132u8, 92u8, 20u8, 245u8), rgba(184u8, 132u8, 32u8, 255u8), COL_GOLD_BRIGHT, COL_TEXT_IVORY) {
+                world.set_boss_hp_for_testing(world.config.castigo_execute_hp)
+            }
+        } else {
+            if ui_button(mut d, mut inp, fonts, 3020u32, ix, y, iw, 26.0, "Invocar Boss ahora (5 Corazones)", 12.5, rgba(118u8, 32u8, 52u8, 245u8), rgba(164u8, 48u8, 72u8, 255u8), COL_RUBY_BRIGHT, COL_TEXT_IVORY) {
+                actions.request_spawn_boss_practice = true
+            }
+        }
+    }
+
+    // 5. Interactive Sound Lab Drawer [F2]
+    if state.show_sound_lab {
+        let lw = std.f32.min(436.0, d.screen_w * 0.36)
+        let lh = std.f32.min(640.0, d.screen_h - 60.0)
+        let lx = std.f32.max(14.0, d.screen_w - lw - 14.0)
+        let ly: f32 = 42.0
+        inp.claim_panel(lx, ly, lw, lh)
+        draw_chamfer_panel(mut d, lx, ly, lw, lh, 8.0, rgba(12u8, 22u8, 34u8, 240u8), rgba(7u8, 13u8, 22u8, 245u8), COL_TEAL_ARCANE, 1.4, true)
+        let ix = lx + 14.0
+        let iw = lw - 28.0
+        let y = ly + 12.0
+
+        d.text(fonts, ix, y, "Sandshot — Lab de Sonido [F2]", 14.5, COL_TEAL_BRIGHT)
+        if ui_button(mut d, mut inp, fonts, 4001u32, lx + lw - 34.0, ly + 8.0, 24.0, 22.0, "X", 12.5, rgba(80u8, 24u8, 30u8, 220u8), rgba(145u8, 40u8, 48u8, 255u8), COL_GOLD_MUTED, COL_TEXT_IVORY) {
+            state.show_sound_lab = false
+        }
+        y += 22.0
+
+        d.text(fonts, ix, y, "Voces: ${sound.active_voices_telemetry}/64 | Duck W:${fmt_f32_1(sound.world_duck_db_telemetry)} dB  C:${fmt_f32_1(sound.combat_duck_db_telemetry)} dB", 12.0, rgba(115u8, 245u8, 217u8, 255u8))
+        y += 17.0
+
+        let hw = (iw - 6.0) * 0.5
+        let pkl = std.f32.clamp(sound.peak_l_telemetry, 0.0, 1.0)
+        let pkr = std.f32.clamp(sound.peak_r_telemetry, 0.0, 1.0)
+        d.rect_filled(ix, y, hw, 12.0, rgba(16u8, 26u8, 40u8, 235u8))
+        d.rect_filled(ix, y, hw * pkl, 12.0, if pkl > 0.88 { rgba(245u8, 82u8, 62u8, 255u8) } else { rgba(62u8, 210u8, 174u8, 255u8) })
+        d.text(fonts, ix + 4.0, y, "L", 10.5, COL_TEXT_IVORY)
+        d.rect_filled(ix + hw + 6.0, y, hw, 12.0, rgba(16u8, 26u8, 40u8, 235u8))
+        d.rect_filled(ix + hw + 6.0, y, hw * pkr, 12.0, if pkr > 0.88 { rgba(245u8, 82u8, 62u8, 255u8) } else { rgba(62u8, 210u8, 174u8, 255u8) })
+        d.text(fonts, ix + hw + 10.0, y, "R", 10.5, COL_TEXT_IVORY)
+        y += 18.0
+
+        if ui_slider_f32(mut d, mut inp, fonts, 4002u32, ix, y, iw, 22.0, "Master", mut settings.master_volume, 0.0, 1.30, true) { actions.settings_changed = true }
+        y += 25.0
+        if ui_slider_f32(mut d, mut inp, fonts, 4003u32, ix, y, iw, 22.0, "Hitmarker Q", mut settings.hitmarker_volume, 0.0, 1.50, true) { actions.settings_changed = true }
+        y += 25.0
+        if ui_slider_f32(mut d, mut inp, fonts, 4004u32, ix, y, iw, 22.0, "Ambiente", mut settings.ambient_volume, 0.0, 1.00, true) { actions.settings_changed = true }
+        y += 26.0
+
+        let is_elec = world.is_electro_coop()
+        let mode_flag: u8 = if is_elec { sandshot_game.AUDIO_FLAG_ELECTRO_MODE } else { 0u8 }
+        let q_flags: u8 = mode_flag | (if state.lab_overdrive_preview { sandshot_game.AUDIO_FLAG_OVERDRIVE_X2 } else { 0u8 }) | (if state.lab_rapid_preview { sandshot_game.AUDIO_FLAG_RAPID_Q } else { 0u8 })
+
+        let w3 = (iw - 10.0) / 3.0
+        if ui_checkbox(mut d, mut inp, fonts, 4005u32, ix, y, w3, 22.0, "Amb. ON", mut settings.ambient_enabled) { actions.settings_changed = true }
+        if ui_checkbox(mut d, mut inp, fonts, 4006u32, ix + w3 + 5.0, y, w3, 22.0, "Mute", mut settings.audio_muted) { actions.settings_changed = true }
+        if ui_button(mut d, mut inp, fonts, 4007u32, ix + (w3 + 5.0) * 2.0, y, w3, 22.0, if is_elec { "-> Clásico" } else { "-> Electro" }, 11.5, rgba(28u8, 68u8, 92u8, 240u8), rgba(44u8, 102u8, 136u8, 255u8), COL_TEAL_ARCANE, COL_TEXT_IVORY) {
+            settings.game_mode = if is_elec { sandshot_game.GameMode.Classic } else { sandshot_game.GameMode.ElectroCoop }
+            actions.game_mode_changed = true
+            actions.settings_changed = true
+        }
+        y += 28.0
+
+        // Arena live sandbox
+        d.text(fonts, ix, y, "Arena Sandbox (WASD + Q/E/F/R)", 12.0, COL_GOLD_ANTIQUE)
+        y += 16.0
+        let w4 = (iw - 15.0) / 4.0
+        let pl = world.player
+        let bg_s = rgba(28u8, 46u8, 70u8, 240u8)
+        let hv_s = rgba(46u8, 74u8, 112u8, 255u8)
+        let br_s = rgba(102u8, 138u8, 174u8, 175u8)
+        if ui_button(mut d, mut inp, fonts, 4010u32, ix, y, w4, 24.0, "+1 Dummy", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            world.spawn_npc_at(pl.pos.add(sandshot_game.vec2(145.0, 0.0)), 0.01)
+        }
+        if ui_button(mut d, mut inp, fonts, 4011u32, ix + w4 + 5.0, y, w4, 24.0, "+Colat.", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            world.spawn_npc_at(pl.pos.add(sandshot_game.vec2(155.0, -8.0)), 0.01)
+            world.spawn_npc_at(pl.pos.add(sandshot_game.vec2(162.0, 10.0)), 0.01)
+        }
+        if ui_button(mut d, mut inp, fonts, 4012u32, ix + (w4 + 5.0) * 2.0, y, w4, 24.0, "+Pack x8", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            for k in 0i32..8i32 {
+                let a = k.to_f32() * (std.f32.TAU / 8.0)
+                world.spawn_npc_at(pl.pos.add(sandshot_game.vec2(std.f32.cos(a) * 115.0, std.f32.sin(a) * 115.0)), 8.0)
+            }
+        }
+        if ui_button(mut d, mut inp, fonts, 4013u32, ix + (w4 + 5.0) * 3.0, y, w4, 24.0, "Reset CDs", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            world.reset_cooldowns()
+            sound.play(sandshot_game.AudioCueKind.SkillReadyR, 0.0, 0.7, 1.0, 0i16, 0u8, now_sec)
+        }
+        y += 30.0
+
+        // Q Audition Controls
+        d.text(fonts, ix, y, "Estrella: La Q (5x Round-Robin + Pentatónica)", 12.0, COL_GOLD_ANTIQUE)
+        y += 16.0
+        let _ = ui_slider_f32(mut d, mut inp, fonts, 4020u32, ix, y, iw, 22.0, "Paneo L/R", mut state.lab_pan, -0.8, 0.8, false)
+        y += 25.0
+        let _ = ui_slider_i32(mut d, mut inp, fonts, 4021u32, ix, y, iw, 22.0, "Racha Q", mut state.lab_streak, 1i32, 30i32)
+        y += 26.0
+        let _ = ui_checkbox(mut d, mut inp, fonts, 4022u32, ix, y, hw, 22.0, "Overdrive x2", mut state.lab_overdrive_preview)
+        let _ = ui_checkbox(mut d, mut inp, fonts, 4023u32, ix + hw + 6.0, y, hw, 22.0, "Rapid Q", mut state.lab_rapid_preview)
+        y += 26.0
+
+        if ui_button(mut d, mut inp, fonts, 4030u32, ix, y, w3, 26.0, "Cast Q (5x)", 11.5, rgba(84u8, 44u8, 22u8, 240u8), rgba(128u8, 66u8, 30u8, 255u8), COL_AMBER_FIRE, COL_TEXT_IVORY) {
+            sound.play(if is_elec { sandshot_game.AudioCueKind.CastRainQ } else { sandshot_game.AudioCueKind.CastQ }, state.lab_pan, 0.92, 1.0, 0i16, q_flags, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4031u32, ix + w3 + 5.0, y, w3, 26.0, "Q Impacto +1", 11.5, rgba(96u8, 62u8, 18u8, 240u8), rgba(146u8, 96u8, 28u8, 255u8), COL_SOLAR_GOLD, COL_TEXT_IVORY) {
+            let st = state.lab_streak.to_i16()
+            let fl: u8 = mode_flag | (if state.lab_streak >= 25i32 { sandshot_game.AUDIO_FLAG_OVERDRIVE_X2 } else { 0u8 })
+            sound.play(sandshot_game.AudioCueKind.QHitmarker, state.lab_pan, 0.90, 1.0, st, fl, now_sec)
+            sound.play(if is_elec { sandshot_game.AudioCueKind.ShortCircuitBlast } else { sandshot_game.AudioCueKind.FireballImpact }, state.lab_pan, 0.98, 1.0, st, fl, now_sec)
+            if state.lab_streak == 25i32 {
+                sound.play(sandshot_game.AudioCueKind.StreakOverdriveX2, 0.0, 1.0, 1.0, 25i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+            } else if state.lab_streak > 0i32 && state.lab_streak < 25i32 && (state.lab_streak % 5i32) == 0i32 {
+                sound.play(sandshot_game.AudioCueKind.StreakMilestone, state.lab_pan, 0.80, 1.0, (state.lab_streak / 5i32).to_i16(), sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+            }
+            state.lab_streak = if state.lab_streak >= 30i32 { 1i32 } else { state.lab_streak + 1i32 }
+        }
+        if ui_button(mut d, mut inp, fonts, 4032u32, ix + (w3 + 5.0) * 2.0, y, w3, 26.0, "Hitmarker++", 11.5, bg_s, hv_s, COL_GOLD_ANTIQUE, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.QHitmarker, state.lab_pan, 0.95, 1.0, state.lab_streak.to_i16(), q_flags, now_sec)
+            state.lab_streak = if state.lab_streak >= 30i32 { 1i32 } else { state.lab_streak + 1i32 }
+        }
+        y += 30.0
+
+        if ui_button(mut d, mut inp, fonts, 4033u32, ix, y, w4, 24.0, "Colat. x2", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.QHitmarker, state.lab_pan, 0.88, 1.0, state.lab_streak.to_i16(), q_flags, now_sec)
+            sound.play(sandshot_game.AudioCueKind.QCollateral, state.lab_pan, 0.92, 1.0, state.lab_streak.to_i16(), sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4034u32, ix + w4 + 5.0, y, w4, 24.0, "Rebote Q", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.RicochetQ, state.lab_pan, 0.88, 1.0, 0i16, 0u8, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4035u32, ix + (w4 + 5.0) * 2.0, y, w4, 24.0, "Overdrive", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.StreakOverdriveX2, 0.0, 1.0, 1.0, 25i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4036u32, ix + (w4 + 5.0) * 3.0, y, w4, 24.0, "Racha Rota", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.StreakBroken, state.lab_pan, 0.85, 1.0, state.lab_streak.to_i16(), 0u8, now_sec)
+        }
+        y += 28.0
+
+        // E / F / R / Boss / Rewards rows
+        if ui_button(mut d, mut inp, fonts, 4040u32, ix, y, w4, 24.0, "E Shift", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.CastEOrigin, -0.45, 0.74, 1.0, 0i16, 0u8, now_sec)
+            sound.play(sandshot_game.AudioCueKind.CastEDest, 0.45, 0.94, 1.0, 0i16, 0u8, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4041u32, ix + w4 + 5.0, y, w4, 24.0, "F Flash", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.CastF, state.lab_pan, 0.98, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4042u32, ix + (w4 + 5.0) * 2.0, y, w4, 24.0, "R Caos", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.CastR, 0.0, 1.0, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4043u32, ix + (w4 + 5.0) * 3.0, y, w4, 24.0, "R Tormenta", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.CastStormR, 0.0, 1.0, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        y += 28.0
+
+        if ui_button(mut d, mut inp, fonts, 4044u32, ix, y, w4, 24.0, "Boss Spawn", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.BossSpawn, 0.0, 1.0, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4045u32, ix + w4 + 5.0, y, w4, 24.0, "Castigo [F]", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.CastigoSmite, 0.0, 1.0, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4046u32, ix + (w4 + 5.0) * 2.0, y, w4, 24.0, "Boss Win!", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.BossDefeated, 0.0, 1.0, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4047u32, ix + (w4 + 5.0) * 3.0, y, w4, 24.0, "Moneda 1-5", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            if state.lab_coin_step < 4i32 {
+                sound.play(sandshot_game.AudioCueKind.CoinStep, state.lab_pan, 0.85, 1.0, state.lab_coin_step.to_i16(), 0u8, now_sec)
+                state.lab_coin_step += 1i32
+            } else {
+                sound.play(sandshot_game.AudioCueKind.CoinArcJackpot, 0.0, 1.0, 1.0, 4i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+                state.lab_coin_step = 0i32
+            }
+        }
+        y += 28.0
+
+        if ui_button(mut d, mut inp, fonts, 4048u32, ix, y, w4, 24.0, "Corazón", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.HeartPickup, 0.0, 1.0, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4049u32, ix + w4 + 5.0, y, w4, 24.0, "Revive!", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.ReviveExplosion, 0.0, 0.98, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4050u32, ix + (w4 + 5.0) * 2.0, y, w4, 24.0, "Récord #1", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.NewRecordFanfare, 0.0, 0.95, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+        if ui_button(mut d, mut inp, fonts, 4051u32, ix + (w4 + 5.0) * 3.0, y, w4, 24.0, "Near-Miss", 11.0, bg_s, hv_s, br_s, COL_TEXT_IVORY) {
+            sound.play(sandshot_game.AudioCueKind.NearMissDodge, state.lab_pan, 0.90, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+        }
+    }
+
+    actions
+}

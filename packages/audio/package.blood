@@ -1,0 +1,9 @@
+Package {
+    name: "sandshot_audio"
+    caps: []
+    deps: [
+        Dep { name: "sandshot_game", source: .Path { path: "../game" } }
+        Dep { name: "audio", source: .Blood }
+        Dep { name: "audio.sfx", source: .Blood }
+    ]
+}

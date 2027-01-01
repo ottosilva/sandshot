@@ -147,11 +147,12 @@ void main() {
             return;
         }
 
-        if (uParams.emitterCount > 0u) {
+        uint pEmitterCount = (pc.aux0 > 0u) ? (pc.aux0 - 1u) : uParams.emitterCount;
+        if (pEmitterCount > 0u) {
             uint targetSpawns = clamp(uParams.particleCount / 60u, 350u, 2200u);
             uint stride = max(1u, uParams.particleCount / targetSpawns);
             if (((idx + uParams.frameIndex * 7919u) % stride) == 0u) {
-                uint eIdx = (h2 >> 8u) % uParams.emitterCount;
+                uint eIdx = (h2 >> 8u) % pEmitterCount;
                 GpuEmitter e = emitters[eIdx];
                 float ang = r0 * 6.2831853;
                 vec2 randDir = vec2(cos(ang), sin(ang));

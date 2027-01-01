@@ -1,0 +1,773 @@
+namespace sandshot_audio
+
+pub const MAX_VOICES: u64 = 64
+
+@derive(Copy, Eq)
+pub enum AudioBus {
+    HeroPriority
+    Combat
+    World
+    Ui
+}
+
+pub struct StereoClip {
+    pub samples: Vec<i16> = []
+}
+
+pub fn StereoClip.frame_count(c: StereoClip) -> u64 {
+    c.samples.len() / 2
+}
+
+pub struct ClipPool {
+    pub variants: Vec<StereoClip> = []
+    pub last_played: u8 = 255u8
+    pub bus: AudioBus = AudioBus.Combat
+    pub jitter_amount: f32 = 0.045
+    pub loaded: bool = false
+}
+
+@derive(Copy)
+pub struct Voice {
+    pub clip_index: u8 = 0u8
+    pub variant_index: u8 = 0u8
+    pub bus: AudioBus = AudioBus.Combat
+    pub cursor: f64 = 0.0
+    pub step: f64 = 1.0
+    pub gain_l: f32 = 0.0
+    pub gain_r: f32 = 0.0
+    pub gain_cross_l: f32 = 0.0
+    pub gain_cross_r: f32 = 0.0
+    pub active: bool = false
+}
+
+@derive(Copy)
+pub struct DuckChannel {
+    pub current_gain: f32 = 1.0
+    pub target_gain: f32 = 1.0
+    pub hold_sec: f32 = 0.0
+    pub release_rate: f32 = 10.0
+}
+
+pub fn DuckChannel.trigger(mut d: DuckChannel, min_gain: f32, hold: f32, release: f32) {
+    if min_gain < d.target_gain {
+        d.target_gain = min_gain
+    }
+    d.hold_sec = std.f32.max(d.hold_sec, hold)
+    d.release_rate = release
+}
+
+pub fn DuckChannel.step(mut d: DuckChannel, dt: f32) -> f32 {
+    if d.hold_sec > 0.0 {
+        d.hold_sec = std.f32.max(0.0, d.hold_sec - dt)
+        d.current_gain += (d.target_gain - d.current_gain) * std.f32.min(1.0, dt * 320.0)
+    } else {
+        d.target_gain = 1.0
+        d.current_gain += (1.0 - d.current_gain) * std.f32.min(1.0, dt * d.release_rate)
+    }
+    d.current_gain
+}
+
+@derive(Copy)
+pub struct AmbientState {
+    pub rng: u32 = 0x4711_900Du32
+    pub pink_l0: f32 = 0.0
+    pub pink_l1: f32 = 0.0
+    pub pink_l2: f32 = 0.0
+    pub pink_r0: f32 = 0.0
+    pub pink_r1: f32 = 0.0
+    pub pink_r2: f32 = 0.0
+    pub lp_l: f32 = 0.0
+    pub lp_r: f32 = 0.0
+    pub breeze_phase: f32 = 0.0
+    pub hum_phase: f32 = 0.0
+    pub shimmer_phase: f32 = 0.0
+    pub sparkle_env: f32 = 0.0
+    pub sparkle_freq: f32 = 1174.66
+    pub fade_gain: f32 = 0.0
+}
+
+@overflow(wrap)
+priv fn next_u32_wrap(x0: u32) -> u32 {
+    let x = x0
+    x ^= x << 13u32
+    x ^= x >> 17u32
+    x ^= x << 5u32
+    x
+}
+
+pub struct SoundEngine {
+    pub pools: Vec<ClipPool> = []
+    pub voices: [Voice; 64] = [Voice {}; 64]
+    pub world_duck: DuckChannel = DuckChannel {}
+    pub combat_duck: DuckChannel = DuckChannel {}
+    pub ambient: AmbientState = AmbientState {}
+
+    pub master_volume: f32 = 0.72
+    pub hitmarker_volume: f32 = 1.00
+    pub ambient_volume: f32 = 0.28
+    pub ambient_enabled: bool = true
+    pub ambient_active: bool = false
+    pub ambient_mode: u8 = 0u8
+    pub muted: bool = false
+    pub silent_mode: bool = false
+
+    pub active_voices_telemetry: i32 = 0i32
+    pub world_duck_db_telemetry: f32 = 0.0
+    pub combat_duck_db_telemetry: f32 = 0.0
+    pub peak_l_telemetry: f32 = 0.0
+    pub peak_r_telemetry: f32 = 0.0
+
+    pub rng: u32 = 0x91E1_0DA5u32
+    pub last_kill_time_sec: f64 = -10.0
+    pub rapid_kill_streak: i32 = 0i32
+    pub warmup_cursor: u64 = 0u64
+    pub boss_warmup_enabled: bool = false
+}
+
+priv fn quantize_f32_to_i16(src: [f32]) -> Vec<i16> {
+    let n = src.len()
+    let out: Vec<i16> = Vec.with_capacity<i16>(n)
+    for i in 0u64..n {
+        let s = audio.clamp_f32(src[i], -1.0, 1.0)
+        let q = std.f32.round(s * 32767.0).to_i32()
+        let qi = if q < -32767i32 { -32767i32 } else if q > 32767i32 { 32767i32 } else { q }
+        out.push(qi.to_i16())
+    }
+    out
+}
+
+priv fn make_meta_pool(bus: AudioBus, jitter: f32) -> ClipPool {
+    ClipPool { variants: [], last_played: 255u8, bus, jitter_amount: jitter, loaded: false }
+}
+
+priv fn make_single_variants(samples: [f32]) -> Vec<StereoClip> {
+    let variants: Vec<StereoClip> = Vec.with_capacity<StereoClip>(1)
+    variants.push(StereoClip { samples: quantize_f32_to_i16(samples) })
+    variants
+}
+
+priv fn make_multi_variants(count: u64, synth_fn: fn(f32, u64) -> Vec<f32>) -> Vec<StereoClip> {
+    let sr = SAMPLE_RATE_F32
+    let variants: Vec<StereoClip> = Vec.with_capacity<StereoClip>(count)
+    for v in 0u64..count {
+        let raw = synth_fn(sr, v)
+        variants.push(StereoClip { samples: quantize_f32_to_i16(raw) })
+    }
+    variants
+}
+
+priv fn synth_pool_variants(idx: u64) -> Vec<StereoClip> {
+    let sr = SAMPLE_RATE_F32
+    match idx {
+        // 0..12: Q Core, Unified Impact & Streak Escalation
+        0u64 => make_multi_variants(5, synth_cast_q)
+        1u64 => make_multi_variants(5, synth_cast_rain_q)
+        2u64 => make_multi_variants(5, synth_q_hitmarker)
+        3u64 => make_single_variants(synth_q_collateral(sr))
+        4u64 => make_multi_variants(5, synth_fireball_impact)
+        5u64 => make_multi_variants(5, synth_npc_death)
+        6u64 => make_multi_variants(5, synth_death_climax_pop)
+        7u64 => make_multi_variants(5, synth_short_circuit_blast)
+        8u64 => make_multi_variants(3, synth_ricochet_q)
+        9u64 => make_single_variants(synth_triple_q_fan(sr))
+        10u64 => make_single_variants(synth_streak_milestone(sr))
+        11u64 => make_single_variants(synth_streak_overdrive_x2(sr))
+        12u64 => make_single_variants(synth_streak_broken(sr))
+
+        // 13..20: E, F, R & Combat Rhythm
+        13u64 => make_single_variants(synth_cast_e_origin(sr))
+        14u64 => make_single_variants(synth_cast_e_dest(sr))
+        15u64 => make_single_variants(synth_cast_f(sr))
+        16u64 => make_single_variants(synth_near_miss_dodge(sr))
+        17u64 => make_single_variants(synth_cast_r(sr))
+        18u64 => make_single_variants(synth_cast_storm_r(sr))
+        19u64 => make_single_variants(synth_water_steam(sr))
+        20u64 => make_single_variants(synth_ult_wipe_choir(sr))
+
+        // 21..24: Cooldowns & Tactile Feedback
+        21u64 => make_multi_variants(3, synth_cooldown_deny)
+        22u64 => make_single_variants(synth_skill_ready_e(sr))
+        23u64 => make_single_variants(synth_skill_ready_f(sr))
+        24u64 => make_single_variants(synth_skill_ready_r(sr))
+
+        // 25..36: Rewards, Pickups & Survival
+        25u64 => make_single_variants(synth_coin_step(sr))
+        26u64 => make_single_variants(synth_coin_arc_jackpot(sr))
+        27u64 => make_single_variants(synth_pickup_spawn(sr))
+        28u64 => make_single_variants(synth_pickup_treasure(sr))
+        29u64 => make_single_variants(synth_pickup_attack(sr))
+        30u64 => make_single_variants(synth_pickup_control(sr))
+        31u64 => make_single_variants(synth_pickup_tempo(sr))
+        32u64 => make_single_variants(synth_buff_expire(sr))
+        33u64 => make_single_variants(synth_shield_break(sr))
+        34u64 => make_single_variants(synth_heart_spawn(sr))
+        35u64 => make_single_variants(synth_heart_pickup(sr))
+        36u64 => make_single_variants(synth_revive_explosion(sr))
+
+        // 37..42: Boss Encounters & Castigo [F]
+        37u64 => make_single_variants(synth_boss_spawn(sr))
+        38u64 => make_single_variants(synth_boss_telegraph(sr))
+        39u64 => make_multi_variants(3, synth_boss_attack)
+        40u64 => make_multi_variants(3, synth_boss_barrier_clang)
+        41u64 => make_single_variants(synth_castigo_smite(sr))
+        42u64 => make_single_variants(synth_boss_defeated(sr))
+
+        // 43..50: Movement, Environment & UI
+        43u64 => make_multi_variants(4, synth_move_click)
+        44u64 => make_single_variants(synth_stop_brake(sr))
+        45u64 => make_multi_variants(4, synth_water_step)
+        46u64 => make_single_variants(synth_player_defeated(sr))
+        47u64 => make_single_variants(synth_ui_hover(sr))
+        48u64 => make_single_variants(synth_ui_click(sr))
+        49u64 => make_multi_variants(3, synth_score_tally_tick)
+        50u64 => make_single_variants(synth_new_record_fanfare(sr))
+        _ => []
+    }
+}
+
+pub fn SoundEngine.ensure_pool(mut se: SoundEngine, idx: u64) {
+    if idx >= se.pools.len() || se.pools[idx].loaded {
+        return
+    }
+    se.pools[idx].variants = synth_pool_variants(idx)
+    se.pools[idx].loaded = true
+}
+
+pub fn SoundEngine.ensure_all_pools(mut se: SoundEngine) {
+    for i in 0u64..se.pools.len() {
+        se.ensure_pool(i)
+    }
+    se.warmup_cursor = se.pools.len()
+    se.boss_warmup_enabled = true
+}
+
+pub fn SoundEngine.enable_boss_warmup(mut se: SoundEngine) {
+    if se.boss_warmup_enabled {
+        return
+    }
+    se.boss_warmup_enabled = true
+    if se.warmup_cursor > 37u64 {
+        se.warmup_cursor = 37u64
+    }
+}
+
+/// Incrementally synthesizes 1 pending clip pool per frame to eliminate startup stalls and RAM spikes.
+/// Boss cues (37..42) stay unloaded until a boss encounter or Sound Lab requests them.
+pub fn SoundEngine.warmup_next_pool(mut se: SoundEngine) -> bool {
+    if se.silent_mode {
+        return false
+    }
+    let total = se.pools.len()
+    while se.warmup_cursor < total {
+        let idx = se.warmup_cursor
+        se.warmup_cursor += 1u64
+        if !se.boss_warmup_enabled && idx >= 37u64 && idx <= 42u64 {
+            continue
+        }
+        if !se.pools[idx].loaded {
+            se.ensure_pool(idx)
+            return true
+        }
+    }
+    false
+}
+
+pub fn SoundEngine.loaded_pool_count(se: SoundEngine) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..se.pools.len() {
+        if se.pools[i].loaded {
+            n += 1u64
+        }
+    }
+    n
+}
+
+pub fn SoundEngine.new(silent: bool) -> SoundEngine {
+    let pools: Vec<ClipPool> = Vec.with_capacity<ClipPool>(sandshot_game.AUDIO_CUE_COUNT)
+
+    // 0..12: Q Core, Unified Impact & Streak Escalation
+    pools.push(make_meta_pool(AudioBus.Combat, 0.042))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.042))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.010))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.012))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.048))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.045))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.060))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.038))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.045))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.035))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.008))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.005))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.020))
+
+    // 13..20: E, F, R & Combat Rhythm
+    pools.push(make_meta_pool(AudioBus.Combat, 0.040))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.035))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.022))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.020))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.018))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.018))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.040))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.006))
+
+    // 21..24: Cooldowns & Tactile Feedback
+    pools.push(make_meta_pool(AudioBus.World, 0.050))
+    pools.push(make_meta_pool(AudioBus.World, 0.012))
+    pools.push(make_meta_pool(AudioBus.World, 0.010))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.006))
+
+    // 25..36: Rewards, Pickups & Survival
+    pools.push(make_meta_pool(AudioBus.World, 0.006))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.006))
+    pools.push(make_meta_pool(AudioBus.World, 0.030))
+    pools.push(make_meta_pool(AudioBus.World, 0.012))
+    pools.push(make_meta_pool(AudioBus.World, 0.018))
+    pools.push(make_meta_pool(AudioBus.World, 0.015))
+    pools.push(make_meta_pool(AudioBus.World, 0.012))
+    pools.push(make_meta_pool(AudioBus.World, 0.015))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.025))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.006))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.004))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.015))
+
+    // 37..42: Boss Encounters & Castigo [F]
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.010))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.025))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.035))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.040))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.008))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.004))
+
+    // 43..50: Movement, Environment & UI
+    pools.push(make_meta_pool(AudioBus.World, 0.045))
+    pools.push(make_meta_pool(AudioBus.World, 0.050))
+    pools.push(make_meta_pool(AudioBus.World, 0.060))
+    pools.push(make_meta_pool(AudioBus.Combat, 0.015))
+    pools.push(make_meta_pool(AudioBus.Ui, 0.025))
+    pools.push(make_meta_pool(AudioBus.Ui, 0.018))
+    pools.push(make_meta_pool(AudioBus.Ui, 0.010))
+    pools.push(make_meta_pool(AudioBus.HeroPriority, 0.004))
+
+    let se = SoundEngine {
+        pools: move pools
+        silent_mode: silent
+    }
+    if !silent {
+        // Pre-warm only UI hover & click (~15 KB, < 1 ms) so menu feedback is instant on frame 0
+        se.ensure_pool(47u64)
+        se.ensure_pool(48u64)
+    }
+    se
+}
+
+pub fn SoundEngine.set_master_volume(mut se: SoundEngine, vol: f32) {
+    se.master_volume = audio.clamp_f32(vol, 0.0, 1.5)
+}
+
+pub fn SoundEngine.set_hitmarker_volume(mut se: SoundEngine, vol: f32) {
+    se.hitmarker_volume = audio.clamp_f32(vol, 0.0, 1.5)
+}
+
+pub fn SoundEngine.set_ambient_volume(mut se: SoundEngine, vol: f32) {
+    se.ambient_volume = audio.clamp_f32(vol, 0.0, 1.0)
+}
+
+pub fn SoundEngine.set_ambient_mode(mut se: SoundEngine, mode: sandshot_game.GameMode) {
+    se.ambient_mode = mode.to_u32().to_u8()
+}
+
+priv fn SoundEngine.next_rand_u32(mut se: SoundEngine) -> u32 {
+    let x = next_u32_wrap(se.rng)
+    se.rng = x
+    x
+}
+
+priv fn SoundEngine.next_rand_float(mut se: SoundEngine) -> f32 {
+    (se.next_rand_u32() & 0xFFFFu32).to_f32() / 65536.0
+}
+
+priv fn SoundEngine.next_jitter(mut se: SoundEngine, amount: f32) -> f32 {
+    if amount <= 0.0001 { return 1.0 }
+    (1.0 - amount) + se.next_rand_float() * (2.0 * amount)
+}
+
+priv fn SoundEngine.pick_variant(mut se: SoundEngine, idx: u64) -> u8 {
+    let n = se.pools[idx].variants.len()
+    if n <= 1 { return 0u8 }
+    let n32 = n.to_u32()
+    let choice = (se.next_rand_u32() % n32).to_u8()
+    if choice == se.pools[idx].last_played {
+        choice = ((choice.to_u32() + 1u32 + (se.next_rand_u32() % (n32 - 1u32))) % n32).to_u8()
+    }
+    se.pools[idx].last_played = choice
+    choice
+}
+
+pub fn SoundEngine.play_cue(mut se: SoundEngine, cue: sandshot_game.AudioCue, pan: f32, now_sec: f64) {
+    se.play(cue.kind, pan, cue.gain, cue.pitch_scale, cue.step_index, cue.flags, now_sec)
+}
+
+pub fn SoundEngine.play(
+    mut se: SoundEngine,
+    kind: sandshot_game.AudioCueKind,
+    pan: f32,
+    gain: f32,
+    pitch_scale: f32,
+    step_index: i16,
+    flags: u8,
+    now_sec: f64
+) {
+    if se.silent_mode || se.muted { return }
+    let idx = kind.to_u64()
+    if idx >= se.pools.len() { return }
+    se.ensure_pool(idx)
+    if se.pools[idx].variants.is_empty() { return }
+
+    let variant = se.pick_variant(idx)
+    let jitter = se.pools[idx].jitter_amount
+    let bus = se.pools[idx].bus
+    let pitch = pitch_scale * se.next_jitter(jitter)
+    let eff_gain = gain
+
+    let is_overdrive = (flags & sandshot_game.AUDIO_FLAG_OVERDRIVE_X2) != 0u8
+    let is_rapid_q = (flags & sandshot_game.AUDIO_FLAG_RAPID_Q) != 0u8
+    let is_electro = (flags & sandshot_game.AUDIO_FLAG_ELECTRO_MODE) != 0u8
+
+    match kind {
+        .CastQ | .CastRainQ => {
+            if is_rapid_q { pitch *= 1.12 }
+            if is_overdrive { pitch *= 1.045 }
+        }
+        .QHitmarker => {
+            let s0 = step_index.to_i32() - 1i32
+            let s = if s0 > 0i32 { s0 } else { 0i32 }
+            let in_phrase = (s % 5i32).to_u64()
+            let tier0 = s / 5i32
+            let tier = if tier0 < 4i32 { tier0 } else { 4i32 }
+            let semi = PENTATONIC_SEMITONES[in_phrase] + tier.to_f32() * 0.85 + (if is_overdrive { 2.0 } else { 0.0 })
+            pitch *= semitones_to_ratio(semi)
+            eff_gain *= se.hitmarker_volume
+        }
+        .QCollateral => {
+            let t0 = step_index.to_i32() / 5i32
+            let tier = if t0 < 0i32 { 0i32 } else if t0 > 4i32 { 4i32 } else { t0 }
+            pitch *= semitones_to_ratio(tier.to_f32())
+            eff_gain *= se.hitmarker_volume
+        }
+        .StreakMilestone => {
+            let t0 = step_index.to_i32() - 1i32
+            let tier_idx = (if t0 < 0i32 { 0i32 } else if t0 > 4i32 { 4i32 } else { t0 }).to_u64()
+            pitch *= semitones_to_ratio(PENTATONIC_SEMITONES[tier_idx])
+        }
+        .StreakBroken => {
+            if is_overdrive {
+                pitch *= 0.88
+                eff_gain *= 1.20
+            }
+        }
+        .CoinStep => {
+            let n0 = step_index.to_i32()
+            let note_idx = (if n0 < 0i32 { 0i32 } else if n0 > 4i32 { 4i32 } else { n0 }).to_u64()
+            pitch *= semitones_to_ratio(PENTATONIC_SEMITONES[note_idx])
+        }
+        .NpcDeath | .ShortCircuitBlast => {
+            if now_sec - se.last_kill_time_sec < 1.20 {
+                se.rapid_kill_streak = if se.rapid_kill_streak < 5i32 { se.rapid_kill_streak + 1i32 } else { 5i32 }
+            } else {
+                se.rapid_kill_streak = 0i32
+            }
+            se.last_kill_time_sec = now_sec
+            pitch *= semitones_to_ratio(PENTATONIC_SEMITONES[se.rapid_kill_streak.to_u64()] * 0.38)
+        }
+        .DeathClimaxPop => {
+            if is_electro { pitch *= 1.38 }
+        }
+        .ScoreTallyTick => {
+            let st0 = step_index.to_i32()
+            let st = if st0 < 0i32 { 0i32 } else if st0 > 18i32 { 18i32 } else { st0 }
+            pitch *= semitones_to_ratio(st.to_f32() * 0.65)
+        }
+        _ => {}
+    }
+
+    let p = audio.clamp_f32(pan, -0.72, 0.72)
+    let ep = audio.equal_power_pan(p)
+    let pan_l = ep.0 * audio.SQRT2_F32
+    let pan_r = ep.1 * audio.SQRT2_F32
+    let wide_mix: f32 = if (flags & sandshot_game.AUDIO_FLAG_STEREO_WIDE) != 0u8 { 0.12 } else { 0.22 }
+
+    // 4-Bus psychoacoustic micro-ducking
+    match kind {
+        .FireballImpact | .ShortCircuitBlast => {
+            se.world_duck.trigger(0.62, 0.045, 11.0)
+        }
+        .QHitmarker => {
+            se.world_duck.trigger(0.72, 0.025, 16.0)
+        }
+        .CastF | .NearMissDodge | .ShieldBreak => {
+            se.world_duck.trigger(0.50, 0.075, 9.5)
+            se.combat_duck.trigger(0.74, 0.050, 12.0)
+        }
+        .CastR | .CastStormR | .ReviveExplosion | .CastigoSmite | .BossSpawn => {
+            se.world_duck.trigger(0.32, 0.180, 5.5)
+            se.combat_duck.trigger(0.58, 0.110, 8.0)
+        }
+        .HeartPickup | .StreakOverdriveX2 | .NewRecordFanfare | .BossDefeated => {
+            se.world_duck.trigger(0.42, 0.220, 5.0)
+            se.combat_duck.trigger(0.68, 0.140, 7.0)
+        }
+        _ => {}
+    }
+
+    let slot: u64 = MAX_VOICES
+    let best_steal_score: f64 = -1.0e9
+    let steal_slot: u64 = 0
+    for i in 0u64..MAX_VOICES {
+        if !se.voices[i].active {
+            slot = i
+            break
+        }
+        let v = se.voices[i]
+        let fc = se.pools[v.clip_index.to_u64()].variants[v.variant_index.to_u64()].frame_count()
+        let len_f = (if fc > 1 { fc } else { 1 }).to_f64()
+        let prog = v.cursor / len_f
+        let bus_penalty: f64 = if v.bus is .HeroPriority { -2.0 } else { 0.0 }
+        let sc = prog + bus_penalty
+        if sc > best_steal_score {
+            best_steal_score = sc
+            steal_slot = i
+        }
+    }
+    if slot == MAX_VOICES { slot = steal_slot }
+
+    se.voices[slot] = Voice {
+        clip_index: idx.to_u8()
+        variant_index: variant
+        bus
+        cursor: 0.0
+        step: audio.clamp_f64(pitch.to_f64(), 0.45, 2.25)
+        gain_l: eff_gain * pan_l * (1.0 - wide_mix)
+        gain_r: eff_gain * pan_r * (1.0 - wide_mix)
+        gain_cross_l: eff_gain * pan_l * wide_mix
+        gain_cross_r: eff_gain * pan_r * wide_mix
+        active: true
+    }
+}
+
+priv fn SoundEngine.step_ambient(mut se: SoundEngine, dt: f32) -> (f32, f32) {
+    let want_on = se.ambient_enabled && se.ambient_active
+    let target_vol: f32 = if want_on { se.ambient_volume } else { 0.0 }
+    se.ambient.fade_gain += (target_vol - se.ambient.fade_gain) * std.f32.min(1.0, dt * 3.5)
+
+    if se.ambient.fade_gain <= 0.0005 {
+        return (0.0, 0.0)
+    }
+
+    let r1 = next_u32_wrap(se.ambient.rng)
+    let r2 = next_u32_wrap(r1)
+    se.ambient.rng = r2
+    let n_l = r1.to_i32().to_f32() * (1.0 / 2147483648.0)
+    let n_r = r2.to_i32().to_f32() * (1.0 / 2147483648.0)
+
+    se.ambient.pink_l0 = 0.997 * se.ambient.pink_l0 + n_l * 0.029
+    se.ambient.pink_l1 = 0.985 * se.ambient.pink_l1 + n_l * 0.032
+    se.ambient.pink_l2 = 0.950 * se.ambient.pink_l2 + n_l * 0.048
+    se.ambient.pink_r0 = 0.997 * se.ambient.pink_r0 + n_r * 0.029
+    se.ambient.pink_r1 = 0.985 * se.ambient.pink_r1 + n_r * 0.032
+    se.ambient.pink_r2 = 0.950 * se.ambient.pink_r2 + n_r * 0.048
+
+    let p_l = se.ambient.pink_l0 + se.ambient.pink_l1 + se.ambient.pink_l2
+    let p_r = se.ambient.pink_r0 + se.ambient.pink_r1 + se.ambient.pink_r2
+
+    se.ambient.breeze_phase += dt * 0.42
+    if se.ambient.breeze_phase > TWO_PI_F32 { se.ambient.breeze_phase -= TWO_PI_F32 }
+
+    if se.ambient_mode == 0u8 {
+        let breeze = 0.72 + 0.28 * std.f32.sin(se.ambient.breeze_phase)
+        se.ambient.lp_l += (p_l - se.ambient.lp_l) * 0.08
+        se.ambient.lp_r += (p_r - se.ambient.lp_r) * 0.075
+        let water_l = se.ambient.lp_l * 0.22 * breeze
+        let water_r = se.ambient.lp_r * 0.16 * breeze
+        let air_l = (p_l - se.ambient.lp_l) * 0.06
+        let air_r = (p_r - se.ambient.lp_r) * 0.06
+        return ((water_l + air_l) * se.ambient.fade_gain, (water_r + air_r) * se.ambient.fade_gain)
+    }
+
+    se.ambient.hum_phase += TWO_PI_F32 * 60.0 * dt
+    if se.ambient.hum_phase > TWO_PI_F32 { se.ambient.hum_phase -= TWO_PI_F32 }
+    let hum = std.f32.sin(se.ambient.hum_phase) * 0.040 + std.f32.sin(se.ambient.hum_phase * 2.0) * 0.022
+    se.ambient.lp_l += (p_l - se.ambient.lp_l) * 0.055
+    se.ambient.lp_r += (p_r - se.ambient.lp_r) * 0.055
+
+    if se.ambient.sparkle_env <= 0.0005 && (se.ambient.rng & 0x0003_FFFFu32) == 0u32 {
+        se.ambient.sparkle_env = 0.09
+        se.ambient.sparkle_freq = 2600.0 + (se.ambient.rng & 0x3FFu32).to_f32()
+    }
+    let sp: f32 = 0.0
+    if se.ambient.sparkle_env > 0.0005 {
+        se.ambient.shimmer_phase += TWO_PI_F32 * se.ambient.sparkle_freq * dt
+        sp = std.f32.sin(se.ambient.shimmer_phase) * se.ambient.sparkle_env * (if n_l > 0.0 { 1.0 } else { 0.25 })
+        se.ambient.sparkle_env *= std.f32.exp(-dt * 45.0)
+    }
+    (
+        (hum + se.ambient.lp_l * 0.12 + sp * 0.85) * se.ambient.fade_gain,
+        (hum + se.ambient.lp_r * 0.12 + sp * 0.45) * se.ambient.fade_gain,
+    )
+}
+
+/// Mixes `frame_count` (<= 512) stereo float frames into `out_stereo` (interleaved L, R).
+pub fn SoundEngine.mix_frames(mut se: SoundEngine, mut out_stereo: [f32], frame_count: u64) {
+    let n = if frame_count <= 512 { frame_count } else { 512 }
+    for i in 0u64..(n * 2) {
+        out_stereo[i] = 0.0
+    }
+
+    let master: f32 = if se.muted { 0.0 } else { se.master_volume }
+    if master <= 0.0001 {
+        se.peak_l_telemetry = 0.0
+        se.peak_r_telemetry = 0.0
+        se.active_voices_telemetry = 0i32
+        return
+    }
+
+    let any_voice = false
+    for vi in 0u64..MAX_VOICES {
+        if se.voices[vi].active {
+            any_voice = true
+            break
+        }
+    }
+    let want_ambient = se.ambient_enabled && se.ambient_active
+    let inv_sr: f32 = 1.0 / SAMPLE_RATE_F32
+    if !any_voice && !want_ambient && se.ambient.fade_gain <= 0.0005 {
+        let block_dt = n.to_f32() * inv_sr
+        let w_duck = if se.world_duck.current_gain < 0.999 || se.world_duck.hold_sec > 0.0 {
+            se.world_duck.step(block_dt)
+        } else {
+            1.0
+        }
+        let c_duck = if se.combat_duck.current_gain < 0.999 || se.combat_duck.hold_sec > 0.0 {
+            se.combat_duck.step(block_dt)
+        } else {
+            1.0
+        }
+        se.peak_l_telemetry *= 0.86
+        se.peak_r_telemetry *= 0.86
+        se.active_voices_telemetry = 0i32
+        se.world_duck_db_telemetry = audio.lin_to_db(std.f32.max(0.05, w_duck).to_f64())
+        se.combat_duck_db_telemetry = audio.lin_to_db(std.f32.max(0.05, c_duck).to_f64())
+        return
+    }
+
+    let inv_i16: f32 = 1.0 / 32767.0
+    let bus_hero_l: [f32; 512] = [0.0; 512]
+    let bus_hero_r: [f32; 512] = [0.0; 512]
+    let bus_combat_l: [f32; 512] = [0.0; 512]
+    let bus_combat_r: [f32; 512] = [0.0; 512]
+    let bus_world_l: [f32; 512] = [0.0; 512]
+    let bus_world_r: [f32; 512] = [0.0; 512]
+    let bus_ui_l: [f32; 512] = [0.0; 512]
+    let bus_ui_r: [f32; 512] = [0.0; 512]
+
+    let active_count: i32 = 0i32
+    for vi in 0u64..MAX_VOICES {
+        let v = se.voices[vi]
+        if !v.active { continue }
+        let c_idx = v.clip_index.to_u64()
+        let v_idx = v.variant_index.to_u64()
+        let len = se.pools[c_idx].variants[v_idx].frame_count()
+        if len < 2 {
+            v.active = false
+            se.voices[vi] = v
+            continue
+        }
+        active_count += 1i32
+
+        for f in 0u64..n {
+            let i0 = v.cursor.to_u64()
+            if i0 + 1 >= len {
+                v.active = false
+                break
+            }
+            let frac = (v.cursor - i0.to_f64()).to_f32()
+            let idx0 = i0 * 2
+            let idx1 = (i0 + 1) * 2
+            let s0_l = se.pools[c_idx].variants[v_idx].samples[idx0].to_f32() * inv_i16
+            let s0_r = se.pools[c_idx].variants[v_idx].samples[idx0 + 1].to_f32() * inv_i16
+            let s1_l = se.pools[c_idx].variants[v_idx].samples[idx1].to_f32() * inv_i16
+            let s1_r = se.pools[c_idx].variants[v_idx].samples[idx1 + 1].to_f32() * inv_i16
+            let s_l = s0_l + (s1_l - s0_l) * frac
+            let s_r = s0_r + (s1_r - s0_r) * frac
+            let add_l = s_l * v.gain_l + s_r * v.gain_cross_l
+            let add_r = s_r * v.gain_r + s_l * v.gain_cross_r
+            match v.bus {
+                .HeroPriority => {
+                    bus_hero_l[f] += add_l
+                    bus_hero_r[f] += add_r
+                }
+                .Combat => {
+                    bus_combat_l[f] += add_l
+                    bus_combat_r[f] += add_r
+                }
+                .World => {
+                    bus_world_l[f] += add_l
+                    bus_world_r[f] += add_r
+                }
+                .Ui => {
+                    bus_ui_l[f] += add_l
+                    bus_ui_r[f] += add_r
+                }
+            }
+            v.cursor += v.step
+        }
+        se.voices[vi] = v
+    }
+
+    let peak_l: f32 = 0.0
+    let peak_r: f32 = 0.0
+    let world_duck_end: f32 = 1.0
+    let combat_duck_end: f32 = 1.0
+
+    for f in 0u64..n {
+        let w_duck = se.world_duck.step(inv_sr)
+        let c_duck = se.combat_duck.step(inv_sr)
+        world_duck_end = w_duck
+        combat_duck_end = c_duck
+
+        let amb = se.step_ambient(inv_sr)
+        let sum_l = bus_hero_l[f] + bus_combat_l[f] * c_duck + (bus_world_l[f] + amb.0) * w_duck + bus_ui_l[f]
+        let sum_r = bus_hero_r[f] + bus_combat_r[f] * c_duck + (bus_world_r[f] + amb.1) * w_duck + bus_ui_r[f]
+
+        let out_l = soft_knee_limit(sum_l * master)
+        let out_r = soft_knee_limit(sum_r * master)
+        out_stereo[f * 2] = out_l
+        out_stereo[f * 2 + 1] = out_r
+        peak_l = std.f32.max(peak_l, std.f32.abs(out_l))
+        peak_r = std.f32.max(peak_r, std.f32.abs(out_r))
+    }
+
+    se.peak_l_telemetry = std.f32.max(peak_l, se.peak_l_telemetry * 0.86)
+    se.peak_r_telemetry = std.f32.max(peak_r, se.peak_r_telemetry * 0.86)
+    se.active_voices_telemetry = active_count
+    se.world_duck_db_telemetry = audio.lin_to_db(std.f32.max(0.05, world_duck_end).to_f64())
+    se.combat_duck_db_telemetry = audio.lin_to_db(std.f32.max(0.05, combat_duck_end).to_f64())
+}
+
+/// Export any synthesized cue directly to a 16-bit PCM WAV byte buffer using Blood's first-party `pkg/audio`.
+pub fn SoundEngine.export_cue_wav(mut se: SoundEngine, kind: sandshot_game.AudioCueKind, variant: u64) -> Vec<u8> fails { audio.Error } {
+    let idx = kind.to_u64()
+    se.ensure_pool(idx)
+    let v_idx = variant % se.pools[idx].variants.len()
+    let q_samples = se.pools[idx].variants[v_idx].samples
+    let samples: Vec<f32> = Vec.with_capacity<f32>(q_samples.len())
+    let inv_i16: f32 = 1.0 / 32767.0
+    for i in 0u64..q_samples.len() {
+        samples.push(q_samples[i].to_f32() * inv_i16)
+    }
+    let buf = audio.Buffer { sample_rate: SAMPLE_RATE, samples: move samples }
+    audio.encode_wav_i16(buf)?
+}
+
+pub fn version() -> u32 {
+    sandshot_game.version()
+}

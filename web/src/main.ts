@@ -3,6 +3,7 @@ import { SoundEngine } from "./audio/soundEngine";
 import { ScoreEntry, ScoreStore } from "./core/scoreStore";
 import { QualityPreset, loadSettings, saveSettings } from "./core/settings";
 import { ArenaWorld } from "./game/world";
+import { initBloodWasm } from "./game/wasmBridge";
 import { AudioCueFlag, AudioCueKind, Difficulty, GameMode, InputState, PickupKind, Vec2, VisualEvent } from "./game/types";
 import { WebGLEngine } from "./render/webglEngine";
 import { HudCanvas } from "./ui/hudCanvas";
@@ -31,7 +32,7 @@ function showFatalError(msg: string): void {
   document.body.innerHTML = `
     <div class="fatal-error">
       <div class="fatal-box">
-        <h2 style="color:#ff7b72;margin-top:0">No se pudo iniciar Sandshot 2.5D</h2>
+        <h2 style="color:#ff7b72;margin-top:0">No se pudo iniciar Sandshot</h2>
         <p>${msg}</p>
         <button type="button" onclick="location.reload()" style="margin-top:12px;padding:8px 18px;border-radius:6px;border:1px solid #e8c258;background:#162a42;color:#f8f6ee;font-weight:700;cursor:pointer">Reintentar</button>
       </div>
@@ -58,6 +59,8 @@ async function bootstrap(): Promise<void> {
 
   let engine: WebGLEngine;
   try {
+    setBootProgress(12, "Cargando núcleo Blood WASM...");
+    await initBloodWasm();
     engine = await WebGLEngine.create(glCanvas, settings.quality, (pct, msg) => setBootProgress(pct, msg));
     if (engine.isSoftwareRenderer && !hasSavedSettings && settings.quality > 0) {
       settings.quality = 0;

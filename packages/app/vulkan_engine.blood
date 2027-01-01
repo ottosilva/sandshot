@@ -1,0 +1,754 @@
+namespace sandshot
+
+pub const PIPE_TERRAIN_INIT: u32 = 0u32
+pub const PIPE_JFA_SDF: u32 = 1u32
+pub const PIPE_FLUID_INJECT: u32 = 2u32
+pub const PIPE_FLUID_ADVECT: u32 = 3u32
+pub const PIPE_FLUID_VORTICITY: u32 = 4u32
+pub const PIPE_FLUID_DIVERGENCE: u32 = 5u32
+pub const PIPE_FLUID_PRESSURE: u32 = 6u32
+pub const PIPE_FLUID_GRADIENT: u32 = 7u32
+pub const PIPE_SAND_CA: u32 = 8u32
+pub const PIPE_PARTICLES: u32 = 9u32
+pub const PIPE_SPRITE_BAKE: u32 = 10u32
+pub const PIPE_COMPOSITE: u32 = 11u32
+pub const PIPE_BLOOM_H: u32 = 12u32
+pub const PIPE_BLOOM_V: u32 = 13u32
+
+pub const FRAMES_IN_FLIGHT: u32 = 2u32
+pub const MAX_EMITTERS: u64 = 256
+pub const MAX_ENTITIES: u64 = 512
+pub const MAX_HITBOXES: u64 = 512
+pub const MAX_PARTICLES: i32 = 524288i32
+
+@derive(Copy)
+pub struct SimTuning {
+    pub quality_preset: i32 = sandshot_sim.DEFAULT_QUALITY_PRESET
+    pub pressure_iters: i32 = 24i32
+    pub sand_passes: i32 = 2i32
+    pub active_particles: i32 = 131072i32
+    pub vorticity: f32 = 24.0
+    pub fluid_dissipation: f32 = 0.985
+    pub dye_dissipation: f32 = 0.932
+    pub fire_spread: f32 = 0.24
+    pub bloom_intensity: f32 = 0.76
+    pub ambient_light: f32 = 0.66
+    pub show_hitboxes: bool = false
+    pub show_fluid_debug: bool = false
+    pub vsync: bool = false
+}
+
+@derive(Copy)
+pub struct ViewportRect {
+    pub x: i32 = 0i32
+    pub y: i32 = 0i32
+    pub w: i32 = 1280i32
+    pub h: i32 = 720i32
+}
+
+pub struct VulkanEngine {
+    pub win_h: u64 = 0u64
+    pub ctx_h: u64 = 0u64
+    pub initialized: bool = false
+    pub resize_pending: bool = false
+    pub vsync: bool = false
+
+    pub sim_w: u32 = 1280u32
+    pub sim_h: u32 = 720u32
+    pub fluid_w: u32 = 640u32
+    pub fluid_h: u32 = 360u32
+    pub particle_cap: u32 = 131072u32
+    pub swap_w: u32 = 1280u32
+    pub swap_h: u32 = 720u32
+    pub win_logical_w: i32 = 1280i32
+    pub win_logical_h: i32 = 720i32
+    pub win_pix_w: i32 = 1280i32
+    pub win_pix_h: i32 = 720i32
+    pub viewport: ViewportRect = ViewportRect {}
+
+    pub sand_parity: u32 = 0u32
+    pub dye_parity: u32 = 0u32
+    pub sand_step_counter: u32 = 0u32
+    pub frame_index: u32 = 0u32
+    pub total_frames: u64 = 0u64
+
+    pub timestamp_period_ns: f32 = 1.0
+    pub gpu_name: str = "Unknown GPU"
+    pub timings: sandshot_sim.GpuPassTimings = sandshot_sim.GpuPassTimings {}
+    pub fonts: FontAtlas = FontAtlas {}
+}
+
+priv fn div_ceil(a: u32, b: u32) -> u32 {
+    (a + b - 1u32) / b
+}
+
+priv fn resolve_shader_bytes(rel: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
+    let candidates: Vec<str> = []
+    if std.sys.Env.var("SANDSHOT_SHADER_DIR") is .Some(env_dir) {
+        candidates.push("${env_dir}/${rel}")
+    }
+    candidates.push("build/shaders/${rel}")
+    candidates.push("shaders/${rel}")
+    for i in 0u64..candidates.len() {
+        let p = candidates[i]
+        let ok = std.sys.Fs.exists(p) catch { _ => false }
+        if ok {
+            let bytes = std.sys.Fs.read(p) catch { _ => [] }
+            if !bytes.is_empty() {
+                return .Some(move bytes)
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_first_existing_font(paths: [str]) -> str needs { std.sys.Fs } {
+    for i in 0u64..paths.len() {
+        let ok = std.sys.Fs.exists(paths[i]) catch { _ => false }
+        if ok {
+            return paths[i].clone()
+        }
+    }
+    ""
+}
+
+pub fn VulkanEngine.update_window_metrics(mut e: VulkanEngine) needs { Platform } {
+    let lw: i32 = 1280i32
+    let lh: i32 = 720i32
+    let pw: i32 = 1280i32
+    let ph: i32 = 720i32
+    Platform.sdl_get_window_size(e.win_h, mut lw, mut lh)
+    Platform.sdl_get_window_pixel_size(e.win_h, mut pw, mut ph)
+    e.win_logical_w = lw
+    e.win_logical_h = lh
+    e.win_pix_w = pw
+    e.win_pix_h = ph
+}
+
+pub fn VulkanEngine.compute_viewport(mut e: VulkanEngine) needs { Platform } {
+    let sw_u: u32 = 1280u32
+    let sh_u: u32 = 720u32
+    Platform.vk_get_swapchain_extent(e.ctx_h, mut sw_u, mut sh_u)
+    e.swap_w = sw_u
+    e.swap_h = sh_u
+
+    let target_aspect: f32 = 16.0 / 9.0
+    let sw = sw_u.to_f32()
+    let sh = std.f32.max(1.0, sh_u.to_f32())
+    let cur_aspect = sw / sh
+
+    if cur_aspect > target_aspect {
+        e.viewport.h = sh_u.to_i32()
+        e.viewport.w = std.f32.round(sh * target_aspect).to_i32()
+        e.viewport.x = (sw_u.to_i32() - e.viewport.w) / 2i32
+        e.viewport.y = 0i32
+    } else {
+        e.viewport.w = sw_u.to_i32()
+        e.viewport.h = std.f32.round(sw / target_aspect).to_i32()
+        e.viewport.x = 0i32
+        e.viewport.y = (sh_u.to_i32() - e.viewport.h) / 2i32
+    }
+}
+
+pub fn VulkanEngine.init(mut e: VulkanEngine, win_h: u64, enable_validation: bool, init_preset_idx: i32) -> bool needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    e.win_h = win_h
+    e.ctx_h = Platform.vk_create(win_h, if enable_validation { 1i32 } else { 0i32 })
+    if e.ctx_h == 0u64 {
+        std.sys.Stdio.eprintln("[Vulkan] Failed to initialize Vulkan 1.3 context")
+        return false
+    }
+
+    e.timestamp_period_ns = Platform.vk_timestamp_period_ns(e.ctx_h)
+    let name_buf = Vec.filled<u8>(256, 0u8)
+    let nlen = Platform.vk_get_gpu_name(e.ctx_h, mut name_buf, 256u32)
+    if nlen > 0u32 {
+        e.gpu_name = std.text.from_utf8_slice(name_buf.slice(0, nlen.to_u64())) catch { _ => "Vulkan 1.3 GPU" }
+    }
+
+    // Load all 14 compute SPIR-V pipelines
+    let shader_paths: [str; 14] = [
+        "sim/terrain_init.comp.spv",
+        "sim/jfa_sdf.comp.spv",
+        "sim/fluid_inject.comp.spv",
+        "sim/fluid_advect.comp.spv",
+        "sim/fluid_vorticity.comp.spv",
+        "sim/fluid_divergence.comp.spv",
+        "sim/fluid_pressure.comp.spv",
+        "sim/fluid_gradient.comp.spv",
+        "sim/sand_ca.comp.spv",
+        "sim/particles.comp.spv",
+        "render/sprite_bake.comp.spv",
+        "render/composite.comp.spv",
+        "render/bloom_h.comp.spv",
+        "render/bloom_v.comp.spv",
+    ]
+    for slot in 0u64..14u64 {
+        let .Some(bytes) = resolve_shader_bytes(shader_paths[slot]) else {
+            std.sys.Stdio.eprintln("[Vulkan] Missing SPIR-V shader: ${shader_paths[slot]}")
+            return false
+        }
+        if Platform.vk_load_compute_pipe(e.ctx_h, slot.to_u32(), bytes, bytes.len()) == 0i32 {
+            std.sys.Stdio.eprintln("[Vulkan] Failed to create compute pipeline: ${shader_paths[slot]}")
+            return false
+        }
+    }
+
+    // Bake FreeType2 dual-tier font atlas (UI 22px + Title 44px) and initialize pure-Blood UI graphics pipeline
+    let ui_font_candidates: [str; 6] = [
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+    ]
+    let title_font_candidates: [str; 6] = [
+        "/usr/share/fonts/noto/NotoSans-Black.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Black.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Black.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ]
+    let ui_font = find_first_existing_font(ui_font_candidates)
+    let title_font = find_first_existing_font(title_font_candidates)
+    let final_title_font = if title_font.is_empty() { ui_font.clone() } else { title_font }
+
+    let atlas_w: u32 = 1024u32
+    let atlas_h: u32 = 512u32
+    let atlas_pixels = Vec.filled<u8>((atlas_w * atlas_h).to_u64(), 0u8)
+
+    if !ui_font.is_empty() {
+        provide { std.mem.Arena } {
+            let ui_c = std.ffi.CStr.from_str(ui_font) catch { _ => std.ffi.cstr_static("") }
+            let ti_c = std.ffi.CStr.from_str(final_title_font) catch { _ => std.ffi.cstr_static("") }
+            let ok_ft = Platform.ft_bake_dual_atlas(
+                ui_c,
+                UI_FONT_BAKE_PX,
+                ti_c,
+                TITLE_FONT_BAKE_PX,
+                atlas_w,
+                atlas_h,
+                mut atlas_pixels,
+                mut e.fonts.ui_glyphs,
+                mut e.fonts.title_glyphs,
+            )
+            e.fonts.ui_px = UI_FONT_BAKE_PX.to_f32()
+            e.fonts.title_px = TITLE_FONT_BAKE_PX.to_f32()
+            e.fonts.ready = ok_ft != 0i32
+        }
+    }
+
+    let .Some(ui_vert) = resolve_shader_bytes("render/ui_quad.vert.spv") else {
+        std.sys.Stdio.eprintln("[Vulkan] Missing render/ui_quad.vert.spv")
+        return false
+    }
+    let .Some(ui_frag) = resolve_shader_bytes("render/ui_quad.frag.spv") else {
+        std.sys.Stdio.eprintln("[Vulkan] Missing render/ui_quad.frag.spv")
+        return false
+    }
+    if Platform.vk_init_ui_pipeline(e.ctx_h, ui_vert, ui_vert.len(), ui_frag, ui_frag.len(), atlas_pixels, atlas_w, atlas_h) == 0i32 {
+        std.sys.Stdio.eprintln("[Vulkan] Failed to initialize UI graphics pipeline")
+        return false
+    }
+
+    // Create right-sized sim resources directly for the active quality preset (no double-alloc on startup!)
+    let p_idx = if init_preset_idx < 0i32 { 0i32 } else if init_preset_idx >= sandshot_sim.QUALITY_PRESET_COUNT { sandshot_sim.QUALITY_PRESET_COUNT - 1i32 } else { init_preset_idx }
+    let preset = sandshot_sim.quality_preset(p_idx)
+    e.sim_w = preset.sim_width
+    e.sim_h = preset.sim_height
+    e.fluid_w = preset.fluid_width
+    e.fluid_h = preset.fluid_height
+    e.particle_cap = preset.particle_count
+    Platform.vk_recreate_sim_resources(e.ctx_h, e.sim_w, e.sim_h, e.fluid_w, e.fluid_h, e.particle_cap)
+    e.bake_sprite_atlas()
+    e.compute_viewport()
+    e.update_window_metrics()
+    e.initialized = true
+    true
+}
+
+pub fn VulkanEngine.shutdown(mut e: VulkanEngine) needs { Platform } {
+    if e.ctx_h != 0u64 {
+        Platform.vk_destroy(e.ctx_h)
+        e.ctx_h = 0u64
+    }
+    e.initialized = false
+}
+
+pub fn VulkanEngine.validation_errors(e: VulkanEngine) -> u32 needs { Platform } {
+    if e.ctx_h == 0u64 { 0u32 } else { Platform.vk_validation_errors(e.ctx_h) }
+}
+
+pub fn VulkanEngine.on_window_resized(mut e: VulkanEngine) {
+    e.resize_pending = true
+}
+
+pub fn VulkanEngine.set_vsync(mut e: VulkanEngine, enabled: bool) {
+    if e.vsync != enabled {
+        e.vsync = enabled
+        e.resize_pending = true
+    }
+}
+
+pub fn VulkanEngine.bake_sprite_atlas(e: VulkanEngine) needs { Platform } {
+    let cmd = Platform.vk_imm_begin(e.ctx_h)
+    Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_SPRITE_BAKE, 0u32, 0u32, 0u32, 0u32, div_ceil(1024u32, 8u32), div_ceil(1024u32, 8u32), 1u32)
+    Platform.vk_cmd_compute_barrier(cmd)
+    Platform.vk_imm_end(e.ctx_h)
+}
+
+pub fn VulkanEngine.set_quality_preset(mut e: VulkanEngine, preset_idx0: i32, rocks: [sandshot_game.RockObstacle], mode: sandshot_game.GameMode) needs { Platform } {
+    let idx = if preset_idx0 < 0i32 { 0i32 } else if preset_idx0 >= sandshot_sim.QUALITY_PRESET_COUNT { sandshot_sim.QUALITY_PRESET_COUNT - 1i32 } else { preset_idx0 }
+    let p = sandshot_sim.quality_preset(idx)
+    if p.sim_width == e.sim_w && p.sim_height == e.sim_h && p.particle_count == e.particle_cap {
+        return
+    }
+    e.sim_w = p.sim_width
+    e.sim_h = p.sim_height
+    e.fluid_w = p.fluid_width
+    e.fluid_h = p.fluid_height
+    e.particle_cap = p.particle_count
+    Platform.vk_recreate_sim_resources(e.ctx_h, e.sim_w, e.sim_h, e.fluid_w, e.fluid_h, e.particle_cap)
+    e.reset_terrain(rocks, mode)
+}
+
+pub fn VulkanEngine.reset_terrain(mut e: VulkanEngine, rocks: [sandshot_game.RockObstacle], mode: sandshot_game.GameMode) needs { Platform } {
+    Platform.vk_wait_idle(e.ctx_h)
+    e.sand_parity = 0u32
+    e.dye_parity = 0u32
+    e.sand_step_counter = 0u32
+
+    let rc = if rocks.len() > MAX_ENTITIES { MAX_ENTITIES } else { rocks.len() }
+    let init_params = sandshot_sim.GpuSimParams {
+        sim_width: e.sim_w
+        sim_height: e.sim_h
+        fluid_width: e.fluid_w
+        fluid_height: e.fluid_h
+        arena_width: 960.0
+        arena_height: 540.0
+        game_mode: mode.to_u32()
+        entity_count: rc.to_u32()
+    }
+
+    let rock_ents: Vec<sandshot_sim.GpuEntity> = Vec.with_capacity<sandshot_sim.GpuEntity>(rc)
+    for i in 0u64..rc {
+        let r = rocks[i]
+        let max_hp = if r.max_hp > 1i32 { r.max_hp.to_f32() } else { 1.0 }
+        rock_ents.push(sandshot_sim.GpuEntity {
+            pos: sandshot_sim.GpuVec2 { x: r.pos.x, y: r.pos.y }
+            facing: sandshot_sim.GpuVec2 { x: r.hp.to_f32() / max_hp, y: r.hit_flash }
+            radius: r.radius
+            anim_phase: 0.0
+            kind: 4u32
+            flags: r.id
+        })
+    }
+
+    let dummy_em: [sandshot_sim.GpuEmitter; 1] = [sandshot_sim.GpuEmitter {}]
+    let dummy_hb: [sandshot_sim.GpuHitbox; 1] = [sandshot_sim.GpuHitbox {}]
+    let dummy_ui: [UiVertex; 1] = [UiVertex {}]
+    let ent_bytes = rock_ents.len() * 32u64
+    if rock_ents.is_empty() {
+        let dummy_en: [sandshot_sim.GpuEntity; 1] = [sandshot_sim.GpuEntity {}]
+        Platform.vk_upload_frame_data(e.ctx_h, 0u32, init_params, 304u64, dummy_em, 0u64, dummy_en, 0u64, dummy_hb, 0u64, dummy_ui, 0u64)
+    } else {
+        Platform.vk_upload_frame_data(e.ctx_h, 0u32, init_params, 304u64, dummy_em, 0u64, rock_ents, ent_bytes, dummy_hb, 0u64, dummy_ui, 0u64)
+    }
+
+    let cmd = Platform.vk_imm_begin(e.ctx_h)
+    Platform.vk_cmd_clear_sim_state(e.ctx_h, cmd)
+
+    // 1. Procedural terrain into uSand0 + uSand1 + uGroundBase
+    Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_TERRAIN_INIT, 0u32, 0u32, init_params.entity_count, 0u32, div_ceil(e.sim_w, 8u32), div_ceil(e.sim_h, 8u32), 1u32)
+    Platform.vk_cmd_compute_barrier(cmd)
+
+    // 2. Bake 2D Obstacle SDF via JFA (uObstacleSdf <-> uJfaScratch) + directional/brazier lightmap (sLight)
+    let gx = div_ceil(e.fluid_w, 8u32)
+    let gy = div_ceil(e.fluid_h, 8u32)
+
+    Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_JFA_SDF, 0u32, 0u32, 0u32, init_params.entity_count, gx, gy, 1u32)
+    Platform.vk_cmd_compute_barrier(cmd)
+
+    let parity: u32 = 0u32
+    let step: u32 = 128u32
+    while step >= 1u32 {
+        Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_JFA_SDF, step, parity, 1u32, init_params.entity_count, gx, gy, 1u32)
+        Platform.vk_cmd_compute_barrier(cmd)
+        parity ^= 1u32
+        step >>= 1u32
+    }
+
+    Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_JFA_SDF, 0u32, parity, 2u32, init_params.entity_count, gx, gy, 1u32)
+    Platform.vk_cmd_compute_barrier(cmd)
+
+    Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_JFA_SDF, 0u32, 0u32, 3u32, init_params.entity_count, gx, gy, 1u32)
+    Platform.vk_imm_end(e.ctx_h)
+}
+
+// Exact 2.5D tilted perspective inverse (constants synchronized with shaders/common/types.glsl!)
+// Uses cached per-frame window metrics (zero SDL3 FFI calls per projection!)
+pub fn VulkanEngine.screen_to_arena(e: VulkanEngine, mx: f32, my: f32, arena_w: f32, arena_h: f32) -> sandshot_game.Vec2 {
+    let scale_x = e.win_pix_w.to_f32() / std.f32.max(1.0, e.win_logical_w.to_f32())
+    let scale_y = e.win_pix_h.to_f32() / std.f32.max(1.0, e.win_logical_h.to_f32())
+
+    let px = mx * scale_x
+    let py = my * scale_y
+
+    let sx = (px - e.viewport.x.to_f32()) / std.f32.max(1.0, e.viewport.w.to_f32())
+    let sy = (py - e.viewport.y.to_f32()) / std.f32.max(1.0, e.viewport.h.to_f32())
+
+    let k_d0: f32 = 1.24
+    let k_d1: f32 = 0.78
+    let k_top_y: f32 = 0.11
+    let k_bot_y: f32 = 0.94
+    let k_scale_x: f32 = 1.00
+
+    let t_norm = std.f32.clamp((sy - k_top_y) / (k_bot_y - k_top_y), 0.0, 1.0)
+    let v = (t_norm * k_d0) / (k_d1 + t_norm * (k_d0 - k_d1))
+    let d = k_d0 + (k_d1 - k_d0) * v
+    let u = std.f32.clamp(0.5 + (sx - 0.5) * (d / k_scale_x), 0.0, 1.0)
+
+    sandshot_game.Vec2 { x: u * arena_w, y: v * arena_h }
+}
+
+// Projects 2.5D arena coordinates (pos, height z) into logical UI screen coordinates (zero FFI calls!)
+pub fn VulkanEngine.arena_to_screen(e: VulkanEngine, arena_pos: sandshot_game.Vec2, z: f32, arena_w: f32, arena_h: f32) -> sandshot_game.Vec2 {
+    let k_d0: f32 = 1.24
+    let k_d1: f32 = 0.78
+    let k_top_y: f32 = 0.11
+    let k_bot_y: f32 = 0.94
+    let k_scale_x: f32 = 1.00
+    let k_lift_z: f32 = 0.92
+
+    let u = arena_pos.x / std.f32.max(1.0, arena_w)
+    let v = arena_pos.y / std.f32.max(1.0, arena_h)
+    let d = k_d0 + (k_d1 - k_d0) * std.f32.clamp(v, -0.35, 1.35)
+    let inv_d = 1.0 / std.f32.max(d, 0.25)
+    let sx = 0.5 + (u - 0.5) * (k_scale_x * inv_d)
+    let t_norm = (v * k_d1) * inv_d
+    let sy = k_top_y + (k_bot_y - k_top_y) * t_norm - (z / std.f32.max(1.0, arena_h)) * (k_lift_z * inv_d)
+
+    let px = e.viewport.x.to_f32() + sx * e.viewport.w.to_f32()
+    let py = e.viewport.y.to_f32() + sy * e.viewport.h.to_f32()
+
+    let inv_scale_x = std.f32.max(1.0, e.win_logical_w.to_f32()) / std.f32.max(1.0, e.win_pix_w.to_f32())
+    let inv_scale_y = std.f32.max(1.0, e.win_logical_h.to_f32()) / std.f32.max(1.0, e.win_pix_h.to_f32())
+
+    sandshot_game.Vec2 { x: px * inv_scale_x, y: py * inv_scale_y }
+}
+
+priv fn smooth_ema(cur: f32, val: f32, total_frames: u64) -> f32 {
+    if total_frames < 8u64 { val } else { cur * 0.88 + val * 0.12 }
+}
+
+pub fn VulkanEngine.render_frame(
+    mut e: VulkanEngine,
+    in_params: sandshot_sim.GpuSimParams,
+    emitters: [sandshot_sim.GpuEmitter],
+    particle_emitter_count: u32,
+    entities: [sandshot_sim.GpuEntity],
+    hitboxes: [sandshot_sim.GpuHitbox],
+    ui_verts: [UiVertex],
+    ui_logical_w: f32,
+    ui_logical_h: f32,
+    tuning: SimTuning,
+    refresh_obstacles_sdf: bool,
+    run_fluid_sand: bool,
+    freeze_world_passes: bool,
+) needs { Platform } {
+    if e.resize_pending {
+        if Platform.vk_recreate_swapchain(e.ctx_h, if e.vsync { 1i32 } else { 0i32 }) == 0i32 {
+            return
+        }
+        e.compute_viewport()
+        e.update_window_metrics()
+        e.resize_pending = false
+    }
+
+    let pc_clamped = if tuning.active_particles < 4096i32 { 4096i32 } else if tuning.active_particles > MAX_PARTICLES { MAX_PARTICLES } else { tuning.active_particles }
+    if !freeze_world_passes && pc_clamped.to_u32() > e.particle_cap {
+        Platform.vk_ensure_particle_capacity(e.ctx_h, pc_clamped.to_u32())
+        e.particle_cap = pc_clamped.to_u32()
+    }
+
+    let swap_idx: u32 = 0u32
+    let cmd: u64 = 0u64
+    let ts: [u64; 9] = [0u64; 9]
+    let begin_rc = Platform.vk_begin_frame(e.ctx_h, e.frame_index, mut swap_idx, mut cmd, mut ts)
+    if begin_rc == 2i32 {
+        e.resize_pending = true
+        return
+    }
+    if begin_rc == 0i32 {
+        return
+    }
+
+    // Update smoothed GPU pass timings from previous submission of this FIF slot
+    if ts[8] > ts[0] {
+        let to_ms = e.timestamp_period_ns * 0.000001
+        let d01 = if ts[1] >= ts[0] { (ts[1] - ts[0]).to_f32() * to_ms } else { 0.0 }
+        let d12 = if ts[2] >= ts[1] { (ts[2] - ts[1]).to_f32() * to_ms } else { 0.0 }
+        let d23 = if ts[3] >= ts[2] { (ts[3] - ts[2]).to_f32() * to_ms } else { 0.0 }
+        let d34 = if ts[4] >= ts[3] { (ts[4] - ts[3]).to_f32() * to_ms } else { 0.0 }
+        let d45 = if ts[5] >= ts[4] { (ts[5] - ts[4]).to_f32() * to_ms } else { 0.0 }
+        let d56 = if ts[6] >= ts[5] { (ts[6] - ts[5]).to_f32() * to_ms } else { 0.0 }
+        let d67 = if ts[7] >= ts[6] { (ts[7] - ts[6]).to_f32() * to_ms } else { 0.0 }
+        let d78 = if ts[8] >= ts[7] { (ts[8] - ts[7]).to_f32() * to_ms } else { 0.0 }
+        let d08 = (ts[8] - ts[0]).to_f32() * to_ms
+        e.timings.fluid_inject_advect_ms = smooth_ema(e.timings.fluid_inject_advect_ms, d01, e.total_frames)
+        e.timings.fluid_vorticity_ms = smooth_ema(e.timings.fluid_vorticity_ms, d12, e.total_frames)
+        e.timings.fluid_pressure_ms = smooth_ema(e.timings.fluid_pressure_ms, d23, e.total_frames)
+        e.timings.sand_ca_ms = smooth_ema(e.timings.sand_ca_ms, d34, e.total_frames)
+        e.timings.particles_ms = smooth_ema(e.timings.particles_ms, d45, e.total_frames)
+        e.timings.composite_light_ms = smooth_ema(e.timings.composite_light_ms, d56, e.total_frames)
+        e.timings.bloom_tone_map_ms = smooth_ema(e.timings.bloom_tone_map_ms, d67, e.total_frames)
+        e.timings.imgui_hud_ms = smooth_ema(e.timings.imgui_hud_ms, d78, e.total_frames)
+        e.timings.total_gpu_ms = smooth_ema(e.timings.total_gpu_ms, d08, e.total_frames)
+    }
+
+    let vc = if ui_verts.len() > MAX_UI_VERTS { MAX_UI_VERTS } else { ui_verts.len() }
+
+    if freeze_world_passes {
+        // Menu GPU freeze: reuse cached uOutput and execute ONLY Blit + Pure-Blood UI + Present!
+        let dummy_em: [sandshot_sim.GpuEmitter; 1] = [sandshot_sim.GpuEmitter {}]
+        let dummy_en: [sandshot_sim.GpuEntity; 1] = [sandshot_sim.GpuEntity {}]
+        let dummy_hb: [sandshot_sim.GpuHitbox; 1] = [sandshot_sim.GpuHitbox {}]
+        Platform.vk_upload_frame_data(
+            e.ctx_h,
+            e.frame_index,
+            in_params,
+            0u64,
+            dummy_em,
+            0u64,
+            dummy_en,
+            0u64,
+            dummy_hb,
+            0u64,
+            ui_verts,
+            vc * 24u64,
+        )
+        for q in 1u32..8u32 {
+            Platform.vk_cmd_timestamp(e.ctx_h, cmd, e.frame_index, q, 0i32)
+        }
+    } else {
+        // Upload frame uniform & storage buffers
+        let params = in_params
+        params.sim_width = e.sim_w
+        params.sim_height = e.sim_h
+        params.fluid_width = e.fluid_w
+        params.fluid_height = e.fluid_h
+        params.frame_index = e.total_frames.to_u32()
+        let ec = if emitters.len() > MAX_EMITTERS { MAX_EMITTERS } else { emitters.len() }
+        let nc = if entities.len() > MAX_ENTITIES { MAX_ENTITIES } else { entities.len() }
+        let hc = if hitboxes.len() > MAX_HITBOXES { MAX_HITBOXES } else { hitboxes.len() }
+        params.emitter_count = ec.to_u32()
+        params.entity_count = nc.to_u32()
+        params.hitbox_count = hc.to_u32()
+        params.particle_count = pc_clamped.to_u32()
+        params.show_hitboxes = if tuning.show_hitboxes { 1u32 } else { 0u32 }
+        params.show_fluid_debug = if tuning.show_fluid_debug { 1u32 } else { 0u32 }
+        params.vorticity_strength = tuning.vorticity
+        params.fluid_dissipation = tuning.fluid_dissipation
+        params.dye_dissipation = tuning.dye_dissipation
+        params.fire_spread_rate = tuning.fire_spread
+        params.bloom_intensity = tuning.bloom_intensity
+        params.ambient_light = tuning.ambient_light
+
+        Platform.vk_upload_frame_data(
+            e.ctx_h,
+            e.frame_index,
+            params,
+            304u64,
+            emitters,
+            ec * 48u64,
+            entities,
+            nc * 32u64,
+            hitboxes,
+            hc * 16u64,
+            ui_verts,
+            vc * 24u64,
+        )
+
+        let fgx = div_ceil(e.fluid_w, 8u32)
+        let fgy = div_ceil(e.fluid_h, 8u32)
+        let sgx = div_ceil(e.sim_w, 8u32)
+        let sgy = div_ceil(e.sim_h, 8u32)
+
+        // Inline zero-stall JFA Obstacle SDF + lightmap refresh whenever boulders change
+        if refresh_obstacles_sdf {
+            Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_JFA_SDF, 0u32, 0u32, 0u32, params.entity_count, fgx, fgy, 1u32)
+            Platform.vk_cmd_compute_barrier(cmd)
+            let jpar: u32 = 0u32
+            let jstep: u32 = 128u32
+            while jstep >= 1u32 {
+                Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_JFA_SDF, jstep, jpar, 1u32, params.entity_count, fgx, fgy, 1u32)
+                Platform.vk_cmd_compute_barrier(cmd)
+                jpar ^= 1u32
+                jstep >>= 1u32
+            }
+            Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_JFA_SDF, 0u32, jpar, 2u32, params.entity_count, fgx, fgy, 1u32)
+            Platform.vk_cmd_compute_barrier(cmd)
+            Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_JFA_SDF, 0u32, 0u32, 3u32, params.entity_count, fgx, fgy, 1u32)
+            Platform.vk_cmd_compute_barrier(cmd)
+        }
+
+        if run_fluid_sand {
+            // === STAGE 1: Fluid Inject + Semi-Lagrangian Advect ===
+            Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_FLUID_INJECT, 0u32, e.dye_parity, e.sand_parity, 0u32, fgx, fgy, 1u32)
+            Platform.vk_cmd_compute_barrier(cmd)
+            Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_FLUID_ADVECT, 0u32, e.dye_parity, 0u32, 0u32, fgx, fgy, 1u32)
+            Platform.vk_cmd_compute_barrier(cmd)
+            e.dye_parity ^= 1u32
+            Platform.vk_cmd_timestamp(e.ctx_h, cmd, e.frame_index, 1u32, 1i32)
+
+            // === STAGE 2: Vorticity Confinement ===
+            Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_FLUID_VORTICITY, 0u32, 0u32, 0u32, 0u32, fgx, fgy, 1u32)
+            Platform.vk_cmd_compute_barrier(cmd)
+            Platform.vk_cmd_timestamp(e.ctx_h, cmd, e.frame_index, 2u32, 1i32)
+
+            // === STAGE 3: Divergence + r16f Shared-Mem Jacobi Pressure + Gradient Subtract ===
+            Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_FLUID_DIVERGENCE, 0u32, 0u32, 0u32, 0u32, fgx, fgy, 1u32)
+            Platform.vk_cmd_compute_barrier(cmd)
+
+            let pgx = div_ceil(e.fluid_w, 16u32)
+            let pgy = div_ceil(e.fluid_h, 16u32)
+            let pair_raw = ((tuning.pressure_iters + 2i32) / 4i32) * 2i32
+            let pair_dispatches = if pair_raw < 2i32 { 2i32 } else if pair_raw > 32i32 { 32i32 } else { pair_raw }
+            for iter in 0i32..pair_dispatches {
+                let iu = iter.to_u32()
+                Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_FLUID_PRESSURE, iu, iu & 1u32, 0u32, 0u32, pgx, pgy, 1u32)
+                Platform.vk_cmd_compute_barrier(cmd)
+            }
+
+            Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_FLUID_GRADIENT, 0u32, 0u32, 0u32, 0u32, fgx, fgy, 1u32)
+            Platform.vk_cmd_compute_barrier(cmd)
+            Platform.vk_cmd_timestamp(e.ctx_h, cmd, e.frame_index, 3u32, 1i32)
+
+            // === STAGE 4: Pixel-Sand Margolus 2x2 Cellular Automata ===
+            let block_w = div_ceil(e.sim_w + 1u32, 2u32)
+            let block_h = div_ceil(e.sim_h + 1u32, 2u32)
+            let mgx = div_ceil(block_w, 8u32)
+            let mgy = div_ceil(block_h, 8u32)
+            let passes = if tuning.sand_passes < 1i32 { 1i32 } else if tuning.sand_passes > 4i32 { 4i32 } else { tuning.sand_passes }
+            for p in 0i32..passes {
+                let apply_em = if p == 0i32 { 1u32 } else { 0u32 }
+                Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_SAND_CA, e.sand_step_counter, e.sand_parity, apply_em, passes.to_u32(), mgx, mgy, 1u32)
+                Platform.vk_cmd_compute_barrier(cmd)
+                e.sand_parity ^= 1u32
+                e.sand_step_counter += 1u32
+            }
+            Platform.vk_cmd_timestamp(e.ctx_h, cmd, e.frame_index, 4u32, 1i32)
+        } else {
+            for q in 1u32..5u32 {
+                Platform.vk_cmd_timestamp(e.ctx_h, cmd, e.frame_index, q, 0i32)
+            }
+        }
+
+        // === STAGE 5: 2.5D GPU Particles (Full Native FPS!) ===
+        let p_em_aux = if particle_emitter_count.to_u64() < ec { particle_emitter_count + 1u32 } else { 0u32 }
+        Platform.vk_cmd_clear_particle_overlay(e.ctx_h, cmd)
+        Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_PARTICLES, e.total_frames.to_u32(), e.sand_parity, p_em_aux, 0u32, div_ceil(params.particle_count, 256u32), 1u32, 1u32)
+        Platform.vk_cmd_compute_barrier(cmd)
+        Platform.vk_cmd_timestamp(e.ctx_h, cmd, e.frame_index, 5u32, 1i32)
+
+        // === STAGE 6: 2.5D HDR Composite + SDF Soft Shadows + Sprites ===
+        Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_COMPOSITE, e.total_frames.to_u32(), e.sand_parity, e.dye_parity, 0u32, sgx, sgy, 1u32)
+        Platform.vk_cmd_compute_barrier(cmd)
+        Platform.vk_cmd_timestamp(e.ctx_h, cmd, e.frame_index, 6u32, 1i32)
+
+        // === STAGE 7: Half-Res HDR Bloom + ACES Tone-Mapping ===
+        let bw = if e.sim_w / 2u32 > 1u32 { e.sim_w / 2u32 } else { 1u32 }
+        let bh = if e.sim_h / 2u32 > 1u32 { e.sim_h / 2u32 } else { 1u32 }
+        Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_BLOOM_H, 0u32, 0u32, 0u32, 0u32, div_ceil(bw, 8u32), div_ceil(bh, 8u32), 1u32)
+        Platform.vk_cmd_compute_barrier(cmd)
+        Platform.vk_cmd_dispatch(e.ctx_h, cmd, PIPE_BLOOM_V, 0u32, 0u32, 0u32, 0u32, sgx, sgy, 1u32)
+        Platform.vk_cmd_timestamp(e.ctx_h, cmd, e.frame_index, 7u32, 1i32)
+    }
+
+    // === STAGE 8: Blit Output -> Swapchain + Pure-Blood UI Overlay + Present ===
+    let pres_rc = Platform.vk_end_frame_blit_ui_present(
+        e.ctx_h,
+        e.frame_index,
+        swap_idx,
+        e.viewport.x,
+        e.viewport.y,
+        e.viewport.w,
+        e.viewport.h,
+        e.sim_w,
+        e.sim_h,
+        vc.to_u32(),
+        ui_logical_w,
+        ui_logical_h,
+    )
+    if pres_rc == 2i32 {
+        e.resize_pending = true
+    }
+
+    e.frame_index = (e.frame_index + 1u32) % FRAMES_IN_FLIGHT
+    e.total_frames += 1u64
+}
+
+priv fn dump_image_ppm(e: VulkanEngine, which: i32, path: str, flip_alpha_bg: bool) -> bool needs { Platform, std.sys.Fs } {
+    if !e.initialized || e.ctx_h == 0u64 {
+        return false
+    }
+    let sim_px = e.sim_w.to_u64() * e.sim_h.to_u64()
+    let sw_px = e.swap_w.to_u64() * e.swap_h.to_u64()
+    let req_px: u64 = if which == 2i32 {
+        1024u64 * 1024u64
+    } else if which == 1i32 {
+        if sw_px > sim_px { sw_px } else { sim_px }
+    } else {
+        sim_px
+    }
+    let max_px = (if req_px > 0u64 { req_px } else { 1280u64 * 720u64 }) * 4u64
+    let rgba_buf = Vec.filled<u8>(max_px, 0u8)
+    let w: u32 = 0u32
+    let h: u32 = 0u32
+    let is_bgra: i32 = 0i32
+    if Platform.vk_readback_image_rgba(e.ctx_h, which, mut rgba_buf, max_px.to_u32(), mut w, mut h, mut is_bgra) == 0i32 {
+        return false
+    }
+    let out = std.bytes.Bytes.with_capacity(32u64 + w.to_u64() * h.to_u64() * 3u64)
+    out.push_str("P6\n${w} ${h}\n255\n")
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    for y in 0u64..hu {
+        let sy = if flip_alpha_bg { hu - 1u64 - y } else { y }
+        for x in 0u64..wu {
+            let si = (sy * wu + x) * 4u64
+            let r0 = rgba_buf[si + (if is_bgra != 0i32 { 2u64 } else { 0u64 })]
+            let g0 = rgba_buf[si + 1u64]
+            let b0 = rgba_buf[si + (if is_bgra != 0i32 { 0u64 } else { 2u64 })]
+            if flip_alpha_bg {
+                let a = rgba_buf[si + 3u64].to_f32() / 255.0
+                out.push_byte((r0.to_f32() * a + 32.0 * (1.0 - a)).to_u8())
+                out.push_byte((g0.to_f32() * a + 44.0 * (1.0 - a)).to_u8())
+                out.push_byte((b0.to_f32() * a + 52.0 * (1.0 - a)).to_u8())
+            } else {
+                out.push_byte(r0)
+                out.push_byte(g0)
+                out.push_byte(b0)
+            }
+        }
+    }
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let ok = try {
+        std.sys.Fs.write(path, bytes)?
+        true
+    } catch { _ => false }
+    ok
+}
+
+pub fn VulkanEngine.dump_output_to_ppm(e: VulkanEngine, path: str) -> bool needs { Platform, std.sys.Fs } {
+    dump_image_ppm(e, 0i32, path, false)
+}
+
+pub fn VulkanEngine.dump_screen_to_ppm(e: VulkanEngine, path: str) -> bool needs { Platform, std.sys.Fs } {
+    dump_image_ppm(e, 1i32, path, false)
+}
+
+pub fn VulkanEngine.dump_sprite_atlas_to_ppm(e: VulkanEngine, path: str) -> bool needs { Platform, std.sys.Fs } {
+    dump_image_ppm(e, 2i32, path, true)
+}

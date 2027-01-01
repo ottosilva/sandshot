@@ -1,0 +1,807 @@
+namespace sandshot
+
+pub const MAX_UI_VERTS: u64 = 16384
+pub const UI_FONT_BAKE_PX: u32 = 22u32
+pub const TITLE_FONT_BAKE_PX: u32 = 44u32
+
+// Pack RGBA8 into u32 matching GLSL unpackUnorm4x8 (identical to IM_COL32)
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    r.to_u32() | (g.to_u32() << 8u32) | (b.to_u32() << 16u32) | (a.to_u32() << 24u32)
+}
+
+pub fn rgba_f(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    let rb = (std.f32.clamp(r, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+    let gb = (std.f32.clamp(g, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+    let bb = (std.f32.clamp(b, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+    let ab = (std.f32.clamp(a, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+    rgba(rb, gb, bb, ab)
+}
+
+pub fn with_alpha(col: u32, a: u8) -> u32 {
+    (col & 0x00FF_FFFFu32) | (a.to_u32() << 24u32)
+}
+
+pub fn mul_alpha(col: u32, scale: f32) -> u32 {
+    let a0 = ((col >> 24u32) & 0xFFu32).to_f32()
+    let a1 = std.f32.clamp(a0 * scale, 0.0, 255.0).to_u8()
+    with_alpha(col, a1)
+}
+
+pub fn lerp_col(a: u32, b: u32, t0: f32) -> u32 {
+    let t = std.f32.clamp(t0, 0.0, 1.0)
+    let r0 = (a & 0xFFu32).to_f32()
+    let g0 = ((a >> 8u32) & 0xFFu32).to_f32()
+    let b0 = ((a >> 16u32) & 0xFFu32).to_f32()
+    let a0 = ((a >> 24u32) & 0xFFu32).to_f32()
+    let r1 = (b & 0xFFu32).to_f32()
+    let g1 = ((b >> 8u32) & 0xFFu32).to_f32()
+    let b1 = ((b >> 16u32) & 0xFFu32).to_f32()
+    let a1 = ((b >> 24u32) & 0xFFu32).to_f32()
+    rgba(
+        (r0 + (r1 - r0) * t).to_u8(),
+        (g0 + (g1 - g0) * t).to_u8(),
+        (b0 + (b1 - b0) * t).to_u8(),
+        (a0 + (a1 - a0) * t).to_u8(),
+    )
+}
+
+pub struct FontAtlas {
+    pub ui_glyphs: [SandGlyph; 256] = [SandGlyph {}; 256]
+    pub title_glyphs: [SandGlyph; 256] = [SandGlyph {}; 256]
+    pub ui_px: f32 = 22.0
+    pub title_px: f32 = 44.0
+    pub ready: bool = false
+}
+
+pub struct UiInput {
+    pub mouse_x: f32 = 0.0
+    pub mouse_y: f32 = 0.0
+    pub left_down: bool = false
+    pub left_pressed: bool = false
+    pub left_released: bool = false
+    pub wheel_y: f32 = 0.0
+    pub typed_text: str = ""
+    pub backspace_pressed: bool = false
+    pub enter_pressed: bool = false
+    pub escape_pressed: bool = false
+
+    pub active_id: u32 = 0u32
+    pub hot_id: u32 = 0u32
+    pub prev_hot_id: u32 = 0u32
+    pub focused_input_id: u32 = 0u32
+
+    pub want_capture_mouse: bool = false
+    pub want_capture_keyboard: bool = false
+    pub sfx_hover: bool = false
+    pub sfx_click: bool = false
+}
+
+pub fn UiInput.begin_frame(mut inp: UiInput) {
+    inp.prev_hot_id = inp.hot_id
+    inp.hot_id = 0u32
+    inp.want_capture_mouse = false
+    inp.want_capture_keyboard = inp.focused_input_id != 0u32
+    inp.sfx_hover = false
+    inp.sfx_click = false
+    if !inp.left_down && !inp.left_released {
+        inp.active_id = 0u32
+    }
+}
+
+pub fn UiInput.end_frame(mut inp: UiInput) {
+    if inp.hot_id != 0u32 && inp.hot_id != inp.prev_hot_id {
+        inp.sfx_hover = true
+    }
+    if inp.left_released {
+        inp.active_id = 0u32
+    }
+    inp.left_pressed = false
+    inp.left_released = false
+    inp.wheel_y = 0.0
+    inp.typed_text = ""
+    inp.backspace_pressed = false
+    inp.enter_pressed = false
+    inp.escape_pressed = false
+}
+
+pub fn UiInput.hit(inp: UiInput, x: f32, y: f32, w: f32, h: f32) -> bool {
+    inp.mouse_x >= x && inp.mouse_x <= x + w && inp.mouse_y >= y && inp.mouse_y <= y + h
+}
+
+pub fn UiInput.claim_panel(mut inp: UiInput, x: f32, y: f32, w: f32, h: f32) {
+    if inp.hit(x, y, w, h) {
+        inp.want_capture_mouse = true
+    }
+}
+
+pub struct UiDraw {
+    pub verts: Vec<UiVertex> = []
+    pub screen_w: f32 = 1280.0
+    pub screen_h: f32 = 720.0
+    pub time: f32 = 0.0
+}
+
+pub fn UiDraw.new() -> UiDraw {
+    UiDraw {
+        verts: Vec.with_capacity<UiVertex>(4096)
+        screen_w: 1280.0
+        screen_h: 720.0
+        time: 0.0
+    }
+}
+
+pub fn UiDraw.begin(mut d: UiDraw, w: f32, h: f32, time: f32) {
+    d.verts.clear()
+    d.screen_w = std.f32.max(1.0, w)
+    d.screen_h = std.f32.max(1.0, h)
+    d.time = time
+}
+
+priv fn push_v(mut d: UiDraw, x: f32, y: f32, u: f32, v: f32, col: u32, mode: u32) {
+    if d.verts.len() < MAX_UI_VERTS {
+        d.verts.push(UiVertex { x: x, y: y, u: u, v: v, rgba: col, mode: mode })
+    }
+}
+
+pub fn UiDraw.tri(mut d: UiDraw, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, col: u32) {
+    if d.verts.len() + 3 > MAX_UI_VERTS || ((col >> 24u32) == 0u32) {
+        return
+    }
+    push_v(mut d, x0, y0, 0.0, 0.0, col, 0u32)
+    push_v(mut d, x1, y1, 0.0, 0.0, col, 0u32)
+    push_v(mut d, x2, y2, 0.0, 0.0, col, 0u32)
+}
+
+pub fn UiDraw.tri_cols(
+    mut d: UiDraw,
+    x0: f32, y0: f32, c0: u32,
+    x1: f32, y1: f32, c1: u32,
+    x2: f32, y2: f32, c2: u32,
+) {
+    if d.verts.len() + 3 > MAX_UI_VERTS {
+        return
+    }
+    push_v(mut d, x0, y0, 0.0, 0.0, c0, 0u32)
+    push_v(mut d, x1, y1, 0.0, 0.0, c1, 0u32)
+    push_v(mut d, x2, y2, 0.0, 0.0, c2, 0u32)
+}
+
+pub fn UiDraw.quad(mut d: UiDraw, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, col: u32) {
+    if d.verts.len() + 6 > MAX_UI_VERTS || ((col >> 24u32) == 0u32) {
+        return
+    }
+    push_v(mut d, x0, y0, 0.0, 0.0, col, 0u32)
+    push_v(mut d, x1, y1, 0.0, 0.0, col, 0u32)
+    push_v(mut d, x2, y2, 0.0, 0.0, col, 0u32)
+    push_v(mut d, x0, y0, 0.0, 0.0, col, 0u32)
+    push_v(mut d, x2, y2, 0.0, 0.0, col, 0u32)
+    push_v(mut d, x3, y3, 0.0, 0.0, col, 0u32)
+}
+
+pub fn UiDraw.rect_filled(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32, col: u32) {
+    d.quad(x, y, x + w, y, x + w, y + h, x, y + h, col)
+}
+
+pub fn UiDraw.rect_vgrad(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32, top_col: u32, bot_col: u32) {
+    if d.verts.len() + 6 > MAX_UI_VERTS {
+        return
+    }
+    push_v(mut d, x, y, 0.0, 0.0, top_col, 0u32)
+    push_v(mut d, x + w, y, 0.0, 0.0, top_col, 0u32)
+    push_v(mut d, x + w, y + h, 0.0, 0.0, bot_col, 0u32)
+    push_v(mut d, x, y, 0.0, 0.0, top_col, 0u32)
+    push_v(mut d, x + w, y + h, 0.0, 0.0, bot_col, 0u32)
+    push_v(mut d, x, y + h, 0.0, 0.0, bot_col, 0u32)
+}
+
+pub fn UiDraw.rect_hgrad(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32, left_col: u32, right_col: u32) {
+    if d.verts.len() + 6 > MAX_UI_VERTS {
+        return
+    }
+    push_v(mut d, x, y, 0.0, 0.0, left_col, 0u32)
+    push_v(mut d, x + w, y, 0.0, 0.0, right_col, 0u32)
+    push_v(mut d, x + w, y + h, 0.0, 0.0, right_col, 0u32)
+    push_v(mut d, x, y, 0.0, 0.0, left_col, 0u32)
+    push_v(mut d, x + w, y + h, 0.0, 0.0, right_col, 0u32)
+    push_v(mut d, x, y + h, 0.0, 0.0, left_col, 0u32)
+}
+
+pub fn UiDraw.rect_stroke(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32, col: u32, thick: f32) {
+    let t = std.f32.max(1.0, thick)
+    d.rect_filled(x, y, w, t, col)
+    d.rect_filled(x, y + h - t, w, t, col)
+    d.rect_filled(x, y + t, t, std.f32.max(0.0, h - t * 2.0), col)
+    d.rect_filled(x + w - t, y + t, t, std.f32.max(0.0, h - t * 2.0), col)
+}
+
+pub fn UiDraw.line(mut d: UiDraw, x0: f32, y0: f32, x1: f32, y1: f32, col: u32, thick: f32) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 0.001 {
+        return
+    }
+    let half = std.f32.max(0.5, thick * 0.5)
+    let nx = (-dy / len) * half
+    let ny = (dx / len) * half
+    d.quad(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, col)
+}
+
+pub fn UiDraw.chamfer_rect_filled(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32, cut0: f32, col: u32) {
+    let c = std.f32.min(cut0, std.f32.min(w * 0.45, h * 0.45))
+    if c <= 0.5 {
+        d.rect_filled(x, y, w, h, col)
+        return
+    }
+    let cx = x + w * 0.5
+    let cy = y + h * 0.5
+    let px: [f32; 8] = [x + c, x + w - c, x + w, x + w, x + w - c, x + c, x, x]
+    let py: [f32; 8] = [y, y, y + c, y + h - c, y + h, y + h, y + h - c, y + c]
+    for i in 0u64..8u64 {
+        let j = (i + 1u64) % 8u64
+        d.tri(cx, cy, px[i], py[i], px[j], py[j], col)
+    }
+}
+
+pub fn UiDraw.chamfer_rect_vgrad(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32, cut0: f32, top_col: u32, bot_col: u32) {
+    let c = std.f32.min(cut0, std.f32.min(w * 0.45, h * 0.45))
+    if c <= 0.5 {
+        d.rect_vgrad(x, y, w, h, top_col, bot_col)
+        return
+    }
+    let cx = x + w * 0.5
+    let cy = y + h * 0.5
+    let mid_col = lerp_col(top_col, bot_col, 0.5)
+    let tc = lerp_col(top_col, bot_col, c / std.f32.max(1.0, h))
+    let bc = lerp_col(top_col, bot_col, (h - c) / std.f32.max(1.0, h))
+    let px: [f32; 8] = [x + c, x + w - c, x + w, x + w, x + w - c, x + c, x, x]
+    let py: [f32; 8] = [y, y, y + c, y + h - c, y + h, y + h, y + h - c, y + c]
+    let pc: [u32; 8] = [top_col, top_col, tc, bc, bot_col, bot_col, bc, tc]
+    for i in 0u64..8u64 {
+        let j = (i + 1u64) % 8u64
+        d.tri_cols(cx, cy, mid_col, px[i], py[i], pc[i], px[j], py[j], pc[j])
+    }
+}
+
+pub fn UiDraw.chamfer_rect_stroke(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32, cut0: f32, col: u32, thick: f32) {
+    let c = std.f32.min(cut0, std.f32.min(w * 0.45, h * 0.45))
+    if c <= 0.5 {
+        d.rect_stroke(x, y, w, h, col, thick)
+        return
+    }
+    let px: [f32; 8] = [x + c, x + w - c, x + w, x + w, x + w - c, x + c, x, x]
+    let py: [f32; 8] = [y, y, y + c, y + h - c, y + h, y + h, y + h - c, y + c]
+    for i in 0u64..8u64 {
+        let j = (i + 1u64) % 8u64
+        d.line(px[i], py[i], px[j], py[j], col, thick)
+    }
+}
+
+pub fn UiDraw.circle_filled(mut d: UiDraw, cx: f32, cy: f32, r: f32, col: u32, segs: i32) {
+    let n = if segs < 6i32 { 6i32 } else { segs }
+    let step = std.f32.TAU / n.to_f32()
+    for i in 0i32..n {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1i32).to_f32() * step
+        d.tri(
+            cx, cy,
+            cx + std.f32.cos(a0) * r, cy + std.f32.sin(a0) * r,
+            cx + std.f32.cos(a1) * r, cy + std.f32.sin(a1) * r,
+            col,
+        )
+    }
+}
+
+pub fn UiDraw.circle_stroke(mut d: UiDraw, cx: f32, cy: f32, r: f32, col: u32, thick: f32, segs: i32) {
+    d.arc_stroke(cx, cy, r, 0.0, std.f32.TAU, col, thick, segs)
+}
+
+pub fn UiDraw.arc_stroke(mut d: UiDraw, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, col: u32, thick: f32, segs: i32) {
+    let n = if segs < 4i32 { 4i32 } else { segs }
+    let r_in = std.f32.max(0.0, r - thick * 0.5)
+    let r_out = r + thick * 0.5
+    let da = (a1 - a0) / n.to_f32()
+    for i in 0i32..n {
+        let t0 = a0 + i.to_f32() * da
+        let t1 = a0 + (i + 1i32).to_f32() * da
+        let c0 = std.f32.cos(t0)
+        let s0 = std.f32.sin(t0)
+        let c1 = std.f32.cos(t1)
+        let s1 = std.f32.sin(t1)
+        d.quad(
+            cx + c0 * r_in, cy + s0 * r_in,
+            cx + c0 * r_out, cy + s0 * r_out,
+            cx + c1 * r_out, cy + s1 * r_out,
+            cx + c1 * r_in, cy + s1 * r_in,
+            col,
+        )
+    }
+}
+
+pub fn UiDraw.sector_filled(mut d: UiDraw, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, col: u32, segs: i32) {
+    let n = if segs < 3i32 { 3i32 } else { segs }
+    let da = (a1 - a0) / n.to_f32()
+    for i in 0i32..n {
+        let t0 = a0 + i.to_f32() * da
+        let t1 = a0 + (i + 1i32).to_f32() * da
+        d.tri(
+            cx, cy,
+            cx + std.f32.cos(t0) * r, cy + std.f32.sin(t0) * r,
+            cx + std.f32.cos(t1) * r, cy + std.f32.sin(t1) * r,
+            col,
+        )
+    }
+}
+
+pub fn UiDraw.diamond_filled(mut d: UiDraw, cx: f32, cy: f32, rx: f32, ry: f32, col: u32) {
+    d.quad(cx, cy - ry, cx + rx, cy, cx, cy + ry, cx - rx, cy, col)
+}
+
+pub fn UiDraw.diamond_stroke(mut d: UiDraw, cx: f32, cy: f32, rx: f32, ry: f32, col: u32, thick: f32) {
+    d.line(cx, cy - ry, cx + rx, cy, col, thick)
+    d.line(cx + rx, cy, cx, cy + ry, col, thick)
+    d.line(cx, cy + ry, cx - rx, cy, col, thick)
+    d.line(cx - rx, cy, cx, cy - ry, col, thick)
+}
+
+pub fn UiDraw.soft_glow(mut d: UiDraw, cx: f32, cy: f32, r: f32, center_col: u32) {
+    let edge_col = with_alpha(center_col, 0u8)
+    let segs = 24i32
+    let step = std.f32.TAU / segs.to_f32()
+    for i in 0i32..segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1i32).to_f32() * step
+        d.tri_cols(
+            cx, cy, center_col,
+            cx + std.f32.cos(a0) * r, cy + std.f32.sin(a0) * r, edge_col,
+            cx + std.f32.cos(a1) * r, cy + std.f32.sin(a1) * r, edge_col,
+        )
+    }
+}
+
+// Parametric faceted ruby heart icon
+pub fn UiDraw.heart_filled(mut d: UiDraw, cx: f32, cy: f32, s: f32, col: u32) {
+    let px: [f32; 8] = [
+        cx,
+        cx + 0.50 * s,
+        cx + 0.96 * s,
+        cx + 0.80 * s,
+        cx,
+        cx - 0.80 * s,
+        cx - 0.96 * s,
+        cx - 0.50 * s,
+    ]
+    let py: [f32; 8] = [
+        cy - 0.34 * s,
+        cy - 0.86 * s,
+        cy - 0.42 * s,
+        cy + 0.24 * s,
+        cy + 0.98 * s,
+        cy + 0.24 * s,
+        cy - 0.42 * s,
+        cy - 0.86 * s,
+    ]
+    for i in 0u64..8u64 {
+        let j = (i + 1u64) % 8u64
+        d.tri(cx, cy, px[i], py[i], px[j], py[j], col)
+    }
+}
+
+pub fn UiDraw.heart_stroke(mut d: UiDraw, cx: f32, cy: f32, s: f32, col: u32, thick: f32) {
+    let px: [f32; 8] = [
+        cx,
+        cx + 0.50 * s,
+        cx + 0.96 * s,
+        cx + 0.80 * s,
+        cx,
+        cx - 0.80 * s,
+        cx - 0.96 * s,
+        cx - 0.50 * s,
+    ]
+    let py: [f32; 8] = [
+        cy - 0.34 * s,
+        cy - 0.86 * s,
+        cy - 0.42 * s,
+        cy + 0.24 * s,
+        cy + 0.98 * s,
+        cy + 0.24 * s,
+        cy - 0.42 * s,
+        cy - 0.86 * s,
+    ]
+    for i in 0u64..8u64 {
+        let j = (i + 1u64) % 8u64
+        d.line(px[i], py[i], px[j], py[j], col, thick)
+    }
+}
+
+// ============================================================================
+// UTF-8 -> Latin-1 Glyph Rendering (supports ASCII + Spanish accents & symbols)
+// ============================================================================
+
+priv fn decode_next_cp(s: str, idx: u64) -> (u32, u64) {
+    let n = s.len()
+    if idx >= n {
+        return (0u32, n)
+    }
+    let b0 = s.byte(idx)
+    if b0 < 0x80u8 {
+        return (b0.to_u32(), idx + 1u64)
+    }
+    if (b0 & 0xE0u8) == 0xC0u8 && idx + 1u64 < n {
+        let b1 = s.byte(idx + 1u64)
+        let cp = ((b0 & 0x1Fu8).to_u32() << 6u32) | (b1 & 0x3Fu8).to_u32()
+        return (cp, idx + 2u64)
+    }
+    if (b0 & 0xF0u8) == 0xE0u8 && idx + 2u64 < n {
+        let b1 = s.byte(idx + 1u64)
+        let b2 = s.byte(idx + 2u64)
+        let cp = ((b0 & 0x0Fu8).to_u32() << 12u32) | ((b1 & 0x3Fu8).to_u32() << 6u32) | (b2 & 0x3Fu8).to_u32()
+        // Map common punctuation (em-dash, en-dash, bullet) cleanly into our Latin-1 atlas
+        let mapped = match cp {
+            0x2013u32 | 0x2014u32 => 45u32
+            0x2022u32 => 183u32
+            _ => 63u32
+        }
+        return (mapped, idx + 3u64)
+    }
+    if (b0 & 0xF8u8) == 0xF0u8 && idx + 3u64 < n {
+        return (63u32, idx + 4u64)
+    }
+    (63u32, idx + 1u64)
+}
+
+priv fn lookup_glyph(fonts: FontAtlas, use_title: bool, cp0: u32) -> SandGlyph {
+    let cp = if cp0 >= 32u32 && cp0 < 256u32 { cp0 } else { 63u32 }
+    let g = if use_title { fonts.title_glyphs[cp.to_u64()] } else { fonts.ui_glyphs[cp.to_u64()] }
+    if g.valid != 0u32 {
+        return g
+    }
+    if use_title { fonts.title_glyphs[63] } else { fonts.ui_glyphs[63] }
+}
+
+pub fn text_width(fonts: FontAtlas, s: str, px: f32) -> f32 {
+    if !fonts.ready || s.is_empty() {
+        return s.len().to_f32() * px * 0.55
+    }
+    let use_title = px >= 26.0
+    let scale = px / (if use_title { fonts.title_px } else { fonts.ui_px })
+    let w: f32 = 0.0
+    let idx: u64 = 0u64
+    let n = s.len()
+    while idx < n {
+        let (cp, next_idx) = decode_next_cp(s, idx)
+        idx = next_idx
+        if cp >= 32u32 {
+            let g = lookup_glyph(fonts, use_title, cp)
+            w += g.xadvance * scale
+        }
+    }
+    w
+}
+
+pub fn UiDraw.text(mut d: UiDraw, fonts: FontAtlas, x: f32, y: f32, s: str, px: f32, col: u32) {
+    if !fonts.ready || s.is_empty() || ((col >> 24u32) == 0u32) {
+        return
+    }
+    let use_title = px >= 26.0
+    let scale = px / (if use_title { fonts.title_px } else { fonts.ui_px })
+    let pen_x = x
+    let baseline_y = y + px * 0.80
+    let idx: u64 = 0u64
+    let n = s.len()
+    while idx < n {
+        let (cp, next_idx) = decode_next_cp(s, idx)
+        idx = next_idx
+        if cp < 32u32 {
+            continue
+        }
+        let g = lookup_glyph(fonts, use_title, cp)
+        if g.w > 0.0 && g.h > 0.0 && d.verts.len() + 6 <= MAX_UI_VERTS {
+            let gx0 = pen_x + g.xoff * scale
+            let gy0 = baseline_y + g.yoff * scale
+            let gx1 = gx0 + g.w * scale
+            let gy1 = gy0 + g.h * scale
+            push_v(mut d, gx0, gy0, g.u0, g.v0, col, 1u32)
+            push_v(mut d, gx1, gy0, g.u1, g.v0, col, 1u32)
+            push_v(mut d, gx1, gy1, g.u1, g.v1, col, 1u32)
+            push_v(mut d, gx0, gy0, g.u0, g.v0, col, 1u32)
+            push_v(mut d, gx1, gy1, g.u1, g.v1, col, 1u32)
+            push_v(mut d, gx0, gy1, g.u0, g.v1, col, 1u32)
+        }
+        pen_x += g.xadvance * scale
+    }
+}
+
+pub fn UiDraw.text_outlined(mut d: UiDraw, fonts: FontAtlas, x: f32, y: f32, s: str, px: f32, col: u32, shadow_col: u32) {
+    let off = std.f32.max(1.0, px * 0.07)
+    d.text(fonts, x + off, y + off, s, px, shadow_col)
+    d.text(fonts, x - off * 0.5, y, s, px, mul_alpha(shadow_col, 0.7))
+    d.text(fonts, x, y, s, px, col)
+}
+
+pub fn UiDraw.text_centered(mut d: UiDraw, fonts: FontAtlas, cx: f32, cy: f32, s: str, px: f32, col: u32) {
+    let w = text_width(fonts, s, px)
+    d.text(fonts, cx - w * 0.5, cy - px * 0.5, s, px, col)
+}
+
+pub fn UiDraw.text_centered_outlined(mut d: UiDraw, fonts: FontAtlas, cx: f32, cy: f32, s: str, px: f32, col: u32, shadow_col: u32) {
+    let w = text_width(fonts, s, px)
+    d.text_outlined(fonts, cx - w * 0.5, cy - px * 0.5, s, px, col, shadow_col)
+}
+
+pub fn UiDraw.text_right(mut d: UiDraw, fonts: FontAtlas, rx: f32, y: f32, s: str, px: f32, col: u32) {
+    let w = text_width(fonts, s, px)
+    d.text(fonts, rx - w, y, s, px, col)
+}
+
+// ============================================================================
+// Pure-Blood Immediate-Mode Interactive Widgets (Zero ImGui!)
+// ============================================================================
+
+pub fn ui_button(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    id: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: str,
+    px: f32,
+    bg: u32,
+    bg_hov: u32,
+    border: u32,
+    text_col: u32,
+) -> bool {
+    let hovered = inp.hit(x, y, w, h)
+    if hovered {
+        inp.want_capture_mouse = true
+        inp.hot_id = id
+        if inp.left_pressed {
+            inp.active_id = id
+        }
+    }
+    let pressed = inp.active_id == id && inp.left_down
+    let clicked = hovered && inp.active_id == id && inp.left_released
+    if clicked {
+        inp.sfx_click = true
+    }
+
+    let fill = if pressed {
+        lerp_col(bg_hov, rgba(255u8, 255u8, 255u8, 255u8), 0.14)
+    } else if hovered {
+        bg_hov
+    } else {
+        bg
+    }
+    let brd = if hovered {
+        lerp_col(border, rgba(255u8, 240u8, 190u8, 255u8), 0.35)
+    } else {
+        border
+    }
+
+    let cut = std.f32.min(7.0, h * 0.24)
+    d.chamfer_rect_filled(x, y, w, h, cut, fill)
+    d.chamfer_rect_stroke(x, y, w, h, cut, brd, if hovered { 1.8 } else { 1.2 })
+    d.text_centered_outlined(fonts, x + w * 0.5, y + h * 0.5, label, px, text_col, rgba(6u8, 9u8, 14u8, 210u8))
+    clicked
+}
+
+pub fn ui_checkbox(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    id: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: str,
+    mut val: bool,
+) -> bool {
+    let hovered = inp.hit(x, y, w, h)
+    if hovered {
+        inp.want_capture_mouse = true
+        inp.hot_id = id
+        if inp.left_pressed {
+            inp.active_id = id
+        }
+    }
+    let clicked = hovered && inp.active_id == id && inp.left_released
+    if clicked {
+        val = !val
+        inp.sfx_click = true
+    }
+
+    let box_sz = std.f32.min(20.0, h - 4.0)
+    let bx = x + 2.0
+    let by = y + (h - box_sz) * 0.5
+    let bg = if hovered { rgba(44u8, 66u8, 96u8, 240u8) } else { rgba(24u8, 38u8, 58u8, 235u8) }
+    let brd = if val { rgba(235u8, 190u8, 72u8, 245u8) } else { rgba(110u8, 140u8, 178u8, 190u8) }
+    d.rect_filled(bx, by, box_sz, box_sz, bg)
+    d.rect_stroke(bx, by, box_sz, box_sz, brd, 1.5)
+    if val {
+        d.rect_filled(bx + 4.0, by + 4.0, box_sz - 8.0, box_sz - 8.0, rgba(245u8, 204u8, 86u8, 255u8))
+    }
+    d.text(fonts, bx + box_sz + 10.0, y + (h - 15.0) * 0.5, label, 15.0, rgba(238u8, 244u8, 252u8, 255u8))
+    clicked
+}
+
+pub fn ui_slider_f32(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    id: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: str,
+    mut val: f32,
+    lo: f32,
+    hi: f32,
+    show_pct: bool,
+) -> bool {
+    let hovered = inp.hit(x, y, w, h)
+    if hovered {
+        inp.want_capture_mouse = true
+        inp.hot_id = id
+        if inp.left_pressed {
+            inp.active_id = id
+            inp.sfx_click = true
+        }
+    }
+    let changed = false
+    if inp.active_id == id && inp.left_down {
+        inp.want_capture_mouse = true
+        let t = std.f32.clamp((inp.mouse_x - x) / std.f32.max(1.0, w), 0.0, 1.0)
+        let nv = lo + (hi - lo) * t
+        if std.f32.abs(nv - val) > 0.0005 {
+            val = nv
+            changed = true
+        }
+    }
+
+    let frac = std.f32.clamp((val - lo) / std.f32.max(0.0001, hi - lo), 0.0, 1.0)
+    let fill_w = w * frac
+    d.rect_filled(x, y, w, h, rgba(20u8, 30u8, 46u8, 235u8))
+    d.rect_hgrad(x, y, fill_w, h, rgba(168u8, 126u8, 42u8, 210u8), rgba(236u8, 194u8, 80u8, 235u8))
+    d.rect_stroke(x, y, w, h, if hovered || inp.active_id == id { rgba(242u8, 206u8, 102u8, 240u8) } else { rgba(96u8, 124u8, 160u8, 170u8) }, 1.2)
+    // Knob
+    let kx = x + fill_w
+    d.rect_filled(kx - 3.0, y - 1.0, 6.0, h + 2.0, rgba(255u8, 242u8, 196u8, 255u8))
+
+    let val_txt = if show_pct {
+        let pct = (val * 100.0 + 0.5).to_i32()
+        "${pct}%"
+    } else {
+        let tenths = (val * 100.0 + 0.5).to_i32()
+        let w_i = tenths / 100i32
+        let f_i = tenths % 100i32
+        let pad = if f_i < 10i32 { "0" } else { "" }
+        "${w_i}.${pad}${f_i}"
+    }
+    d.text_outlined(fonts, x + 8.0, y + (h - 14.0) * 0.5, label, 14.0, rgba(240u8, 245u8, 252u8, 255u8), rgba(8u8, 12u8, 18u8, 210u8))
+    d.text_right(fonts, x + w - 8.0, y + (h - 14.0) * 0.5, val_txt, 14.0, rgba(255u8, 246u8, 215u8, 255u8))
+    changed
+}
+
+pub fn ui_slider_i32(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    id: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: str,
+    mut val: i32,
+    lo: i32,
+    hi: i32,
+) -> bool {
+    let fv = val.to_f32()
+    let hovered = inp.hit(x, y, w, h)
+    if hovered {
+        inp.want_capture_mouse = true
+        inp.hot_id = id
+        if inp.left_pressed {
+            inp.active_id = id
+            inp.sfx_click = true
+        }
+    }
+    let changed = false
+    if inp.active_id == id && inp.left_down {
+        inp.want_capture_mouse = true
+        let t = std.f32.clamp((inp.mouse_x - x) / std.f32.max(1.0, w), 0.0, 1.0)
+        let nv = lo + (t * (hi - lo).to_f32() + 0.5).to_i32()
+        if nv != val {
+            val = nv
+            fv = nv.to_f32()
+            changed = true
+        }
+    }
+    let frac = std.f32.clamp((fv - lo.to_f32()) / std.f32.max(1.0, (hi - lo).to_f32()), 0.0, 1.0)
+    d.rect_filled(x, y, w, h, rgba(20u8, 30u8, 46u8, 235u8))
+    d.rect_hgrad(x, y, w * frac, h, rgba(64u8, 128u8, 178u8, 200u8), rgba(112u8, 206u8, 244u8, 230u8))
+    d.rect_stroke(x, y, w, h, if hovered { rgba(170u8, 224u8, 255u8, 230u8) } else { rgba(96u8, 124u8, 160u8, 170u8) }, 1.2)
+    d.text_outlined(fonts, x + 8.0, y + (h - 14.0) * 0.5, label, 14.0, rgba(240u8, 245u8, 252u8, 255u8), rgba(8u8, 12u8, 18u8, 210u8))
+    d.text_right(fonts, x + w - 8.0, y + (h - 14.0) * 0.5, "${val}", 14.0, rgba(248u8, 250u8, 255u8, 255u8))
+    changed
+}
+
+pub fn ui_text_input(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    id: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    mut text: str,
+    max_chars: u64,
+    placeholder: str,
+    auto_focus: bool,
+) -> bool {
+    if auto_focus {
+        inp.focused_input_id = id
+    }
+    let hovered = inp.hit(x, y, w, h)
+    if hovered {
+        inp.want_capture_mouse = true
+        inp.hot_id = id
+        if inp.left_pressed {
+            inp.focused_input_id = id
+            inp.sfx_click = true
+        }
+    } else if inp.left_pressed && inp.focused_input_id == id {
+        inp.focused_input_id = 0u32
+    }
+
+    let focused = inp.focused_input_id == id
+    let submitted = false
+    if focused {
+        inp.want_capture_keyboard = true
+        if !inp.typed_text.is_empty() {
+            for i in 0u64..inp.typed_text.len() {
+                let b = inp.typed_text.byte(i)
+                if b >= 32u8 && b < 127u8 && text.len() < max_chars {
+                    let s_ch = std.text.from_utf8_slice([b]) catch { _ => "" }
+                    text.push(s_ch)
+                }
+            }
+        }
+        if inp.backspace_pressed && !text.is_empty() {
+            let cut = text.floor_char_boundary(text.len() - 1u64)
+            text = text[0u64..cut].clone()
+        }
+        if inp.enter_pressed {
+            submitted = true
+        }
+        if inp.escape_pressed {
+            inp.focused_input_id = 0u32
+        }
+    }
+
+    d.rect_filled(x, y, w, h, rgba(14u8, 22u8, 34u8, 245u8))
+    let brd = if focused { rgba(246u8, 206u8, 86u8, 255u8) } else { rgba(112u8, 138u8, 174u8, 195u8) }
+    d.rect_stroke(x, y, w, h, brd, if focused { 1.8 } else { 1.2 })
+
+    let ty = y + (h - 16.0) * 0.5
+    if text.is_empty() {
+        d.text(fonts, x + 10.0, ty, placeholder, 15.0, rgba(130u8, 148u8, 172u8, 190u8))
+    } else {
+        d.text(fonts, x + 10.0, ty, text, 16.0, rgba(246u8, 250u8, 255u8, 255u8))
+    }
+
+    if focused {
+        let blink = std.f32.sin(d.time * 7.5) > -0.1
+        if blink {
+            let cx = x + 11.0 + text_width(fonts, text, 16.0)
+            d.rect_filled(cx, y + 6.0, 2.0, h - 12.0, rgba(250u8, 214u8, 96u8, 255u8))
+        }
+    }
+    submitted
+}

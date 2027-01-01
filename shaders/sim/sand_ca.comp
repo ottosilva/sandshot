@@ -467,7 +467,8 @@ void main() {
 
     // Frame-rate AND pass-count independent timing so 60..240+ FPS & 1..4 Margolus passes match Web 1:1!
     float passCount = float(max(pc.aux1, 1u));
-    float dtPerPass = uParams.dt / passCount;
+    float effSimDt = (uParams.simDt > 0.0001) ? uParams.simDt : uParams.dt;
+    float dtPerPass = effSimDt / passCount;
     float dtScale = clamp(dtPerPass * 60.0, 0.05, 2.0);
 
     vec2 fuv = (vec2(p) + 1.0) / vec2(dim);

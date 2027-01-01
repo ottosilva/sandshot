@@ -262,7 +262,7 @@ export class ModalManager {
       <div class="sanctuary-modal modal-md">
         <div class="modal-top-bar"></div>
         <h1 class="brand-title">SANDSHOT</h1>
-        <div class="brand-sub">2.5D PIXEL-VOXEL ARENA · WEBGL2</div>
+        <div class="brand-sub">2.5D PIXEL-VOXEL ARENA · BLOOD WASM + WEBGL2</div>
         <div class="divider"></div>
         <div class="section-heading">INGRESA TU ALIAS</div>
         <p class="center-note">Se guardará para tus puntajes en el Top 10.<br/>Podrás cambiarlo luego si juega otra persona.</p>
@@ -303,7 +303,7 @@ export class ModalManager {
       <div class="sanctuary-modal modal-md">
         <div class="modal-top-bar"></div>
         <h1 class="brand-title">SANDSHOT</h1>
-        <div class="brand-sub">2.5D PIXEL-VOXEL ARENA · WEBGL2</div>
+        <div class="brand-sub">2.5D PIXEL-VOXEL ARENA · BLOOD WASM + WEBGL2</div>
         <div class="divider"></div>
         ${this.renderInlineAliasHtml(st, false)}
         <div class="divider"></div>

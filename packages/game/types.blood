@@ -1,0 +1,1066 @@
+namespace sandshot_game
+
+pub fn version() -> u32 {
+    1u32
+}
+
+/// 2D arena vector (logical 960x540 coordinates).
+@derive(Copy)
+pub struct Vec2 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+pub fn vec2(x: f32, y: f32) -> Vec2 {
+    Vec2 { x, y }
+}
+
+pub fn Vec2.add(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x + b.x, y: a.y + b.y }
+}
+
+pub fn Vec2.sub(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x - b.x, y: a.y - b.y }
+}
+
+pub fn Vec2.scale(v: Vec2, s: f32) -> Vec2 {
+    Vec2 { x: v.x * s, y: v.y * s }
+}
+
+pub fn Vec2.neg(v: Vec2) -> Vec2 {
+    Vec2 { x: -v.x, y: -v.y }
+}
+
+pub fn Vec2.dot(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+
+pub fn Vec2.len_sq(v: Vec2) -> f32 {
+    v.x * v.x + v.y * v.y
+}
+
+pub fn Vec2.len(v: Vec2) -> f32 {
+    std.f32.sqrt(v.len_sq())
+}
+
+pub fn safe_normalize(v: Vec2, fallback: Vec2) -> Vec2 {
+    let lsq = v.len_sq()
+    if lsq < 1.0e-8 {
+        return fallback
+    }
+    let inv = 1.0 / std.f32.sqrt(lsq)
+    Vec2 { x: v.x * inv, y: v.y * inv }
+}
+
+pub fn rotate_vec(v: Vec2, rad: f32) -> Vec2 {
+    let sc = std.f32.sin_cos(rad)
+    let s = sc.0
+    let c = sc.1
+    Vec2 { x: v.x * c - v.y * s, y: v.x * s + v.y * c }
+}
+
+pub fn segment_circle_hit(a: Vec2, b: Vec2, c: Vec2, radius: f32) -> bool {
+    let ab = b.sub(a)
+    let ab_len_sq = ab.len_sq()
+    let t: f32 = if ab_len_sq > 1.0e-6 {
+        std.f32.clamp(c.sub(a).dot(ab) / ab_len_sq, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let closest = a.add(ab.scale(t))
+    let d = c.sub(closest)
+    d.len_sq() <= radius * radius
+}
+
+pub fn sd_segment_cpu(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let pa = p.sub(a)
+    let ba = b.sub(a)
+    let denom = std.f32.max(ba.len_sq(), 1.0e-6)
+    let h = std.f32.clamp(pa.dot(ba) / denom, 0.0, 1.0)
+    pa.sub(ba.scale(h)).len()
+}
+
+pub fn eval_water_sdf_cpu(a: Vec2) -> f32 {
+    let p_top = Vec2 { x: (a.x - 268.0) / 62.0, y: (a.y - 96.0) / 30.0 }
+    let d_top = (p_top.len() - 1.0) * 32.0
+
+    let d_s0 = sd_segment_cpu(a, vec2(298.0, 102.0), vec2(430.0, 120.0)) - 13.0
+    let d_s1 = sd_segment_cpu(a, vec2(430.0, 120.0), vec2(576.0, 152.0)) - 12.0
+    let d_s2 = sd_segment_cpu(a, vec2(576.0, 152.0), vec2(648.0, 242.0)) - 11.5
+    let d_s3 = sd_segment_cpu(a, vec2(648.0, 242.0), vec2(636.0, 344.0)) - 12.0
+    let d_s4 = sd_segment_cpu(a, vec2(636.0, 344.0), vec2(666.0, 376.0)) - 13.5
+
+    let p_bot = Vec2 { x: (a.x - 692.0) / 74.0, y: (a.y - 404.0) / 36.0 }
+    let d_bot = (p_bot.len() - 1.0) * 38.0
+
+    let d0 = std.f32.min(d_top, d_bot)
+    let d1 = std.f32.min(d_s0, d_s1)
+    let d2 = std.f32.min(d_s2, std.f32.min(d_s3, d_s4))
+    std.f32.min(d0, std.f32.min(d1, d2))
+}
+
+@derive(Copy, Eq)
+pub enum GameMode {
+    Classic
+    ElectroCoop
+}
+
+pub fn GameMode.to_u32(m: GameMode) -> u32 {
+    match m {
+        .Classic => 0u32
+        .ElectroCoop => 1u32
+    }
+}
+
+pub fn game_mode_from_i32(v: i32) -> GameMode {
+    if v == 1i32 { GameMode.ElectroCoop } else { GameMode.Classic }
+}
+
+pub fn game_mode_label(m: GameMode) -> str {
+    match m {
+        .Classic => "Clásico"
+        .ElectroCoop => "Cortocircuito"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Difficulty {
+    Easy
+    Medium
+    Hard
+    Hardcore
+}
+
+pub const DIFFICULTY_COUNT: i32 = 4i32
+
+pub fn Difficulty.to_i32(d: Difficulty) -> i32 {
+    match d {
+        .Easy => 0i32
+        .Medium => 1i32
+        .Hard => 2i32
+        .Hardcore => 3i32
+    }
+}
+
+pub fn difficulty_from_i32(v: i32) -> Difficulty {
+    match v {
+        0i32 => Difficulty.Easy
+        1i32 => Difficulty.Medium
+        2i32 => Difficulty.Hard
+        3i32 => Difficulty.Hardcore
+        _ => Difficulty.Medium
+    }
+}
+
+pub fn difficulty_label(d: Difficulty) -> str {
+    match d {
+        .Easy => "Facil"
+        .Medium => "Medio"
+        .Hard => "Dificil"
+        .Hardcore => "Hardcore"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SkillKind {
+    FireballQ
+    FlashE
+    FlashF
+    ChaosR
+}
+
+pub fn SkillKind.to_u32(k: SkillKind) -> u32 {
+    match k {
+        .FireballQ => 0u32
+        .FlashE => 1u32
+        .FlashF => 2u32
+        .ChaosR => 3u32
+    }
+}
+
+@derive(Copy, Eq)
+pub enum VisualEventKind {
+    Footstep
+    FireballTrail
+    VolleyTrail
+    FireballExplode
+    VolleyHit
+    NpcDeath
+    FlashOrigin
+    FlashDest
+    RockHit
+    PlayerHit
+    ChaosExplosion
+    RockDestroy
+    RockSpawn
+    HeartSpawn
+    HeartPickup
+    ReviveExplosion
+    RicochetTrail
+    LolFlash
+    WaterEvaporate
+    RainFall
+    ShortCircuitBlast
+    WaterWaveTrail
+    PickupTreasure
+    PickupAttack
+    PickupControl
+    PickupTempo
+    BossSpawn
+    BossImpact
+    CastigoSmite
+    BossDeath
+    BossSafeRevive
+}
+
+pub fn VisualEventKind.to_u32(k: VisualEventKind) -> u32 {
+    match k {
+        .Footstep => 0u32
+        .FireballTrail => 1u32
+        .VolleyTrail => 2u32
+        .FireballExplode => 3u32
+        .VolleyHit => 4u32
+        .NpcDeath => 5u32
+        .FlashOrigin => 6u32
+        .FlashDest => 7u32
+        .RockHit => 8u32
+        .PlayerHit => 9u32
+        .ChaosExplosion => 10u32
+        .RockDestroy => 11u32
+        .RockSpawn => 12u32
+        .HeartSpawn => 13u32
+        .HeartPickup => 14u32
+        .ReviveExplosion => 15u32
+        .RicochetTrail => 16u32
+        .LolFlash => 17u32
+        .WaterEvaporate => 18u32
+        .RainFall => 19u32
+        .ShortCircuitBlast => 20u32
+        .WaterWaveTrail => 21u32
+        .PickupTreasure => 22u32
+        .PickupAttack => 23u32
+        .PickupControl => 24u32
+        .PickupTempo => 25u32
+        .BossSpawn => 26u32
+        .BossImpact => 27u32
+        .CastigoSmite => 28u32
+        .BossDeath => 29u32
+        .BossSafeRevive => 30u32
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AudioCueKind {
+    // Q Core, Unified Impact & Streak Escalation
+    CastQ
+    CastRainQ
+    QHitmarker
+    QCollateral
+    FireballImpact
+    NpcDeath
+    DeathClimaxPop
+    ShortCircuitBlast
+    RicochetQ
+    TripleQFan
+    StreakMilestone
+    StreakOverdriveX2
+    StreakBroken
+
+    // E, F, R & Combat Rhythm
+    CastEOrigin
+    CastEDest
+    CastF
+    NearMissDodge
+    CastR
+    CastStormR
+    WaterSteam
+    UltWipeChoir
+
+    // Cooldowns & Tactile Feedback
+    CooldownDeny
+    SkillReadyE
+    SkillReadyF
+    SkillReadyR
+
+    // Rewards, Pickups & Survival
+    CoinStep
+    CoinArcJackpot
+    PickupSpawn
+    PickupTreasure
+    PickupAttack
+    PickupControl
+    PickupTempo
+    BuffExpire
+    ShieldBreak
+    HeartSpawn
+    HeartPickup
+    ReviveExplosion
+
+    // Boss Encounters & Castigo [F]
+    BossSpawn
+    BossTelegraph
+    BossAttack
+    BossBarrierClang
+    CastigoSmite
+    BossDefeated
+
+    // Movement, Environment & UI
+    MoveClick
+    StopBrake
+    WaterStep
+    PlayerDefeated
+    UiHover
+    UiClick
+    ScoreTallyTick
+    NewRecordFanfare
+}
+
+pub const AUDIO_CUE_COUNT: u64 = 51
+
+pub fn AudioCueKind.to_u64(k: AudioCueKind) -> u64 {
+    match k {
+        .CastQ => 0
+        .CastRainQ => 1
+        .QHitmarker => 2
+        .QCollateral => 3
+        .FireballImpact => 4
+        .NpcDeath => 5
+        .DeathClimaxPop => 6
+        .ShortCircuitBlast => 7
+        .RicochetQ => 8
+        .TripleQFan => 9
+        .StreakMilestone => 10
+        .StreakOverdriveX2 => 11
+        .StreakBroken => 12
+        .CastEOrigin => 13
+        .CastEDest => 14
+        .CastF => 15
+        .NearMissDodge => 16
+        .CastR => 17
+        .CastStormR => 18
+        .WaterSteam => 19
+        .UltWipeChoir => 20
+        .CooldownDeny => 21
+        .SkillReadyE => 22
+        .SkillReadyF => 23
+        .SkillReadyR => 24
+        .CoinStep => 25
+        .CoinArcJackpot => 26
+        .PickupSpawn => 27
+        .PickupTreasure => 28
+        .PickupAttack => 29
+        .PickupControl => 30
+        .PickupTempo => 31
+        .BuffExpire => 32
+        .ShieldBreak => 33
+        .HeartSpawn => 34
+        .HeartPickup => 35
+        .ReviveExplosion => 36
+        .BossSpawn => 37
+        .BossTelegraph => 38
+        .BossAttack => 39
+        .BossBarrierClang => 40
+        .CastigoSmite => 41
+        .BossDefeated => 42
+        .MoveClick => 43
+        .StopBrake => 44
+        .WaterStep => 45
+        .PlayerDefeated => 46
+        .UiHover => 47
+        .UiClick => 48
+        .ScoreTallyTick => 49
+        .NewRecordFanfare => 50
+    }
+}
+
+pub const AUDIO_FLAG_OVERDRIVE_X2: u8 = 1u8
+pub const AUDIO_FLAG_RAPID_Q: u8 = 2u8
+pub const AUDIO_FLAG_STEREO_WIDE: u8 = 4u8
+pub const AUDIO_FLAG_ELECTRO_MODE: u8 = 8u8
+
+@derive(Copy)
+pub struct AudioCue {
+    pub kind: AudioCueKind = AudioCueKind.CastQ
+    pub pos: Vec2 = Vec2 {}
+    pub gain: f32 = 1.0
+    pub pitch_scale: f32 = 1.0
+    pub step_index: i16 = 0i16
+    pub flags: u8 = 0u8
+}
+
+@derive(Copy, Eq)
+pub enum HudNoticeKind {
+    KillScore
+    StreakX2Activated
+    StreakBroken
+    HeartSpawned
+    HeartCollected
+    ReviveTriggered
+    PickupGrabbed
+    BossSpawned
+    BossPhase2
+    BossExecuteReady
+    BossDefeated
+    BossSafeRevive
+    CastigoFeedback
+}
+
+pub fn HudNoticeKind.to_u32(k: HudNoticeKind) -> u32 {
+    match k {
+        .KillScore => 0u32
+        .StreakX2Activated => 1u32
+        .StreakBroken => 2u32
+        .HeartSpawned => 3u32
+        .HeartCollected => 4u32
+        .ReviveTriggered => 5u32
+        .PickupGrabbed => 6u32
+        .BossSpawned => 7u32
+        .BossPhase2 => 8u32
+        .BossExecuteReady => 9u32
+        .BossDefeated => 10u32
+        .BossSafeRevive => 11u32
+        .CastigoFeedback => 12u32
+    }
+}
+
+@derive(Copy, Eq)
+pub enum GamePhase {
+    Early
+    Mid
+    Late
+}
+
+pub fn GamePhase.to_u32(p: GamePhase) -> u32 {
+    match p {
+        .Early => 0u32
+        .Mid => 1u32
+        .Late => 2u32
+    }
+}
+
+pub fn game_phase_label(ph: GamePhase) -> str {
+    match ph {
+        .Early => "EARLY (Tesoro / Puntos)"
+        .Mid => "MID (Mixto + Control)"
+        .Late => "LATE (Combate Pesado)"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PickupGroup {
+    Treasure
+    Attack
+    Control
+    Tempo
+}
+
+pub fn PickupGroup.to_u64(g: PickupGroup) -> u64 {
+    match g {
+        .Treasure => 0
+        .Attack => 1
+        .Control => 2
+        .Tempo => 3
+    }
+}
+
+pub fn pickup_group_from_u32(v: u32) -> PickupGroup {
+    match v {
+        0u32 => PickupGroup.Treasure
+        1u32 => PickupGroup.Attack
+        2u32 => PickupGroup.Control
+        _ => PickupGroup.Tempo
+    }
+}
+
+pub fn pickup_group_label(g: PickupGroup) -> str {
+    match g {
+        .Treasure => "TESORO"
+        .Attack => "ATAQUE"
+        .Control => "CONTROL"
+        .Tempo => "TEMPO"
+    }
+}
+
+pub struct HudNotice {
+    pub kind: HudNoticeKind = HudNoticeKind.KillScore
+    pub world_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub value: u32 = 0u32
+    pub bonus: bool = false
+    pub title: str = ""
+    pub detail: str = ""
+    pub group: PickupGroup = PickupGroup.Treasure
+    pub is_major_burst: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum PickupKind {
+    None
+    GoldCoins
+    GoldJackpot
+    BounceQ
+    RapidQ
+    TripleQ
+    ExplosiveKills
+    SlowMinions
+    ArcaneShield
+    ResetCooldowns
+    SpeedHaste
+}
+
+pub const PICKUP_KIND_COUNT: u64 = 11
+
+pub fn PickupKind.to_u64(k: PickupKind) -> u64 {
+    match k {
+        .None => 0
+        .GoldCoins => 1
+        .GoldJackpot => 2
+        .BounceQ => 3
+        .RapidQ => 4
+        .TripleQ => 5
+        .ExplosiveKills => 6
+        .SlowMinions => 7
+        .ArcaneShield => 8
+        .ResetCooldowns => 9
+        .SpeedHaste => 10
+    }
+}
+
+pub fn pickup_kind_from_u32(v: u32) -> PickupKind {
+    match v {
+        1u32 => PickupKind.GoldCoins
+        2u32 => PickupKind.GoldJackpot
+        3u32 => PickupKind.BounceQ
+        4u32 => PickupKind.RapidQ
+        5u32 => PickupKind.TripleQ
+        6u32 => PickupKind.ExplosiveKills
+        7u32 => PickupKind.SlowMinions
+        8u32 => PickupKind.ArcaneShield
+        9u32 => PickupKind.ResetCooldowns
+        10u32 => PickupKind.SpeedHaste
+        _ => PickupKind.None
+    }
+}
+
+pub struct PickupMeta {
+    pub kind: PickupKind
+    pub group: PickupGroup
+    pub base_points: u32
+    pub short_tag: str
+    pub name: str
+    pub desc: str
+}
+
+pub fn pickup_meta(k: PickupKind) -> Option<PickupMeta> {
+    match k {
+        .GoldCoins => .Some(PickupMeta {
+            kind: .GoldCoins
+            group: .Treasure
+            base_points: 5u32
+            short_tag: "MONEDA"
+            name: "Orbes Dorados (x5)"
+            desc: "Arco de 5 orbes: +5 pts y +3 Corazon c/u (+25 pts y +10 Corazon al juntarlos)."
+        })
+        .GoldJackpot => .Some(PickupMeta {
+            kind: .GoldJackpot
+            group: .Treasure
+            base_points: 30u32
+            short_tag: "TESORO +30"
+            name: "Estrella de Tesoro"
+            desc: "+30 puntos extra y +15 al progreso de Vida Extra al instante."
+        })
+        .BounceQ => .Some(PickupMeta {
+            kind: .BounceQ
+            group: .Attack
+            base_points: 12u32
+            short_tag: "Q REBOTE"
+            name: "Q con Rebote (10s)"
+            desc: "+12 pts · Cada Q rebota al enemigo mas cercano (hasta 2 rebotes)."
+        })
+        .RapidQ => .Some(PickupMeta {
+            kind: .RapidQ
+            group: .Attack
+            base_points: 12u32
+            short_tag: "FRENESI Q"
+            name: "Frenesi de Q (8s)"
+            desc: "+12 pts · Cooldown de Q a la mitad (0.25s) durante 8s."
+        })
+        .TripleQ => .Some(PickupMeta {
+            kind: .TripleQ
+            group: .Attack
+            base_points: 15u32
+            short_tag: "TRIPLE Q"
+            name: "Triple Q Abanico (8s)"
+            desc: "+15 pts · Cada Q dispara 3 proyectiles en abanico (la racha sigue si acierta cualquiera)."
+        })
+        .ExplosiveKills => .Some(PickupMeta {
+            kind: .ExplosiveKills
+            group: .Attack
+            base_points: 15u32
+            short_tag: "EXPLOSIVO"
+            name: "Bajas Explosivas (10s)"
+            desc: "+15 pts · Cada baja detona en area (r82u) matando cercanos, sin danarte."
+        })
+        .SlowMinions => .Some(PickupMeta {
+            kind: .SlowMinions
+            group: .Control
+            base_points: 15u32
+            short_tag: "ESCARCHA"
+            name: "Escarcha (Lentos 8s)"
+            desc: "+15 pts · Todos los enemigos van 45% mas lentos durante 8s."
+        })
+        .ArcaneShield => .Some(PickupMeta {
+            kind: .ArcaneShield
+            group: .Control
+            base_points: 15u32
+            short_tag: "ESCUDO"
+            name: "Escudo Arcano"
+            desc: "+15 pts · Absorbe 1 impacto letal y despeja enemigos cercanos."
+        })
+        .ResetCooldowns => .Some(PickupMeta {
+            kind: .ResetCooldowns
+            group: .Tempo
+            base_points: 20u32
+            short_tag: "RESET ALL"
+            name: "Reset Total (Q/E/F/R)"
+            desc: "+20 pts · Reinicia Q, E, F y la ULTI R a 0.0s al instante."
+        })
+        .SpeedHaste => .Some(PickupMeta {
+            kind: .SpeedHaste
+            group: .Tempo
+            base_points: 15u32
+            short_tag: "PRISA"
+            name: "Prisa +35% Vel. (8s)"
+            desc: "+15 pts · +35% velocidad de movimiento durante 8s."
+        })
+        .None => .None
+    }
+}
+
+pub fn all_pickup_kinds() -> [PickupKind; 10] {
+    [
+        PickupKind.GoldCoins,
+        PickupKind.GoldJackpot,
+        PickupKind.BounceQ,
+        PickupKind.RapidQ,
+        PickupKind.TripleQ,
+        PickupKind.ExplosiveKills,
+        PickupKind.SlowMinions,
+        PickupKind.ArcaneShield,
+        PickupKind.ResetCooldowns,
+        PickupKind.SpeedHaste,
+    ]
+}
+
+@derive(Copy)
+pub struct FloorPickup {
+    pub id: u32 = 0u32
+    pub kind: PickupKind = PickupKind.GoldCoins
+    pub pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub radius: f32 = 24.0
+    pub age: f32 = 0.0
+    pub max_life: f32 = 18.0
+    pub group_id: u32 = 0u32
+}
+
+@derive(Copy)
+pub struct PickupBurst {
+    pub id: u32 = 0u32
+    pub pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub group: PickupGroup = PickupGroup.Treasure
+    pub age: f32 = 0.0
+    pub duration: f32 = 0.38
+    pub scale: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct ActiveBuffs {
+    pub slow_minions_timer: f32 = 0.0
+    pub bounce_q_timer: f32 = 0.0
+    pub rapid_q_timer: f32 = 0.0
+    pub triple_q_timer: f32 = 0.0
+    pub speed_haste_timer: f32 = 0.0
+    pub explosive_kills_timer: f32 = 0.0
+    pub has_shield: bool = false
+    pub shield_timer: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct PickupStats {
+    pub spawned: u32 = 0u32
+    pub picked: u32 = 0u32
+    pub bonus_kills: u32 = 0u32
+}
+
+@derive(Copy)
+pub struct FinalScoreBreakdown {
+    pub kills: u32 = 0u32
+    pub combat_score: u32 = 0u32
+    pub best_streak: u32 = 0u32
+    pub streak_bonus: u32 = 0u32
+    pub distance_km: f32 = 0.0
+    pub active_move_ratio: f32 = 0.0
+    pub mobility_multiplier: f32 = 1.0
+    pub final_score: u32 = 0u32
+}
+
+@derive(Copy)
+pub struct RockObstacle {
+    pub id: u32 = 0u32
+    pub pos: Vec2 = Vec2 {}
+    pub radius: f32 = 22.0
+    pub hp: i32 = 5i32
+    pub max_hp: i32 = 5i32
+    pub hit_flash: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct ArenaConfig {
+    pub width: f32 = 960.0
+    pub height: f32 = 540.0
+    pub border_margin: f32 = 28.0
+
+    pub player_speed: f32 = 225.0
+    pub player_radius: f32 = 13.5
+
+    pub q_cooldown: f32 = 0.50
+    pub q_speed: f32 = 680.0
+    pub q_radius: f32 = 10.5
+    pub q_range: f32 = 700.0
+    pub q_splash_radius: f32 = 26.0
+
+    pub short_circuit_arc_radius: f32 = 78.0
+
+    pub e_cooldown: f32 = 4.00
+    pub e_max_range: f32 = 180.0
+    pub e_invuln_duration: f32 = 0.15
+
+    pub f_cooldown: f32 = 9.00
+    pub f_max_range: f32 = 210.0
+    pub f_invuln_duration: f32 = 0.15
+
+    pub r_cooldown: f32 = 30.0
+    pub r_blast_radius: f32 = 265.0
+    pub r_invuln_duration: f32 = 0.28
+
+    pub heart_kills_interval: u32 = 100u32
+    pub heart_pickup_radius: f32 = 28.0
+
+    pub skillshot_streak_threshold: u32 = 25u32
+    pub units_per_km: f32 = 4000.0
+    pub water_npc_slow_mult: f32 = 0.72
+
+    pub npc_base_speed: f32 = 84.0
+    pub npc_max_speed: f32 = 144.0
+    pub npc_radius: f32 = 13.5
+    pub base_spawn_interval: f32 = 1.95
+    pub min_spawn_interval: f32 = 0.82
+    pub npc_min_spawn_dist: f32 = 385.0
+    pub npc_spawn_offscreen: f32 = 24.0
+    pub pair_chance: f32 = 0.14
+    pub max_active_npcs: i32 = 12i32
+    pub spawn_ramp_mult: f32 = 1.0
+
+    pub boss_trigger_hearts: i32 = 5i32
+    pub boss_trigger_kills: u32 = 600u32
+    pub boss_max_hp: f32 = 1500.0
+    pub boss_pace_mult: f32 = 1.0
+    pub boss_revive_invuln_duration: f32 = 1.5
+    pub castigo_execute_hp: f32 = 300.0
+    pub castigo_range: f32 = 235.0
+    pub player_q_boss_damage: f32 = 45.0
+    pub player_r_boss_damage: f32 = 180.0
+}
+
+@derive(Copy)
+pub struct Player {
+    pub pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub prev_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub move_target: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub facing: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+    pub has_move_target: bool = false
+    pub radius: f32 = 13.5
+    pub anim_phase: f32 = 0.0
+    pub cast_anim_timer: f32 = 0.0
+    pub invuln_timer: f32 = 0.0
+    pub boss_revive_blink: bool = false
+    pub footstep_accum: f32 = 0.0
+    pub move_marker_timer: f32 = 0.0
+    pub move_marker_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+
+    pub flash_ghost_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub flash_ghost_timer: f32 = 0.0
+
+    pub lol_flash_origin_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub lol_flash_dest_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub lol_flash_timer: f32 = 0.0
+
+    pub chaos_ring_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub chaos_ring_timer: f32 = 0.0
+
+    pub revive_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub revive_anim_timer: f32 = 0.0
+
+    pub heart_grab_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub heart_grab_anim_timer: f32 = 0.0
+
+    pub q_muzzle_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub q_muzzle_dir: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+    pub q_muzzle_timer: f32 = 0.0
+    pub q_buffer_timer: f32 = 0.0
+    pub q_buffer_target: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+
+    pub water_step_accum: f32 = 0.0
+    pub cooldown_deny_quiet_timer: f32 = 0.0
+    pub prev_e_cooldown: f32 = 0.0
+    pub prev_f_cooldown: f32 = 0.0
+    pub prev_r_cooldown: f32 = 0.0
+
+    pub q_cooldown_left: f32 = 0.0
+    pub e_cooldown_left: f32 = 0.0
+    pub f_cooldown_left: f32 = 0.0
+    pub r_cooldown_left: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct HeartPickup {
+    pub active: bool = false
+    pub pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub radius: f32 = 28.0
+    pub age: f32 = 0.0
+    pub shimmer_accum: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Npc {
+    pub id: u32 = 0u32
+    pub pos: Vec2 = Vec2 {}
+    pub vel: Vec2 = Vec2 {}
+    pub facing: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+    pub radius: f32 = 13.5
+    pub speed: f32 = 100.0
+    pub anim_phase: f32 = 0.0
+    pub step_accum: f32 = 0.0
+    pub in_water: bool = false
+}
+
+@derive(Copy)
+pub struct DyingNpc {
+    pub id: u32 = 0u32
+    pub pos: Vec2 = Vec2 {}
+    pub vel: Vec2 = Vec2 {}
+    pub facing: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+    pub impact_dir: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+    pub radius: f32 = 13.5
+    pub anim_phase: f32 = 0.0
+    pub hit_stop_timer: f32 = 0.0
+    pub age: f32 = 0.0
+    pub duration: f32 = 0.25
+    pub skid_accum: f32 = 0.0
+    pub detonated: bool = false
+    pub is_collateral: bool = false
+}
+
+pub struct Projectile {
+    pub id: u32 = 0u32
+    pub kind: SkillKind = SkillKind.FireballQ
+    pub prev_pos: Vec2 = Vec2 {}
+    pub pos: Vec2 = Vec2 {}
+    pub vel: Vec2 = Vec2 {}
+    pub radius: f32 = 10.0
+    pub distance_left: f32 = 600.0
+    pub age: f32 = 0.0
+    pub cast_shadow: bool = true
+    pub from_player_q: bool = false
+    pub is_water_bolt: bool = false
+    pub q_cast_id: u32 = 0u32
+    pub bounces_left: i32 = 0i32
+    pub is_bounce_shot: bool = false
+    pub hit_npc_ids: Vec<u32> = []
+}
+
+@derive(Copy)
+pub struct QCast {
+    pub id: u32 = 0u32
+    pub bolts_left: i32 = 1i32
+    pub hit: bool = false
+}
+
+@derive(Copy)
+pub struct RainZone {
+    pub id: u32 = 0u32
+    pub pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub radius: f32 = 102.0
+    pub age: f32 = 0.0
+    pub duration: f32 = 0.62
+    pub emit_accum: f32 = 0.0
+    pub kills: u32 = 0u32
+    pub from_player_q: bool = true
+}
+
+@derive(Copy)
+pub struct LightningArc {
+    pub start_pos: Vec2 = Vec2 {}
+    pub end_pos: Vec2 = Vec2 {}
+    pub age: f32 = 0.0
+    pub duration: f32 = 0.22
+    pub seed: u32 = 0u32
+}
+
+@derive(Copy, Eq)
+pub enum BossKind {
+    None
+    SanctuaryWarlord
+    VoltMechaRooster
+}
+
+pub fn BossKind.to_u32(k: BossKind) -> u32 {
+    match k {
+        .None => 0u32
+        .SanctuaryWarlord => 1u32
+        .VoltMechaRooster => 2u32
+    }
+}
+
+pub fn boss_name(k: BossKind) -> str {
+    match k {
+        .SanctuaryWarlord => "IGNIS REX"
+        .VoltMechaRooster => "VOLT-REX MK.IX"
+        .None => ""
+    }
+}
+
+pub fn boss_subtitle(k: BossKind) -> str {
+    match k {
+        .SanctuaryWarlord => "SEÑOR DEL CRISOL"
+        .VoltMechaRooster => "MECHA-GALLO TESLA"
+        .None => ""
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BossAttackState {
+    Intro
+    IdleMove
+    Telegraph
+    Executing
+    Recover
+    Dying
+}
+
+pub fn BossAttackState.to_u32(s: BossAttackState) -> u32 {
+    match s {
+        .Intro => 0u32
+        .IdleMove => 1u32
+        .Telegraph => 2u32
+        .Executing => 3u32
+        .Recover => 4u32
+        .Dying => 5u32
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BossHazardKind {
+    MeteorZone
+    LineCharge
+    TeslaBeam
+    AimSight
+}
+
+pub fn BossHazardKind.to_u32(k: BossHazardKind) -> u32 {
+    match k {
+        .MeteorZone => 0u32
+        .LineCharge => 1u32
+        .TeslaBeam => 2u32
+        .AimSight => 3u32
+    }
+}
+
+@derive(Copy)
+pub struct BossHazard {
+    pub id: u32 = 0u32
+    pub kind: BossHazardKind = BossHazardKind.MeteorZone
+    pub pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub dir: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+    pub radius: f32 = 46.0
+    pub length: f32 = 360.0
+    pub angular_vel: f32 = 0.0
+    pub age: f32 = 0.0
+    pub telegraph_duration: f32 = 0.85
+    pub active_duration: f32 = 0.35
+    pub impact_emitted: bool = false
+    pub is_electro: bool = false
+}
+
+@derive(Copy)
+pub struct BossProjectile {
+    pub id: u32 = 0u32
+    pub prev_pos: Vec2 = Vec2 {}
+    pub pos: Vec2 = Vec2 {}
+    pub vel: Vec2 = Vec2 {}
+    pub radius: f32 = 10.5
+    pub age: f32 = 0.0
+    pub max_life: f32 = 3.4
+    pub curve_rate: f32 = 0.0
+    pub style: u8 = 0u8
+}
+
+@derive(Copy)
+pub struct BossState {
+    pub active: bool = false
+    pub kind: BossKind = BossKind.None
+    pub state: BossAttackState = BossAttackState.IdleMove
+    pub pos: Vec2 = Vec2 { x: 480.0, y: 155.0 }
+    pub vel: Vec2 = Vec2 {}
+    pub facing: Vec2 = Vec2 { x: 0.0, y: 1.0 }
+    pub dash_origin: Vec2 = Vec2 { x: 480.0, y: 155.0 }
+    pub dash_target: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub radius: f32 = 30.0
+    pub hp: f32 = 1500.0
+    pub max_hp: f32 = 1500.0
+    pub display_hp: f32 = 1500.0
+    pub state_timer: f32 = 0.0
+    pub anim_phase: f32 = 0.0
+    pub hit_flash: f32 = 0.0
+    pub castigo_beam_timer: f32 = 0.0
+    pub castigo_beam_pos: Vec2 = Vec2 { x: 480.0, y: 155.0 }
+    pub castigo_deny_flash: f32 = 0.0
+    pub pattern_index: i32 = 0i32
+    pub sub_step: i32 = 0i32
+    pub sub_timer: f32 = 0.0
+    pub beam_angle: f32 = 0.0
+    pub beam_sign: f32 = 1.0
+    pub phase2: bool = false
+    pub execute_ready: bool = false
+    pub tier: u32 = 1u32
+}
+
+@derive(Copy)
+pub struct VisualEvent {
+    pub kind: VisualEventKind = VisualEventKind.Footstep
+    pub prev_pos: Vec2 = Vec2 {}
+    pub pos: Vec2 = Vec2 {}
+    pub dir: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+    pub radius: f32 = 12.0
+    pub strength: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct InputState {
+    pub cursor_world: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub move_axis: Vec2 = Vec2 {}
+    pub right_click_held: bool = false
+    pub right_click_pressed: bool = false
+    pub cast_q: bool = false
+    pub cast_e: bool = false
+    pub cast_f: bool = false
+    pub cast_r: bool = false
+    pub stop_move: bool = false
+    pub restart: bool = false
+}
+
+@derive(Copy)
+pub struct HitboxDebug {
+    pub center: Vec2 = Vec2 {}
+    pub radius: f32 = 0.0
+    pub category: u32 = 0u32
+}

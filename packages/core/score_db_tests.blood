@@ -1,0 +1,137 @@
+namespace sandshot_core
+
+test "alias sanitization trims collapses and preserves utf8" {
+    assert sanitize_alias("   Otto   ") == "Otto"
+    assert sanitize_alias("Ana\t\n  Maria") == "Ana Maria"
+    assert sanitize_alias("   \r\n\t  ").is_empty()
+    assert sanitize_alias("Ñandú Ágil") == "Ñandú Ágil"
+    let long_alias = sanitize_alias("ABCDEFGHIJKLMNOPQRSTUVWXYZ123456")
+    assert long_alias.len() == MAX_ALIAS_CHARS
+}
+
+test "user settings roundtrip and wasd stop migration" {
+    let s = UserSettings {}
+    s.game_mode = sandshot_game.GameMode.ElectroCoop
+    s.difficulty = sandshot_game.Difficulty.Hardcore
+    s.master_volume = 0.85
+    s.fullscreen = false
+    s.quality_preset = 3i32
+    let serialized = s.serialize()
+
+    let s2 = UserSettings {}
+    s2.parse_into(serialized)
+    assert s2.game_mode is .ElectroCoop
+    assert s2.difficulty is .Hardcore
+    assert std.f32.abs(s2.master_volume - 0.85) < 0.01
+    assert !s2.fullscreen
+    assert s2.quality_preset == 3i32
+
+    // Old S stop key migrates cleanly to X
+    s2.parse_into("key_stop=22\n")
+    assert s2.keys.stop_move == SCANCODE_X
+}
+
+test "score db persistence ranking filters and sql injection safety" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sandshot_db_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = std.path.join(tmp.path(), "scores.db")
+
+        let id_top: i64 = 0i64
+        let id_tie_longer: i64 = 0i64
+        let id_tie_shorter: i64 = 0i64
+        let id_reassign: i64 = 0i64
+
+        // Session 1: fresh db, insert 12+ runs, verify ranking, filters, alias update & injection safety
+        let db = ScoreDb.open(db_path)
+        assert db.is_open()
+        assert db.load_last_alias().is_empty()
+        assert db.best_score(-1i32, "", -1i32) == 0u32
+        assert db.top_scores(10i32, -1i32, -1i32).is_empty()
+
+        assert db.save_last_alias("  Otto  ")
+        assert db.load_last_alias() == "Otto"
+
+        id_top = db.record_run("Otto", 95u32, 142.5, sandshot_game.Difficulty.Hard, 12u32, 0u32, 0u32, 0.0, sandshot_game.GameMode.Classic)
+        id_tie_shorter = db.record_run("Ana", 50u32, 61.0, sandshot_game.Difficulty.Medium, 5u32, 0u32, 0u32, 0.0, sandshot_game.GameMode.Classic)
+        id_tie_longer = db.record_run("Lucas", 50u32, 88.4, sandshot_game.Difficulty.Medium, 7u32, 0u32, 0u32, 0.0, sandshot_game.GameMode.Classic)
+        id_reassign = db.record_run("Otto", 72u32, 99.2, sandshot_game.Difficulty.Easy, 4u32, 0u32, 0u32, 0.0, sandshot_game.GameMode.Classic)
+
+        for i in 0i32..8i32 {
+            let id = db.record_run(
+                "Player${i}",
+                (10i32 + i * 3i32).to_u32(),
+                20.0 + i.to_f32() * 4.5,
+                sandshot_game.difficulty_from_i32(i % 3i32),
+                i.to_u32(),
+                0u32,
+                0u32,
+                0.0,
+                sandshot_game.GameMode.Classic
+            )
+            assert id > 0i64
+        }
+
+        assert id_top > 0i64 && id_tie_longer > 0i64 && id_tie_shorter > 0i64 && id_reassign > 0i64
+
+        let top = db.top_scores(10i32, -1i32, -1i32)
+        assert top.len() == 10
+        assert top[0].id == id_top && top[0].alias == "Otto" && top[0].score == 95u32
+        assert std.f32.abs(top[0].survival_time - 142.5) < 0.01
+        assert top[1].id == id_reassign && top[1].score == 72u32
+        assert top[2].id == id_tie_longer && top[2].alias == "Lucas"
+        assert top[3].id == id_tie_shorter && top[3].alias == "Ana"
+
+        assert db.rank_of_run(id_top, -1i32, -1i32) == 1i32
+        assert db.rank_of_run(id_reassign, -1i32, -1i32) == 2i32
+        assert db.rank_of_run(id_tie_longer, -1i32, -1i32) == 3i32
+        assert db.rank_of_run(id_tie_shorter, -1i32, -1i32) == 4i32
+        assert db.rank_of_run(999999i64, -1i32, -1i32) == 0i32
+
+        let hard_top = db.top_scores(10i32, sandshot_game.Difficulty.Hard.to_i32(), -1i32)
+        assert !hard_top.is_empty() && hard_top[0].id == id_top
+        assert db.rank_of_run(id_top, sandshot_game.Difficulty.Hard.to_i32(), -1i32) == 1i32
+        assert db.rank_of_run(id_top, sandshot_game.Difficulty.Easy.to_i32(), -1i32) == 0i32
+
+        let hardcore_id = db.record_run("Otto", 8u32, 70.0, sandshot_game.Difficulty.Hardcore, 0u32, 0u32, 0u32, 0.0, sandshot_game.GameMode.Classic)
+        let hc_top = db.top_scores(10i32, sandshot_game.Difficulty.Hardcore.to_i32(), -1i32)
+        assert hc_top.len() == 1 && hc_top[0].id == hardcore_id && (hc_top[0].difficulty is .Hardcore)
+
+        assert db.save_last_alias("Sofia")
+        assert db.load_last_alias() == "Sofia"
+        assert db.update_run_alias(id_reassign, "Sofia")
+
+        let electro_id = db.record_run("Otto", 140u32, 110.0, sandshot_game.Difficulty.Medium, 0u32, 120u32, 15u32, 0.85, sandshot_game.GameMode.ElectroCoop)
+        assert electro_id > 0i64
+        let electro_top = db.top_scores(10i32, -1i32, sandshot_game.GameMode.ElectroCoop.to_u32().to_i32())
+        assert electro_top.len() == 1 && electro_top[0].id == electro_id && (electro_top[0].game_mode is .ElectroCoop)
+        let classic_top = db.top_scores(10i32, -1i32, sandshot_game.GameMode.Classic.to_u32().to_i32())
+        assert !classic_top.is_empty() && classic_top[0].id == id_top
+        assert db.best_score(-1i32, "", sandshot_game.GameMode.ElectroCoop.to_u32().to_i32()) == 140u32
+        assert db.best_score(-1i32, "", sandshot_game.GameMode.Classic.to_u32().to_i32()) == 95u32
+
+        let evil = "'; DROP TABLE high_scores; --"
+        assert db.save_last_alias(evil)
+        let evil_id = db.record_run(evil, 12u32, 15.0, sandshot_game.Difficulty.Easy, 1u32, 0u32, 0u32, 0.0, sandshot_game.GameMode.Classic)
+        assert evil_id > 0i64
+        assert db.top_scores(10i32, -1i32, -1i32).len() == 10
+
+        assert db.save_last_alias("Sofia")
+        ScoreDb.close(move db)
+
+        // Session 2: reopen from disk and verify full SQLite persistence!
+        let db2 = ScoreDb.open(db_path)
+        assert db2.is_open()
+        assert db2.load_last_alias() == "Sofia"
+        assert db2.best_score(-1i32, "", -1i32) == 140u32
+        assert db2.best_score(-1i32, "Sofia", -1i32) == 72u32
+
+        let top2 = db2.top_scores(10i32, -1i32, sandshot_game.GameMode.Classic.to_u32().to_i32())
+        assert top2.len() == 10
+        assert top2[1].id == id_reassign && top2[1].alias == "Sofia"
+
+        let recents = db2.recent_aliases(5i32)
+        assert !recents.is_empty() && recents[0] == "Sofia"
+        ScoreDb.close(move db2)
+    }
+}

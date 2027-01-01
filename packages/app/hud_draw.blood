@@ -1,0 +1,1584 @@
+namespace sandshot
+
+// ============================================================================
+// Twilight Sanctuary Master Palette (UI/HUD Specification)
+// ============================================================================
+pub const COL_OBSIDIAN_DEEP: u32  = 0xEA1A1008u32 // rgba(8, 16, 26, 234)
+pub const COL_OBSIDIAN_TOP: u32   = 0xE4342212u32 // rgba(18, 34, 52, 228)
+pub const COL_OBSIDIAN_GLASS: u32 = 0xDE20150Bu32 // rgba(11, 21, 32, 222)
+pub const COL_DROP_SHADOW: u32    = 0xB20A0502u32 // rgba(2, 5, 10, 178)
+pub const COL_GOLD_BRIGHT: u32    = 0xFF8FE4FFu32 // rgba(255, 228, 143, 255)
+pub const COL_GOLD_ANTIQUE: u32   = 0xE858C2E8u32 // rgba(232, 194, 88, 232)
+pub const COL_GOLD_MUTED: u32     = 0xBE347D9Eu32 // rgba(158, 125, 52, 190)
+pub const COL_TEAL_ARCANE: u32    = 0xFFDCD432u32 // rgba(50, 212, 220, 255)
+pub const COL_TEAL_BRIGHT: u32    = 0xFFFAF48Cu32 // rgba(140, 244, 250, 255)
+pub const COL_RUBY_BRIGHT: u32    = 0xFF7C4DFFu32 // rgba(255, 77, 124, 255)
+pub const COL_RUBY_CORE: u32      = 0xFF5C24F2u32 // rgba(242, 36, 92, 255)
+pub const COL_RUBY_DEEP: u32      = 0xFF300D82u32 // rgba(130, 13, 48, 255)
+pub const COL_RUBY_SPEC: u32      = 0xF0F2EBFFu32 // rgba(255, 235, 242, 240)
+pub const COL_AMBER_FIRE: u32     = 0xFF248AFFu32 // rgba(255, 138, 36, 255)
+pub const COL_SOLAR_GOLD: u32     = 0xFF4AD2FFu32 // rgba(255, 210, 74, 255)
+pub const COL_TEXT_IVORY: u32     = 0xFFEEF6F8u32 // rgba(248, 246, 238, 255)
+pub const COL_TEXT_SLATE: u32     = 0xE8C4B09Bu32 // rgba(155, 176, 196, 232)
+pub const COL_ASH_BREAK: u32      = 0xF04638D9u32 // rgba(217, 56, 70, 240)
+
+@derive(Copy, Eq)
+pub enum RebindAction {
+    None
+    CastQ
+    CastE
+    CastF
+    CastR
+    StopMove
+    ToggleHitboxes
+    ToggleMute
+    Restart
+}
+
+@derive(Copy, Eq)
+pub enum MenuScreen {
+    Main
+    Settings
+    Leaderboard
+}
+
+@derive(Copy, Eq)
+pub enum CalloutKind {
+    None
+    StreakBroken
+    PickupGrabbed
+    HeartCollected
+    HeartSpawned
+    Overdrive25
+    HeartRevive
+    CastigoHint
+    BossAlert
+    BossExecute
+    BossVictory
+}
+
+pub fn CalloutKind.prio(k: CalloutKind) -> i32 {
+    match k {
+        .None => 0i32
+        .StreakBroken => 1i32
+        .PickupGrabbed => 2i32
+        .HeartCollected => 3i32
+        .HeartSpawned => 4i32
+        .Overdrive25 => 5i32
+        .HeartRevive => 6i32
+        .CastigoHint => 7i32
+        .BossAlert => 8i32
+        .BossExecute => 9i32
+        .BossVictory => 10i32
+    }
+}
+
+@derive(Copy)
+pub struct ScorePip {
+    pub delta: i32 = 0i32
+    pub age: f32 = 0.0
+    pub jitter_x: f32 = 0.0
+    pub active: bool = false
+}
+
+@derive(Copy)
+pub struct WorldPointPop {
+    pub world_pos: sandshot_game.Vec2 = sandshot_game.Vec2 { x: 480.0, y: 270.0 }
+    pub points: u32 = 0u32
+    pub group: sandshot_game.PickupGroup = sandshot_game.PickupGroup.Treasure
+    pub age: f32 = 0.0
+    pub duration: f32 = 1.22
+    pub jitter_x: f32 = 0.0
+    pub is_big: bool = true
+    pub is_x2: bool = false
+    pub active: bool = false
+}
+
+pub struct HudCallout {
+    pub kind: CalloutKind = CalloutKind.None
+    pub title: str = ""
+    pub sub: str = ""
+    pub age: f32 = 0.0
+    pub duration: f32 = 2.0
+    pub group: sandshot_game.PickupGroup = sandshot_game.PickupGroup.Treasure
+}
+
+pub struct HudActions {
+    pub request_restart: bool = false
+    pub request_reset_terrain: bool = false
+    pub request_chaos_burst: bool = false
+    pub request_spawn_boss_practice: bool = false
+    pub request_quit: bool = false
+    pub preset_changed: bool = false
+    pub vsync_changed: bool = false
+    pub fullscreen_changed: bool = false
+    pub difficulty_changed: bool = false
+    pub game_mode_changed: bool = false
+    pub settings_changed: bool = false
+    pub alias_changed: bool = false
+    pub reassign_last_run_alias: bool = false
+    pub leaderboard_filter_changed: bool = false
+    pub pending_alias: str = ""
+}
+
+pub struct HudState {
+    pub show_main_menu: bool = true
+    pub menu_screen: MenuScreen = MenuScreen.Main
+    pub show_game_over_leaderboard: bool = false
+    pub has_started_once: bool = false
+    pub show_profiler_panel: bool = false
+    pub show_sound_lab: bool = false
+    pub chaos_loop: bool = false
+    pub rebinding: RebindAction = RebindAction.None
+    pub fps_smoothed: f32 = 60.0
+    pub frame_ms_smoothed: f32 = 16.6
+
+    // Sound Lab audition state
+    pub lab_streak: i32 = 1i32
+    pub lab_coin_step: i32 = 0i32
+    pub lab_pan: f32 = 0.0
+    pub lab_overdrive_preview: bool = false
+    pub lab_rapid_preview: bool = false
+
+    // Active player alias & editing state
+    pub needs_initial_alias: bool = false
+    pub editing_alias: bool = false
+    pub focus_alias_input: bool = false
+    pub active_alias: str = ""
+    pub alias_draft: str = ""
+    pub alias_error: str = ""
+
+    // Feedback for the most recently finished match
+    pub last_saved_run_id: i64 = 0i64
+    pub last_saved_run_alias: str = ""
+    pub last_saved_run_rank: i32 = 0i32
+    pub last_run_was_new_best: bool = false
+    pub last_run_was_practice: bool = false
+    pub last_run_breakdown: sandshot_game.FinalScoreBreakdown = sandshot_game.FinalScoreBreakdown {}
+
+    // Cached SQLite Top 10 & recent players
+    pub leaderboard_filter: i32 = -1i32
+    pub leaderboard_mode_filter: i32 = -1i32
+    pub top_scores: Vec<sandshot_core.ScoreEntry> = []
+    pub recent_aliases: Vec<str> = []
+
+    // Live micro-animation state
+    pub prev_score: u32 = 0u32
+    pub score_pop_timer: f32 = 0.0
+    pub score_pips: [ScorePip; 6] = [ScorePip {}; 6]
+    pub next_score_pip: u64 = 0u64
+
+    pub world_point_pops: [WorldPointPop; 16] = [WorldPointPop {}; 16]
+    pub next_world_point_pop: u64 = 0u64
+
+    pub prev_total_hearts: i32 = 1i32
+    pub broken_heart_slot: i32 = 0i32
+    pub heart_gain_timer: f32 = 0.0
+    pub heart_break_timer: f32 = 0.0
+
+    pub prev_streak: u32 = 0u32
+    pub broken_streak_count: u32 = 0u32
+    pub streak_hit_timer: f32 = 0.0
+    pub streak_break_timer: f32 = 0.0
+    pub overdrive_blend: f32 = 0.0
+
+    pub active_callout: HudCallout = HudCallout {}
+    pub pending_callout: HudCallout = HudCallout {}
+
+    pub prev_cooldowns: [f32; 4] = [0.0; 4]
+    pub slot_ready_flash: [f32; 4] = [0.0; 4]
+    pub prev_distance_km: f32 = 0.0
+    pub move_activity_smoothed: f32 = 0.0
+    pub game_over_reveal_timer: f32 = 0.0
+    pub last_tally_tick_idx: i32 = -1i32
+    pub played_new_record_fanfare: bool = false
+    pub was_running_last_frame: bool = true
+}
+
+// ============================================================================
+// Formatting & Math Helpers
+// ============================================================================
+
+pub fn ease_out_cubic(t0: f32) -> f32 {
+    let t = std.f32.clamp(t0, 0.0, 1.0)
+    let u = 1.0 - t
+    1.0 - u * u * u
+}
+
+pub fn ease_in_quad(t0: f32) -> f32 {
+    let t = std.f32.clamp(t0, 0.0, 1.0)
+    t * t
+}
+
+pub fn format_duration(seconds: f32) -> str {
+    let s = std.f32.max(0.0, seconds)
+    let total_tenths = std.f32.round(s * 10.0).to_i32()
+    let mins = total_tenths / 600i32
+    let secs = (total_tenths / 10i32) % 60i32
+    let tenths = total_tenths % 10i32
+    let m_pad = if mins < 10i32 { "0" } else { "" }
+    let s_pad = if secs < 10i32 { "0" } else { "" }
+    "${m_pad}${mins}:${s_pad}${secs}.${tenths}"
+}
+
+pub fn fmt_f32_1(v0: f32) -> str {
+    let neg = v0 < 0.0
+    let v = if neg { -v0 } else { v0 }
+    let t = std.f32.round(v * 10.0).to_i32()
+    let w = t / 10i32
+    let f = t % 10i32
+    if neg { "-${w}.${f}" } else { "${w}.${f}" }
+}
+
+pub fn fmt_f32_2(v0: f32) -> str {
+    let neg = v0 < 0.0
+    let v = if neg { -v0 } else { v0 }
+    let t = std.f32.round(v * 100.0).to_i32()
+    let w = t / 100i32
+    let f = t % 100i32
+    let pad = if f < 10i32 { "0" } else { "" }
+    if neg { "-${w}.${pad}${f}" } else { "${w}.${pad}${f}" }
+}
+
+pub fn fmt_f32_3(v0: f32) -> str {
+    let neg = v0 < 0.0
+    let v = if neg { -v0 } else { v0 }
+    let t = std.f32.round(v * 1000.0).to_i32()
+    let w = t / 1000i32
+    let f = t % 1000i32
+    let pad = if f < 10i32 { "00" } else if f < 100i32 { "0" } else { "" }
+    if neg { "-${w}.${pad}${f}" } else { "${w}.${pad}${f}" }
+}
+
+pub fn difficulty_color(d: sandshot_game.Difficulty) -> u32 {
+    match d {
+        .Easy => rgba(92u8, 224u8, 138u8, 255u8)
+        .Medium => rgba(242u8, 180u8, 56u8, 255u8)
+        .Hard => rgba(242u8, 84u8, 84u8, 255u8)
+        .Hardcore => rgba(199u8, 125u8, 255u8, 255u8)
+    }
+}
+
+pub fn group_primary_color(g: sandshot_game.PickupGroup) -> u32 {
+    match g {
+        .Treasure => rgba(255u8, 214u8, 58u8, 255u8)
+        .Attack => rgba(255u8, 114u8, 48u8, 255u8)
+        .Control => rgba(98u8, 216u8, 255u8, 255u8)
+        .Tempo => rgba(72u8, 240u8, 146u8, 255u8)
+    }
+}
+
+pub fn group_secondary_color(g: sandshot_game.PickupGroup) -> u32 {
+    match g {
+        .Treasure => rgba(255u8, 248u8, 194u8, 255u8)
+        .Attack => rgba(52u8, 232u8, 252u8, 255u8)
+        .Control => rgba(230u8, 248u8, 255u8, 255u8)
+        .Tempo => rgba(198u8, 112u8, 255u8, 255u8)
+    }
+}
+
+pub fn pickup_primary_color(k: sandshot_game.PickupKind) -> u32 {
+    match k {
+        .GoldCoins => rgba(255u8, 214u8, 58u8, 255u8)
+        .GoldJackpot => rgba(255u8, 192u8, 42u8, 255u8)
+        .BounceQ => rgba(52u8, 232u8, 252u8, 255u8)
+        .RapidQ => rgba(255u8, 118u8, 36u8, 255u8)
+        .TripleQ => rgba(255u8, 168u8, 48u8, 255u8)
+        .ExplosiveKills => rgba(255u8, 78u8, 96u8, 255u8)
+        .SlowMinions => rgba(96u8, 214u8, 255u8, 255u8)
+        .ArcaneShield => rgba(210u8, 244u8, 255u8, 255u8)
+        .ResetCooldowns => rgba(196u8, 116u8, 255u8, 255u8)
+        .SpeedHaste => rgba(72u8, 240u8, 146u8, 255u8)
+        .None => COL_GOLD_BRIGHT
+    }
+}
+
+// ============================================================================
+// HUD Lifecycle & Notice Queue
+// ============================================================================
+
+pub fn reset_hud_run_animations(mut s: HudState) {
+    s.prev_score = 0u32
+    s.score_pop_timer = 0.0
+    s.score_pips = [ScorePip {}; 6]
+    s.next_score_pip = 0u64
+    s.world_point_pops = [WorldPointPop {}; 16]
+    s.next_world_point_pop = 0u64
+    s.prev_total_hearts = 1i32
+    s.broken_heart_slot = 0i32
+    s.heart_gain_timer = 0.0
+    s.heart_break_timer = 0.0
+    s.prev_streak = 0u32
+    s.broken_streak_count = 0u32
+    s.streak_hit_timer = 0.0
+    s.streak_break_timer = 0.0
+    s.overdrive_blend = 0.0
+    s.active_callout = HudCallout {}
+    s.pending_callout = HudCallout {}
+    s.prev_cooldowns = [0.0; 4]
+    s.slot_ready_flash = [0.0; 4]
+    s.prev_distance_km = 0.0
+    s.move_activity_smoothed = 0.0
+    s.game_over_reveal_timer = 0.0
+    s.last_tally_tick_idx = -1i32
+    s.played_new_record_fanfare = false
+    s.was_running_last_frame = true
+}
+
+priv fn queue_callout(mut s: HudState, kind: CalloutKind, title: str, sub: str, dur: f32, group: sandshot_game.PickupGroup) {
+    let next = HudCallout { kind: kind, title: title.clone(), sub: sub.clone(), age: 0.0, duration: dur, group: group }
+    if s.active_callout.kind == CalloutKind.None {
+        s.active_callout = next
+        return
+    }
+    if kind.prio() >= s.active_callout.kind.prio() {
+        let rem = s.active_callout.duration - s.active_callout.age
+        if rem > 0.16 {
+            s.active_callout.duration = s.active_callout.age + 0.16
+        }
+        s.pending_callout = next
+    } else if s.pending_callout.kind == CalloutKind.None || kind.prio() >= s.pending_callout.kind.prio() {
+        s.pending_callout = next
+    }
+}
+
+pub fn push_hud_notice(mut s: HudState, notice: sandshot_game.HudNotice) {
+    match notice.kind {
+        .KillScore => {
+            let merged = false
+            for i in 0u64..6u64 {
+                if s.score_pips[i].active && s.score_pips[i].age < 0.09 {
+                    s.score_pips[i].delta += notice.value.to_i32()
+                    s.score_pips[i].age = 0.0
+                    merged = true
+                    break
+                }
+            }
+            if !merged {
+                let idx = s.next_score_pip
+                s.next_score_pip = (s.next_score_pip + 1u64) % 6u64
+                s.score_pips[idx] = ScorePip {
+                    delta: notice.value.to_i32()
+                    age: 0.0
+                    jitter_x: ((s.next_score_pip % 3u64).to_i32() - 1i32).to_f32() * 10.0
+                    active: true
+                }
+            }
+            s.score_pop_timer = 0.24
+        }
+        .StreakX2Activated => {
+            queue_callout(mut s, CalloutKind.Overdrive25, "¡RACHA x25 - PUNTOS x2!", "CADA BAJA OTORGA DOBLE PUNTAJE", 2.35, sandshot_game.PickupGroup.Attack)
+        }
+        .StreakBroken => {
+            s.broken_streak_count = notice.value
+            s.streak_break_timer = 0.65
+            if notice.value >= 10u32 {
+                queue_callout(mut s, CalloutKind.StreakBroken, "RACHA DE ${notice.value} TERMINADA", "VUELVE A ENCADENAR Q PARA x2", 1.85, sandshot_game.PickupGroup.Attack)
+            }
+        }
+        .HeartSpawned => {
+            queue_callout(mut s, CalloutKind.HeartSpawned, "¡CORAZÓN EN LA ARENA!", "RECÓGELO PARA GANAR +1 VIDA EXTRA", 2.25, sandshot_game.PickupGroup.Treasure)
+        }
+        .HeartCollected => {
+            s.heart_gain_timer = 0.70
+            queue_callout(mut s, CalloutKind.HeartCollected, "+1 CORAZÓN DE VIDA", "VIDAS ACTIVAS: ${notice.value}", 1.95, sandshot_game.PickupGroup.Treasure)
+        }
+        .ReviveTriggered => {
+            let slot = notice.value.to_i32()
+            s.broken_heart_slot = if slot < 0i32 { 0i32 } else if slot > 4i32 { 4i32 } else { slot }
+            s.heart_break_timer = 0.65
+            queue_callout(mut s, CalloutKind.HeartRevive, "¡SEGUNDA OPORTUNIDAD!", "CORAZÓN CONSUMIDO · INVULNERABLE", 2.25, sandshot_game.PickupGroup.Control)
+        }
+        .PickupGrabbed => {
+            if notice.value > 0u32 {
+                let idx = s.next_world_point_pop
+                s.next_world_point_pop = (s.next_world_point_pop + 1u64) % 16u64
+                s.world_point_pops[idx] = WorldPointPop {
+                    world_pos: notice.world_pos
+                    points: notice.value
+                    group: notice.group
+                    age: 0.0
+                    duration: if notice.is_major_burst { 1.24 } else { 0.88 }
+                    jitter_x: ((s.next_world_point_pop % 5u64).to_i32() - 2i32).to_f32() * 8.0
+                    is_big: notice.is_major_burst
+                    is_x2: notice.bonus
+                    active: true
+                }
+            }
+            if !notice.title.is_empty() {
+                let sub = if notice.value > 0u32 { "+${notice.value} PTS · ${notice.detail}" } else { notice.detail.clone() }
+                queue_callout(mut s, CalloutKind.PickupGrabbed, notice.title, sub, 1.95, notice.group)
+            }
+        }
+        .BossSpawned | .BossPhase2 => {
+            queue_callout(mut s, CalloutKind.BossAlert, notice.title, notice.detail, 2.75, notice.group)
+        }
+        .BossExecuteReady => {
+            queue_callout(mut s, CalloutKind.BossExecute, notice.title, notice.detail, 2.90, sandshot_game.PickupGroup.Treasure)
+        }
+        .BossDefeated => {
+            if notice.value > 0u32 {
+                let idx = s.next_world_point_pop
+                s.next_world_point_pop = (s.next_world_point_pop + 1u64) % 16u64
+                s.world_point_pops[idx] = WorldPointPop {
+                    world_pos: notice.world_pos
+                    points: notice.value
+                    group: sandshot_game.PickupGroup.Treasure
+                    age: 0.0
+                    duration: 1.45
+                    jitter_x: 0.0
+                    is_big: true
+                    is_x2: notice.bonus
+                    active: true
+                }
+            }
+            queue_callout(mut s, CalloutKind.BossVictory, notice.title, notice.detail, 3.10, sandshot_game.PickupGroup.Treasure)
+        }
+        .BossSafeRevive => {
+            let slot = notice.value.to_i32()
+            s.broken_heart_slot = if slot < 0i32 { 0i32 } else if slot > 4i32 { 4i32 } else { slot }
+            s.heart_break_timer = 0.65
+            queue_callout(mut s, CalloutKind.HeartRevive, notice.title, notice.detail, 2.10, sandshot_game.PickupGroup.Control)
+        }
+        .CastigoFeedback => {
+            queue_callout(mut s, CalloutKind.CastigoHint, notice.title, notice.detail, 1.45, sandshot_game.PickupGroup.Treasure)
+        }
+    }
+}
+
+pub fn tick_hud_animations(
+    mut s: HudState,
+    world: sandshot_game.ArenaWorld,
+    mut sound: sandshot_audio.SoundEngine,
+    ui_dt: f32,
+    now_sec: f64,
+) {
+    if world.survival_time < 0.04 && s.prev_score > 0u32 {
+        reset_hud_run_animations(mut s)
+    }
+    if world.score > s.prev_score {
+        s.score_pop_timer = 0.24
+    }
+    s.prev_score = world.score
+    s.score_pop_timer = std.f32.max(0.0, s.score_pop_timer - ui_dt)
+
+    for i in 0u64..6u64 {
+        if s.score_pips[i].active {
+            s.score_pips[i].age += ui_dt
+            if s.score_pips[i].age >= 0.65 {
+                s.score_pips[i].active = false
+            }
+        }
+    }
+    for i in 0u64..16u64 {
+        if s.world_point_pops[i].active {
+            s.world_point_pops[i].age += ui_dt
+            if s.world_point_pops[i].age >= s.world_point_pops[i].duration {
+                s.world_point_pops[i].active = false
+                s.score_pop_timer = 0.24
+            }
+        }
+    }
+
+    let cur_hearts = world.total_hearts()
+    if cur_hearts > s.prev_total_hearts && s.heart_gain_timer <= 0.0 {
+        s.heart_gain_timer = 0.70
+    } else if cur_hearts < s.prev_total_hearts && world.alive && s.heart_break_timer <= 0.0 {
+        s.broken_heart_slot = if cur_hearts < 0i32 { 0i32 } else if cur_hearts > 4i32 { 4i32 } else { cur_hearts }
+        s.heart_break_timer = 0.65
+    }
+    s.prev_total_hearts = cur_hearts
+    s.heart_gain_timer = std.f32.max(0.0, s.heart_gain_timer - ui_dt)
+    s.heart_break_timer = std.f32.max(0.0, s.heart_break_timer - ui_dt)
+
+    if world.skillshot_streak > s.prev_streak {
+        s.streak_hit_timer = 0.22
+    }
+    s.prev_streak = world.skillshot_streak
+    s.streak_hit_timer = std.f32.max(0.0, s.streak_hit_timer - ui_dt)
+    s.streak_break_timer = std.f32.max(0.0, s.streak_break_timer - ui_dt)
+
+    let target_ov: f32 = if world.is_double_score_active() { 1.0 } else { 0.0 }
+    s.overdrive_blend += (target_ov - s.overdrive_blend) * std.f32.min(1.0, ui_dt * 8.5)
+
+    if s.active_callout.kind != CalloutKind.None {
+        s.active_callout.age += ui_dt
+        if s.active_callout.age >= s.active_callout.duration {
+            if s.pending_callout.kind != CalloutKind.None {
+                s.active_callout = HudCallout {
+                    kind: s.pending_callout.kind
+                    title: s.pending_callout.title.clone()
+                    sub: s.pending_callout.sub.clone()
+                    age: 0.0
+                    duration: s.pending_callout.duration
+                    group: s.pending_callout.group
+                }
+                s.pending_callout = HudCallout {}
+            } else {
+                s.active_callout = HudCallout {}
+            }
+        }
+    }
+
+    let p = world.player
+    let cur_cds: [f32; 4] = [p.q_cooldown_left, p.e_cooldown_left, p.f_cooldown_left, p.r_cooldown_left]
+    for i in 0u64..4u64 {
+        if s.prev_cooldowns[i] > 0.01 && cur_cds[i] <= 0.001 {
+            s.slot_ready_flash[i] = 0.35
+        }
+        s.prev_cooldowns[i] = cur_cds[i]
+        s.slot_ready_flash[i] = std.f32.max(0.0, s.slot_ready_flash[i] - ui_dt)
+    }
+
+    let cur_km = world.distance_km()
+    let dkm = std.f32.max(0.0, cur_km - s.prev_distance_km)
+    s.prev_distance_km = cur_km
+    let max_km_s = world.config.player_speed / std.f32.max(1.0, world.config.units_per_km)
+    let inst_act = std.f32.clamp((dkm / std.f32.max(0.0005, ui_dt)) / std.f32.max(0.001, max_km_s), 0.0, 1.0)
+    s.move_activity_smoothed += (inst_act - s.move_activity_smoothed) * std.f32.min(1.0, ui_dt * 9.0)
+
+    if s.was_running_last_frame && world.is_run_over() {
+        s.game_over_reveal_timer = 0.0
+        s.last_tally_tick_idx = -1i32
+        s.played_new_record_fanfare = false
+    }
+    if world.is_run_over() {
+        let prev_rev = s.game_over_reveal_timer
+        s.game_over_reveal_timer = std.f32.min(2.0, s.game_over_reveal_timer + ui_dt)
+        if !s.show_main_menu && s.last_run_breakdown.final_score > 0u32 {
+            if s.game_over_reveal_timer <= 0.68 {
+                let tick_idx = std.f32.floor(s.game_over_reveal_timer / 0.052).to_i32()
+                if tick_idx > s.last_tally_tick_idx && tick_idx < 13i32 {
+                    s.last_tally_tick_idx = tick_idx
+                    sound.play(sandshot_game.AudioCueKind.ScoreTallyTick, 0.0, 0.65, 1.0, tick_idx.to_i16(), 0u8, now_sec)
+                }
+            } else if prev_rev <= 0.68 && s.last_run_was_new_best && !s.played_new_record_fanfare {
+                s.played_new_record_fanfare = true
+                sound.play(sandshot_game.AudioCueKind.NewRecordFanfare, 0.0, 0.95, 1.0, 0i16, sandshot_game.AUDIO_FLAG_STEREO_WIDE, now_sec)
+            }
+        }
+    }
+    s.was_running_last_frame = !world.is_run_over()
+}
+
+// ============================================================================
+// Twilight Sanctuary Vector Chrome & Skill Medallion Primitives
+// ============================================================================
+
+pub fn draw_chamfer_panel(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32, cut: f32, top_col: u32, bot_col: u32, border_col: u32, border_w: f32, shadow: bool) {
+    if shadow {
+        d.chamfer_rect_filled(x + 2.5, y + 3.5, w, h, cut, COL_DROP_SHADOW)
+    }
+    d.chamfer_rect_vgrad(x, y, w, h, cut, top_col, bot_col)
+    if w > cut * 2.0 + 4.0 {
+        d.line(x + cut + 2.0, y + 1.5, x + w - cut - 2.0, y + 1.5, rgba(255u8, 238u8, 185u8, 68u8), 1.0)
+    }
+    if border_w > 0.0 {
+        d.chamfer_rect_stroke(x, y, w, h, cut, border_col, border_w)
+    }
+}
+
+pub fn draw_corner_clasps(mut d: UiDraw, x: f32, y: f32, w: f32, h: f32, cut0: f32, len: f32, col: u32) {
+    let c = std.f32.min(cut0, std.f32.min(w * 0.45, h * 0.45))
+    let lx = std.f32.min(len, w * 0.25)
+    let ly = std.f32.min(len, h * 0.30)
+    // TL
+    d.line(x + c + lx, y, x + c, y, col, 1.8)
+    d.line(x + c, y, x, y + c, col, 1.8)
+    d.line(x, y + c, x, y + c + ly, col, 1.8)
+    // TR
+    d.line(x + w - c - lx, y, x + w - c, y, col, 1.8)
+    d.line(x + w - c, y, x + w, y + c, col, 1.8)
+    d.line(x + w, y + c, x + w, y + c + ly, col, 1.8)
+    // BL
+    d.line(x + c + lx, y + h, x + c, y + h, col, 1.8)
+    d.line(x + c, y + h, x, y + h - c, col, 1.8)
+    d.line(x, y + h - c, x, y + h - c - ly, col, 1.8)
+    // BR
+    d.line(x + w - c - lx, y + h, x + w - c, y + h, col, 1.8)
+    d.line(x + w - c, y + h, x + w, y + h - c, col, 1.8)
+    d.line(x + w, y + h - c, x + w, y + h - c - ly, col, 1.8)
+}
+
+pub fn draw_filigree_rule(mut d: UiDraw, cx: f32, y: f32, half_w: f32, col: u32, alpha: f32) {
+    if half_w < 10.0 {
+        return
+    }
+    let cm = mul_alpha(col, alpha)
+    let cg = mul_alpha(COL_GOLD_BRIGHT, alpha)
+    d.tri(cx - half_w, y, cx - 6.0, y - 1.4, cx - 6.0, y + 1.4, cm)
+    d.tri(cx + half_w, y, cx + 6.0, y + 1.4, cx + 6.0, y - 1.4, cm)
+    d.diamond_filled(cx, y, 4.5, 3.2, cg)
+}
+
+pub fn draw_soft_backdrop(mut d: UiDraw, cx: f32, cy: f32, rx: f32, ry: f32, max_alpha: f32) {
+    let segs = 24i32
+    let c_center = rgba(4u8, 9u8, 15u8, std.f32.clamp(max_alpha * 255.0, 0.0, 255.0).to_u8())
+    let c_edge = rgba(4u8, 9u8, 15u8, 0u8)
+    let step = std.f32.TAU / segs.to_f32()
+    for i in 0i32..segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1i32).to_f32() * step
+        d.tri_cols(
+            cx, cy, c_center,
+            cx + std.f32.cos(a0) * rx, cy + std.f32.sin(a0) * ry, c_edge,
+            cx + std.f32.cos(a1) * rx, cy + std.f32.sin(a1) * ry, c_edge,
+        )
+    }
+}
+
+pub fn draw_ruby_heart(mut d: UiDraw, cx: f32, cy: f32, base_r: f32, scale: f32, alpha: f32, empty_socket: bool) {
+    let r = base_r * scale
+    if empty_socket {
+        d.heart_filled(cx, cy, r, mul_alpha(rgba(28u8, 12u8, 20u8, 232u8), alpha))
+        d.heart_stroke(cx, cy, r, mul_alpha(COL_GOLD_MUTED, alpha), 1.25)
+        return
+    }
+    d.circle_filled(cx, cy, r * 1.32, mul_alpha(rgba(242u8, 36u8, 92u8, 42u8), alpha), 16i32)
+    d.heart_filled(cx, cy, r * 1.15, mul_alpha(rgba(10u8, 5u8, 14u8, 240u8), alpha))
+    d.heart_filled(cx, cy, r, mul_alpha(COL_RUBY_CORE, alpha))
+    d.diamond_filled(cx - r * 0.34, cy - r * 0.38, r * 0.24, r * 0.20, mul_alpha(COL_RUBY_BRIGHT, alpha))
+    d.diamond_filled(cx - r * 0.42, cy - r * 0.46, r * 0.14, r * 0.12, mul_alpha(COL_RUBY_SPEC, alpha))
+    d.heart_stroke(cx, cy, r, mul_alpha(rgba(232u8, 194u8, 88u8, 215u8), alpha), 1.3)
+    d.circle_filled(cx, cy - r * 0.34, std.f32.max(1.2, r * 0.13), mul_alpha(COL_GOLD_BRIGHT, alpha), 8i32)
+}
+
+priv fn draw_fireball_icon(mut d: UiDraw, cx: f32, cy: f32, sz: f32, ready: bool) {
+    let r = sz * 0.24
+    let a: f32 = if ready { 1.0 } else { 0.42 }
+    let outer = rgba_f(0.95, 0.30, 0.04, a)
+    let mid = rgba_f(1.00, 0.62, 0.10, a)
+    let core = rgba_f(1.00, 0.96, 0.72, a)
+    d.quad(cx - sz * 0.36, cy - sz * 0.02, cx + sz * 0.06, cy - sz * 0.20, cx + sz * 0.28, cy, cx + sz * 0.04, cy + sz * 0.20, outer)
+    d.circle_filled(cx - sz * 0.18, cy + sz * 0.08, r * 0.48, outer, 12i32)
+    d.circle_filled(cx - sz * 0.04, cy - sz * 0.10, r * 0.52, mid, 12i32)
+    d.circle_filled(cx + sz * 0.12, cy, r * 0.92, outer, 14i32)
+    d.circle_filled(cx + sz * 0.14, cy, r * 0.66, mid, 14i32)
+    d.circle_filled(cx + sz * 0.16, cy, r * 0.36, core, 12i32)
+}
+
+priv fn draw_water_bolt_icon(mut d: UiDraw, cx: f32, cy: f32, sz: f32, ready: bool) {
+    let r = sz * 0.24
+    let a: f32 = if ready { 1.0 } else { 0.42 }
+    let outer = rgba_f(0.06, 0.52, 0.96, a)
+    let mid = rgba_f(0.22, 0.86, 1.00, a)
+    let core = rgba_f(0.90, 0.98, 1.00, a)
+    d.quad(cx - sz * 0.36, cy - sz * 0.01, cx + sz * 0.06, cy - sz * 0.20, cx + sz * 0.28, cy, cx + sz * 0.04, cy + sz * 0.20, outer)
+    d.circle_filled(cx - sz * 0.20, cy + sz * 0.10, r * 0.36, mid, 12i32)
+    d.circle_filled(cx - sz * 0.06, cy - sz * 0.12, r * 0.40, mid, 12i32)
+    d.circle_filled(cx + sz * 0.12, cy, r * 0.92, outer, 14i32)
+    d.circle_filled(cx + sz * 0.14, cy, r * 0.66, mid, 14i32)
+    d.circle_filled(cx + sz * 0.16, cy - sz * 0.03, r * 0.34, core, 12i32)
+}
+
+priv fn draw_arcane_shift_icon(mut d: UiDraw, cx: f32, cy: f32, sz: f32, ready: bool) {
+    let a: f32 = if ready { 1.0 } else { 0.42 }
+    let aura = rgba_f(0.18, 0.78, 0.96, a)
+    let core = rgba_f(0.76, 0.97, 1.00, a)
+    d.circle_stroke(cx - sz * 0.22, cy, sz * 0.14, aura, 2.0, 16i32)
+    d.line(cx - sz * 0.18, cy, cx + sz * 0.18, cy, aura, 4.0)
+    d.line(cx - sz * 0.08, cy, cx + sz * 0.20, cy, core, 2.0)
+    d.tri(cx + sz * 0.34, cy, cx + sz * 0.08, cy - sz * 0.22, cx + sz * 0.08, cy + sz * 0.22, aura)
+    d.circle_filled(cx + sz * 0.16, cy, sz * 0.08, core, 10i32)
+}
+
+priv fn draw_lol_flash_icon(mut d: UiDraw, cx: f32, cy: f32, sz: f32, ready: bool) {
+    let a: f32 = if ready { 1.0 } else { 0.42 }
+    let gold = rgba_f(0.98, 0.86, 0.14, a)
+    let hot = rgba_f(1.00, 0.99, 0.82, a)
+    for k in 0i32..2i32 {
+        let rot: f32 = if k == 0i32 { 0.0 } else { 0.785398 }
+        let r_long = sz * (if k == 0i32 { 0.39 } else { 0.24 })
+        let r_mid = sz * (if k == 0i32 { 0.10 } else { 0.075 })
+        let col = if k == 0i32 { gold } else { hot }
+        for i in 0i32..8i32 {
+            let a0 = rot + i.to_f32() * 0.78539816
+            let a1 = rot + (i + 1i32).to_f32() * 0.78539816
+            let r0 = if (i % 2i32) == 0i32 { r_long } else { r_mid }
+            let r1 = if ((i + 1i32) % 2i32) == 0i32 { r_long } else { r_mid }
+            d.tri(cx, cy, cx + std.f32.cos(a0) * r0, cy + std.f32.sin(a0) * r0, cx + std.f32.cos(a1) * r1, cy + std.f32.sin(a1) * r1, col)
+        }
+    }
+    d.circle_filled(cx, cy, sz * 0.11, hot, 12i32)
+}
+
+priv fn draw_castigo_icon(mut d: UiDraw, cx: f32, cy: f32, sz: f32, unlocked: bool, in_range: bool) {
+    let a: f32 = if unlocked { 1.0 } else { 0.48 }
+    let outer = if in_range { rgba_f(1.00, 0.84, 0.18, a) } else if unlocked { rgba_f(0.98, 0.56, 0.14, a) } else { rgba_f(0.68, 0.56, 0.36, a) }
+    let core = if in_range { rgba_f(1.00, 0.99, 0.86, a) } else { rgba_f(1.00, 0.92, 0.62, a) }
+    d.tri(cx + sz * 0.04, cy - sz * 0.40, cx - sz * 0.19, cy + sz * 0.02, cx + sz * 0.05, cy + sz * 0.02, outer)
+    d.tri(cx - sz * 0.05, cy - sz * 0.04, cx + sz * 0.19, cy - sz * 0.04, cx - sz * 0.03, cy + sz * 0.40, outer)
+    d.line(cx + sz * 0.02, cy - sz * 0.32, cx - sz * 0.02, cy + sz * 0.30, core, 2.2)
+    d.line(cx - sz * 0.24, cy + sz * 0.24, cx + sz * 0.24, cy + sz * 0.24, outer, 2.4)
+    d.circle_filled(cx, cy + sz * 0.24, sz * 0.08, core, 10i32)
+}
+
+priv fn draw_chaos_icon(mut d: UiDraw, cx: f32, cy: f32, sz: f32, ready: bool) {
+    let a: f32 = if ready { 1.0 } else { 0.40 }
+    let ring = rgba_f(0.98, 0.18, 0.12, a)
+    let flame = rgba_f(1.00, 0.56, 0.10, a)
+    let core = rgba_f(1.00, 0.95, 0.68, a)
+    d.circle_stroke(cx, cy, sz * 0.33, ring, 2.5, 20i32)
+    for i in 0i32..8i32 {
+        let ang = i.to_f32() * 0.78539816 + 0.2
+        d.line(cx + std.f32.cos(ang) * sz * 0.10, cy + std.f32.sin(ang) * sz * 0.10, cx + std.f32.cos(ang) * sz * 0.38, cy + std.f32.sin(ang) * sz * 0.38, flame, 2.8)
+    }
+    d.circle_filled(cx, cy, sz * 0.19, ring, 14i32)
+    d.circle_filled(cx, cy, sz * 0.12, flame, 12i32)
+    d.circle_filled(cx, cy, sz * 0.065, core, 10i32)
+}
+
+priv fn draw_storm_overload_icon(mut d: UiDraw, cx: f32, cy: f32, sz: f32, ready: bool) {
+    let a: f32 = if ready { 1.0 } else { 0.40 }
+    let ring = rgba_f(0.18, 0.80, 1.00, a)
+    let bolt = rgba_f(0.98, 0.90, 0.22, a)
+    let hot = rgba_f(0.94, 0.99, 1.00, a)
+    d.circle_stroke(cx, cy, sz * 0.34, ring, 2.4, 20i32)
+    d.tri(cx + sz * 0.06, cy - sz * 0.30, cx - sz * 0.16, cy + sz * 0.04, cx + sz * 0.04, cy + sz * 0.04, bolt)
+    d.tri(cx - sz * 0.04, cy - sz * 0.02, cx + sz * 0.16, cy - sz * 0.02, cx - sz * 0.08, cy + sz * 0.31, bolt)
+    d.line(cx + sz * 0.03, cy - sz * 0.22, cx - sz * 0.04, cy + sz * 0.22, hot, 1.6)
+}
+
+priv fn draw_skill_slot(mut d: UiDraw, fonts: FontAtlas, x: f32, y: f32, box_sz: f32, key_label: str, cd_left: f32, cd_max: f32, icon_kind: i32, ready_flash: f32, electro_mode: bool) {
+    let cx = x + box_sz * 0.5
+    let cy = y + box_sz * 0.5
+    let rad = box_sz * 0.50
+    let ready = cd_left <= 0.001
+
+    d.circle_filled(cx + 1.5, cy + 3.0, rad + 2.5, rgba(2u8, 6u8, 11u8, 130u8), 24i32)
+    let bg = if icon_kind == 3i32 && !electro_mode {
+        rgba(34u8, 10u8, 16u8, if ready { 175u8 } else { 150u8 })
+    } else if electro_mode && (icon_kind == 0i32 || icon_kind == 3i32) {
+        rgba(8u8, 22u8, 38u8, if ready { 180u8 } else { 152u8 })
+    } else {
+        rgba(8u8, 18u8, 30u8, if ready { 168u8 } else { 145u8 })
+    }
+    d.circle_filled(cx, cy, rad, bg, 24i32)
+
+    let ring = if !ready {
+        rgba(110u8, 128u8, 148u8, 95u8)
+    } else if icon_kind == 0i32 && electro_mode {
+        mul_alpha(COL_TEAL_BRIGHT, 0.90)
+    } else if icon_kind == 3i32 {
+        if electro_mode { mul_alpha(COL_TEAL_ARCANE, 0.90) } else { mul_alpha(COL_AMBER_FIRE, 0.85) }
+    } else if icon_kind == 2i32 {
+        mul_alpha(COL_SOLAR_GOLD, 0.85)
+    } else if icon_kind == 1i32 {
+        mul_alpha(COL_TEAL_ARCANE, 0.80)
+    } else {
+        mul_alpha(COL_GOLD_ANTIQUE, 0.72)
+    }
+    d.circle_stroke(cx, cy, rad, ring, if ready { 1.8 } else { 1.1 }, 24i32)
+
+    let isz = box_sz * 0.90
+    if icon_kind == 0i32 {
+        if electro_mode { draw_water_bolt_icon(mut d, cx, cy, isz, ready) } else { draw_fireball_icon(mut d, cx, cy, isz, ready) }
+    } else if icon_kind == 1i32 {
+        draw_arcane_shift_icon(mut d, cx, cy, isz, ready)
+    } else if icon_kind == 2i32 {
+        draw_lol_flash_icon(mut d, cx, cy, isz, ready)
+    } else {
+        if electro_mode { draw_storm_overload_icon(mut d, cx, cy, isz, ready) } else { draw_chaos_icon(mut d, cx, cy, isz, ready) }
+    }
+
+    if !ready && cd_max > 0.001 {
+        let frac = std.f32.clamp(cd_left / cd_max, 0.0, 1.0)
+        d.circle_filled(cx, cy, rad - 1.0, rgba(4u8, 9u8, 16u8, 155u8), 24i32)
+        let start_a: f32 = -1.5707963
+        let end_a = start_a + (1.0 - frac) * std.f32.TAU
+        d.arc_stroke(cx, cy, rad, start_a, end_a, if icon_kind == 1i32 { COL_TEAL_BRIGHT } else { COL_GOLD_BRIGHT }, 2.2, 20i32)
+        let cd_txt = if cd_left >= 9.95 { "${std.f32.ceil(cd_left).to_i32()}" } else { fmt_f32_1(cd_left) }
+        d.text_centered_outlined(fonts, cx, cy, cd_txt, 18.0, COL_TEXT_IVORY, rgba(4u8, 8u8, 14u8, 225u8))
+    }
+
+    if ready_flash > 0.01 {
+        let p = 1.0 - std.f32.clamp(ready_flash / 0.35, 0.0, 1.0)
+        let fc = if icon_kind == 3i32 { COL_AMBER_FIRE } else { COL_GOLD_BRIGHT }
+        d.circle_stroke(cx, cy, rad + p * 8.0, mul_alpha(fc, 1.0 - p), 2.2 * (1.0 - p) + 0.5, 24i32)
+    }
+
+    let short_key = if key_label.len() > 4u64 { key_label[0u64..4u64].clone() } else { key_label.clone() }
+    let kw = text_width(fonts, short_key, 13.0)
+    let br = std.f32.max(10.5, kw * 0.5 + 5.0)
+    let by = y + box_sz - 1.0
+    d.circle_filled(cx, by, br, rgba(6u8, 12u8, 20u8, 210u8), 14i32)
+    d.circle_stroke(cx, by, br, if ready { mul_alpha(COL_GOLD_ANTIQUE, 0.78) } else { rgba(90u8, 106u8, 122u8, 130u8) }, 1.0, 14i32)
+    d.text_centered_outlined(fonts, cx, by, short_key, 13.0, if ready { COL_GOLD_BRIGHT } else { rgba(150u8, 164u8, 180u8, 220u8) }, rgba(4u8, 8u8, 14u8, 220u8))
+}
+
+priv fn draw_castigo_slot(mut d: UiDraw, fonts: FontAtlas, x: f32, y: f32, box_sz: f32, key_label: str, unlocked: bool, in_range: bool, deny_flash: f32, t_now: f32) {
+    let cx = x + box_sz * 0.5
+    let cy = y + box_sz * 0.5
+    let rad = box_sz * 0.50
+    let ready_now = unlocked && in_range
+
+    d.circle_filled(cx + 1.5, cy + 3.0, rad + 2.5, rgba(2u8, 6u8, 11u8, 145u8), 24i32)
+    if ready_now {
+        let pulse = 0.5 + 0.5 * std.f32.sin(t_now * 14.0)
+        d.circle_filled(cx, cy, rad + 6.0 + pulse * 5.0, mul_alpha(COL_SOLAR_GOLD, 0.24 + 0.22 * pulse), 24i32)
+    } else if unlocked {
+        let pulse = 0.5 + 0.5 * std.f32.sin(t_now * 7.5)
+        d.circle_filled(cx, cy, rad + 3.0 + pulse * 2.5, mul_alpha(COL_AMBER_FIRE, 0.18 + 0.14 * pulse), 24i32)
+    }
+    let bg = if ready_now { rgba(48u8, 34u8, 8u8, 215u8) } else if unlocked { rgba(38u8, 18u8, 10u8, 198u8) } else { rgba(16u8, 18u8, 26u8, 178u8) }
+    d.circle_filled(cx, cy, rad, bg, 24i32)
+    let ring = if ready_now { COL_GOLD_BRIGHT } else if unlocked { COL_AMBER_FIRE } else { rgba(126u8, 116u8, 98u8, 130u8) }
+    if deny_flash > 0.05 {
+        ring = lerp_col(ring, COL_RUBY_BRIGHT, std.f32.clamp(deny_flash * 2.0, 0.0, 1.0))
+    }
+    d.circle_stroke(cx, cy, rad, ring, if ready_now { 2.6 } else if unlocked { 2.0 } else { 1.3 }, 24i32)
+    draw_castigo_icon(mut d, cx, cy, box_sz * 0.90, unlocked, in_range)
+
+    if !unlocked {
+        d.text_centered_outlined(fonts, cx, cy + 1.0, "<=300", 12.5, rgba(255u8, 224u8, 152u8, 235u8), rgba(4u8, 8u8, 14u8, 220u8))
+    } else if !in_range {
+        d.text_centered_outlined(fonts, cx, cy + 1.0, "RANGO", 11.0, COL_AMBER_FIRE, rgba(4u8, 8u8, 14u8, 220u8))
+    }
+
+    d.text_centered_outlined(fonts, cx, y - 9.0, "CASTIGO", 10.5, if ready_now { COL_GOLD_BRIGHT } else if unlocked { COL_AMBER_FIRE } else { COL_TEXT_SLATE }, rgba(4u8, 8u8, 14u8, 220u8))
+
+    let short_key = if key_label.len() > 4u64 { key_label[0u64..4u64].clone() } else { key_label.clone() }
+    let kw = text_width(fonts, short_key, 13.0)
+    let br = std.f32.max(10.5, kw * 0.5 + 5.0)
+    let by = y + box_sz - 1.0
+    d.circle_filled(cx, by, br, if ready_now { rgba(58u8, 38u8, 6u8, 235u8) } else { rgba(6u8, 12u8, 20u8, 210u8) }, 14i32)
+    d.circle_stroke(cx, by, br, if ready_now { COL_GOLD_BRIGHT } else if unlocked { COL_AMBER_FIRE } else { rgba(90u8, 106u8, 122u8, 130u8) }, 1.2, 14i32)
+    d.text_centered_outlined(fonts, cx, by, short_key, 13.0, if ready_now { COL_TEXT_IVORY } else if unlocked { COL_GOLD_BRIGHT } else { rgba(165u8, 170u8, 180u8, 220u8) }, rgba(4u8, 8u8, 14u8, 220u8))
+}
+
+priv fn draw_target_icon(mut d: UiDraw, cx: f32, cy: f32, r: f32, col: u32) {
+    d.diamond_filled(cx, cy, r * 0.72, r * 0.72, col)
+    d.diamond_filled(cx, cy, r * 0.34, r * 0.34, COL_OBSIDIAN_DEEP)
+    d.line(cx - r * 1.15, cy, cx - r * 0.55, cy, col, 1.5)
+    d.line(cx + r * 0.55, cy, cx + r * 1.15, cy, col, 1.5)
+    d.line(cx, cy - r * 1.15, cx, cy - r * 0.55, col, 1.5)
+    d.line(cx, cy + r * 0.55, cx, cy + r * 1.15, col, 1.5)
+}
+
+priv fn draw_stride_chevrons(mut d: UiDraw, cx: f32, cy: f32, s: f32, col: u32) {
+    for i in 0i32..2i32 {
+        let ox = if i == 0i32 { -s * 0.45 } else { s * 0.30 }
+        d.line(cx + ox - s * 0.40, cy - s * 0.65, cx + ox + s * 0.30, cy, col, 1.9)
+        d.line(cx + ox + s * 0.30, cy, cx + ox - s * 0.40, cy + s * 0.65, col, 1.9)
+    }
+}
+
+// ============================================================================
+// World-Space Pickups, Buff Auras, Orbit Pointers & Flying "+PTS" Pops
+// ============================================================================
+
+priv fn draw_pickups_world_overlays(
+    mut d: UiDraw,
+    fonts: FontAtlas,
+    world: sandshot_game.ArenaWorld,
+    engine: VulkanEngine,
+    state: HudState,
+    t_now: f32,
+) needs { Platform } {
+    let cfg = world.config
+    let p = world.player
+    let buffs = world.buffs
+
+    // 1. Frost rings under slowed enemies
+    if buffs.slow_minions_timer > 0.01 {
+        let fade = std.f32.clamp(buffs.slow_minions_timer, 0.0, 1.0)
+        for i in 0u64..world.npcs.len() {
+            let sc = engine.arena_to_screen(world.npcs[i].pos, 2.0, cfg.width, cfg.height)
+            d.circle_stroke(sc.x, sc.y, 15.0, mul_alpha(rgba(96u8, 214u8, 255u8, 200u8), fade), 1.8, 16i32)
+        }
+    }
+
+    // 2. Player active buff auras
+    if world.alive {
+        let p_scr = engine.arena_to_screen(p.pos, 14.0, cfg.width, cfg.height)
+        if buffs.has_shield {
+            let pulse = 0.5 + 0.5 * std.f32.sin(t_now * 6.5)
+            d.circle_filled(p_scr.x, p_scr.y, 24.0, rgba(140u8, 234u8, 255u8, 36u8), 24i32)
+            d.circle_stroke(p_scr.x, p_scr.y, 24.0 + pulse * 2.0, rgba(215u8, 248u8, 255u8, 220u8), 2.2, 24i32)
+        }
+        if buffs.speed_haste_timer > 0.01 {
+            let foot = engine.arena_to_screen(p.pos, 2.0, cfg.width, cfg.height)
+            let ring_r = 19.0 + std.f32.rem_euclid(t_now * 24.0, 10.0)
+            d.circle_stroke(foot.x, foot.y, ring_r, rgba(74u8, 236u8, 134u8, 150u8), 1.8, 20i32)
+        }
+    }
+
+    // 3. Whisper tags & compass pointers for floating 2.5D orbs
+    let p_scr = engine.arena_to_screen(p.pos, 12.0, cfg.width, cfg.height)
+    let drew_coin_ptr = false
+    for i in 0u64..world.pickups.len() {
+        let pk = world.pickups[i]
+        let remain = pk.max_life - pk.age
+        if remain < 3.0 && std.f32.sin(t_now * 22.0) < -0.25 {
+            continue
+        }
+        let col = pickup_primary_color(pk.kind)
+        let is_coin = pk.kind == sandshot_game.PickupKind.GoldCoins
+        let bob = std.f32.sin(t_now * (if is_coin { 5.2 } else { 3.6 }) + (pk.id & 63u32).to_f32() * 1.37) * (if is_coin { 2.4 } else { 3.6 })
+        let base_scr = engine.arena_to_screen(pk.pos, 2.0, cfg.width, cfg.height)
+
+        if is_coin {
+            if !drew_coin_ptr && world.alive {
+                let dx = base_scr.x - p_scr.x
+                let dy = base_scr.y - p_scr.y
+                let dist = std.f32.hypot(dx, dy)
+                if dist > 118.0 {
+                    drew_coin_ptr = true
+                    let ux = dx / dist
+                    let uy = dy / dist
+                    let px = -uy
+                    let py = ux
+                    let orb_r: f32 = 40.0
+                    d.tri(
+                        p_scr.x + ux * (orb_r + 10.0), p_scr.y + uy * (orb_r + 10.0),
+                        p_scr.x + ux * orb_r + px * 5.2, p_scr.y + uy * orb_r + py * 5.2,
+                        p_scr.x + ux * orb_r - px * 5.2, p_scr.y + uy * orb_r - py * 5.2,
+                        rgba(255u8, 218u8, 64u8, 220u8),
+                    )
+                }
+            }
+            continue
+        }
+
+        let anc = engine.arena_to_screen(pk.pos, 32.0 + bob, cfg.width, cfg.height)
+        if sandshot_game.pickup_meta(pk.kind) is .Some(meta) {
+            let tw = text_width(fonts, meta.short_tag, 11.5)
+            draw_soft_backdrop(mut d, anc.x, anc.y - 4.0, tw * 0.55 + 8.0, 8.5, 0.42)
+            d.text_centered_outlined(fonts, anc.x, anc.y - 4.0, meta.short_tag, 11.5, mul_alpha(col, 0.94), rgba(4u8, 8u8, 14u8, 220u8))
+        }
+
+        if world.alive {
+            let dx = base_scr.x - p_scr.x
+            let dy = base_scr.y - p_scr.y
+            let dist = std.f32.hypot(dx, dy)
+            if dist > 118.0 {
+                let ux = dx / dist
+                let uy = dy / dist
+                let px = -uy
+                let py = ux
+                let orb_r: f32 = 40.0
+                d.tri(
+                    p_scr.x + ux * (orb_r + 10.0), p_scr.y + uy * (orb_r + 10.0),
+                    p_scr.x + ux * orb_r + px * 5.2, p_scr.y + uy * orb_r + py * 5.2,
+                    p_scr.x + ux * orb_r - px * 5.2, p_scr.y + uy * orb_r - py * 5.2,
+                    mul_alpha(col, 0.88),
+                )
+            }
+        }
+    }
+
+    // 4. Flying World-Space -> Score Counter "+POINTS" Bezier Animation
+    let target_x = d.screen_w * 0.5
+    let target_y: f32 = 30.0
+    for i in 0u64..16u64 {
+        let wp = state.world_point_pops[i]
+        if !wp.active || wp.points == 0u32 {
+            continue
+        }
+        let u = std.f32.clamp(wp.age / std.f32.max(0.1, wp.duration), 0.0, 1.0)
+        let c1 = group_primary_color(wp.group)
+        let c2 = group_secondary_color(wp.group)
+        let origin = engine.arena_to_screen(wp.world_pos, 24.0, cfg.width, cfg.height)
+        let lift: f32 = if wp.is_big { 54.0 } else { 36.0 }
+        let hover_x = origin.x + wp.jitter_x
+        let hover_y = origin.y - lift
+
+        let dx = hover_x
+        let dy = hover_y
+        let t_scale: f32 = 1.0
+        let alpha: f32 = 1.0
+
+        if u < 0.52 {
+            let p1 = u / 0.52
+            let rise = ease_out_cubic(p1)
+            dx = origin.x + wp.jitter_x * rise
+            dy = origin.y - lift * rise
+            t_scale = if p1 < 0.28 {
+                0.48 + 0.94 * ease_out_cubic(p1 / 0.28)
+            } else {
+                1.42 - 0.34 * ease_out_cubic((p1 - 0.28) / 0.72)
+            }
+        } else {
+            let p2 = (u - 0.52) / 0.48
+            let t = p2 * p2 * (3.0 - 2.0 * p2)
+            let ctrl_x = (hover_x + target_x) * 0.5 + (if hover_x < target_x { -42.0 } else { 42.0 })
+            let ctrl_y = std.f32.min(hover_y, target_y) - 30.0
+            let inv = 1.0 - t
+            dx = inv * inv * hover_x + 2.0 * inv * t * ctrl_x + t * t * target_x
+            dy = inv * inv * hover_y + 2.0 * inv * t * ctrl_y + t * t * target_y
+            t_scale = 1.08 * (1.0 - 0.45 * t)
+            alpha = if p2 > 0.78 { 1.0 - (p2 - 0.78) / 0.22 } else { 1.0 }
+
+            for k in 1i32..4i32 {
+                let tk = std.f32.max(0.0, t - k.to_f32() * 0.055)
+                let ik = 1.0 - tk
+                let tpx = ik * ik * hover_x + 2.0 * ik * tk * ctrl_x + tk * tk * target_x
+                let tpy = ik * ik * hover_y + 2.0 * ik * tk * ctrl_y + tk * tk * target_y
+                let tr = (if wp.is_big { 3.8 } else { 2.6 }) * (1.0 - k.to_f32() * 0.22)
+                let tc = if (k & 1i32) != 0i32 { c2 } else { c1 }
+                d.circle_filled(tpx, tpy, tr, mul_alpha(tc, alpha * (0.72 - k.to_f32() * 0.16)), 10i32)
+            }
+        }
+
+        let pt_txt = if wp.is_big {
+            if wp.is_x2 { "+${wp.points} PTS x2!" } else { "+${wp.points} PTS" }
+        } else {
+            "+${wp.points}"
+        }
+        let px = (if wp.is_big { 22.5 } else { 17.0 }) * t_scale
+        let tw = text_width(fonts, pt_txt, px)
+        draw_soft_backdrop(mut d, dx, dy, tw * 0.60 + 10.0, px * 0.62 + 5.0, 0.52 * alpha)
+        let col = mul_alpha(if wp.is_x2 { COL_SOLAR_GOLD } else { c1 }, alpha)
+        d.text_centered_outlined(fonts, dx, dy, pt_txt, px, col, mul_alpha(rgba(4u8, 8u8, 14u8, 225u8), alpha))
+    }
+}
+
+// ============================================================================
+// Frameless Gameplay HUD Layer (Always drawn BEFORE modals/menus!)
+// ============================================================================
+
+pub fn draw_gameplay_hud(
+    mut d: UiDraw,
+    mut inp: UiInput,
+    fonts: FontAtlas,
+    world: sandshot_game.ArenaWorld,
+    engine: VulkanEngine,
+    settings: sandshot_core.UserSettings,
+    mut state: HudState,
+    mut sound: sandshot_audio.SoundEngine,
+    t_now: f32,
+    now_sec: f64,
+) needs { Platform } {
+    if state.show_main_menu && !state.has_started_once {
+        return
+    }
+
+    draw_pickups_world_overlays(mut d, fonts, world, engine, state, t_now)
+
+    let cx = d.screen_w * 0.5
+    let cfg = world.config
+    let p = world.player
+    let is_x2 = world.is_double_score_active()
+    let ov = state.overdrive_blend
+    let sh_col = rgba(4u8, 8u8, 14u8, 225u8)
+
+    // 1A. Top-Left Floating Ruby Hearts + Next-100-Kill Crystal Gauge
+    {
+        let total_hearts = if world.total_hearts() < 0i32 { 0i32 } else { world.total_hearts() }
+        let vis_hearts = if total_hearts < 1i32 { 1i32 } else if total_hearts > 5i32 { 5i32 } else { total_hearts }
+        let overflow = if total_hearts > 5i32 { total_hearts - 5i32 } else { 0i32 }
+        let heart_pitch: f32 = 28.0
+        let hearts_w = vis_hearts.to_f32() * heart_pitch + (if overflow > 0i32 { 30.0 } else { 0.0 })
+        let hx0: f32 = 20.0
+        let hcy: f32 = 58.0
+
+        draw_soft_backdrop(mut d, hx0 + (hearts_w + 96.0) * 0.45, hcy, (hearts_w + 124.0) * 0.55, 24.0, 0.36)
+
+        let hb_period: f32 = if total_hearts <= 1i32 && world.alive { 0.85 } else { 1.40 }
+        let hb_phase = std.f32.rem_euclid(t_now, hb_period)
+        let d1 = (hb_phase - 0.12) / 0.055
+        let d2 = (hb_phase - 0.29) / 0.065
+        let beat = 1.0 + 0.085 * std.f32.exp(-d1 * d1) + 0.055 * std.f32.exp(-d2 * d2)
+
+        for i in 0i32..vis_hearts {
+            let hcx = hx0 + 12.0 + i.to_f32() * heart_pitch
+            if total_hearts == 0i32 {
+                draw_ruby_heart(mut d, hcx, hcy, 11.4, 1.0, 0.55, true)
+                continue
+            }
+            let h_scale: f32 = if i == 0i32 { beat } else { 1.0 }
+            if state.heart_gain_timer > 0.01 && i == vis_hearts - 1i32 {
+                let prog = 1.0 - std.f32.clamp(state.heart_gain_timer / 0.70, 0.0, 1.0)
+                h_scale = if prog < 0.35 {
+                    0.25 + (1.38 - 0.25) * ease_out_cubic(prog / 0.35)
+                } else {
+                    1.38 + (1.0 - 1.38) * ease_out_cubic((prog - 0.35) / 0.65)
+                }
+                d.circle_stroke(hcx, hcy, 11.0 + prog * 28.0, mul_alpha(COL_GOLD_BRIGHT, (1.0 - prog) * 0.92), 2.2 * (1.0 - prog) + 0.5, 22i32)
+                for sp in 0i32..6i32 {
+                    let ang = sp.to_f32() * 1.0471975 + 0.26
+                    let dist = 10.0 + prog * 24.0
+                    let sr = 3.2 * (1.0 - prog)
+                    d.diamond_filled(hcx + std.f32.cos(ang) * dist, hcy + std.f32.sin(ang) * dist, sr, sr, mul_alpha(if (sp & 1i32) != 0i32 { COL_RUBY_BRIGHT } else { COL_GOLD_BRIGHT }, 1.0 - prog))
+                }
+            }
+            d.circle_filled(hcx + 1.5, hcy + 3.0, 11.5 * h_scale, rgba(4u8, 6u8, 12u8, 115u8), 14i32)
+            draw_ruby_heart(mut d, hcx, hcy, 11.8, h_scale, 1.0, false)
+        }
+
+        if state.heart_break_timer > 0.01 {
+            let prog = 1.0 - std.f32.clamp(state.heart_break_timer / 0.65, 0.0, 1.0)
+            let bcx = hx0 + 12.0 + state.broken_heart_slot.to_f32() * heart_pitch
+            if prog < 0.16 {
+                d.circle_filled(bcx, hcy, 16.0 * (1.0 - prog / 0.16), mul_alpha(COL_RUBY_SPEC, 0.85), 14i32)
+            }
+            let dx_arr: [f32; 4] = [-18.0, 16.0, -12.0, 15.0]
+            let dy_arr: [f32; 4] = [-14.0, -12.0, 10.0, 8.0]
+            for s in 0u64..4u64 {
+                let sz = 4.6 * (1.0 - prog * 0.6)
+                d.diamond_filled(bcx + dx_arr[s] * prog, hcy + dy_arr[s] * prog + 38.0 * prog * prog, sz, sz * 0.8, mul_alpha(if (s & 1u64) != 0u64 { COL_RUBY_BRIGHT } else { COL_RUBY_CORE }, 1.0 - prog))
+            }
+        }
+
+        if overflow > 0i32 {
+            d.text_outlined(fonts, hx0 + 6.0 + vis_hearts.to_f32() * heart_pitch, hcy - 8.5, "+${overflow}", 15.0, COL_GOLD_BRIGHT, sh_col)
+        }
+
+        let gx = hx0 + hearts_w + 10.0
+        let interval = if cfg.heart_kills_interval > 1u32 { cfg.heart_kills_interval } else { 1u32 }
+        let mod_kills = world.heart_progress_mod()
+        let heart_frac = if world.heart.active { 1.0 } else { mod_kills.to_f32() / interval.to_f32() }
+        let mini_pulse = if world.heart.active { 1.0 + 0.15 * std.f32.sin(t_now * 10.0) } else { 1.0 }
+        draw_ruby_heart(mut d, gx + 8.0, hcy, 7.2, mini_pulse, if heart_frac > 0.5 { 1.0 } else { 0.88 }, heart_frac <= 0.05)
+
+        let tx = gx + 21.0
+        let bar_w: f32 = 68.0
+        if world.heart.active {
+            let alert_col = lerp_col(COL_GOLD_BRIGHT, COL_RUBY_BRIGHT, 0.5 + 0.5 * std.f32.sin(t_now * 11.0))
+            d.text_outlined(fonts, tx, hcy - 13.0, "¡EN ARENA!", 12.5, alert_col, sh_col)
+            d.rect_filled(tx - 1.0, hcy + 3.0, bar_w + 2.0, 6.5, rgba(4u8, 8u8, 14u8, 175u8))
+            d.rect_hgrad(tx, hcy + 4.0, bar_w, 4.5, COL_RUBY_CORE, COL_GOLD_BRIGHT)
+        } else {
+            let num_s = "${mod_kills}"
+            let den_s = "/${interval}"
+            let nw = text_width(fonts, num_s, 12.5)
+            d.text_outlined(fonts, tx, hcy - 13.0, num_s, 12.5, COL_TEXT_IVORY, sh_col)
+            d.text_outlined(fonts, tx + nw + 1.0, hcy - 12.0, den_s, 11.5, COL_TEXT_SLATE, sh_col)
+            d.rect_filled(tx, hcy + 4.5, bar_w, 4.0, rgba(6u8, 12u8, 20u8, 165u8))
+            let fw = bar_w * heart_frac
+            if fw > 1.0 {
+                d.rect_hgrad(tx, hcy + 4.5, fw, 4.0, COL_RUBY_DEEP, COL_RUBY_BRIGHT)
+                d.rect_filled(tx + fw - 1.5, hcy + 4.5, 1.5, 4.0, COL_GOLD_BRIGHT)
+            }
+        }
+
+        if !world.is_boss_active() && total_hearts < cfg.boss_trigger_hearts {
+            d.text_outlined(fonts, hx0, hcy + 16.0, "JEFE EN ${total_hearts}/${cfg.boss_trigger_hearts} CORAZONES", 11.0, rgba(236u8, 202u8, 128u8, 205u8), sh_col)
+        }
+    }
+
+    // 1B. Top-Center Floating Score + Meta Strip + Q Streak Bar
+    {
+        draw_soft_backdrop(mut d, cx, 54.0, 215.0, 52.0, 0.42)
+        let score_txt = "${world.score}"
+        let pop_t = std.f32.clamp(state.score_pop_timer / 0.24, 0.0, 1.0)
+        let score_px = 44.0 * (1.0 + 0.18 * ease_out_cubic(pop_t))
+        let sw = text_width(fonts, score_txt, score_px)
+        if ov > 0.05 {
+            let pulse = 0.72 + 0.28 * std.f32.sin(t_now * 6.5)
+            d.circle_filled(cx, 31.0, 36.0, mul_alpha(COL_AMBER_FIRE, 0.14 * ov * pulse), 22i32)
+        }
+        d.text_centered_outlined(fonts, cx, 30.0, score_txt, score_px, if is_x2 { rgba(255u8, 240u8, 174u8, 255u8) } else { COL_TEXT_IVORY }, sh_col)
+
+        for i in 0u64..6u64 {
+            let pip = state.score_pips[i]
+            if !pip.active {
+                continue
+            }
+            let pr = std.f32.clamp(pip.age / 0.65, 0.0, 1.0)
+            let al = if pr < 0.45 { 1.0 } else { 1.0 - (pr - 0.45) / 0.55 }
+            let dbl = pip.delta >= 2i32
+            let px_x = cx + sw * 0.5 + 12.0 + pip.jitter_x
+            let px_y = 22.0 - 24.0 * pr
+            let col = mul_alpha(if dbl { COL_SOLAR_GOLD } else { rgba(184u8, 242u8, 255u8, 255u8) }, al)
+            d.text_outlined(fonts, px_x, px_y, "+${pip.delta}", if dbl { 18.0 } else { 15.0 }, col, mul_alpha(sh_col, al))
+            if dbl {
+                d.diamond_filled(px_x - 5.5, px_y + 9.0, 2.8, 2.8, mul_alpha(COL_GOLD_BRIGHT, al))
+            }
+        }
+
+        let time_s = format_duration(world.survival_time)
+        let s_alias = if state.active_alias.is_empty() { "Jugador" } else { state.active_alias.clone() }
+        let s_mode = if world.is_electro_coop() { " · CORTOCIRCUITO" } else { "" }
+        let s_mid = " · ${time_s} · "
+        let s_diff = sandshot_game.difficulty_label(world.difficulty)
+        let s_best = if world.best_score > 0u32 { " · MEJOR ${world.best_score}" } else { "" }
+        let m_px: f32 = 12.5
+        let w1 = text_width(fonts, s_alias, m_px)
+        let wm = text_width(fonts, s_mode, m_px)
+        let w2 = text_width(fonts, s_mid, m_px)
+        let w3 = text_width(fonts, s_diff, m_px)
+        let w4 = text_width(fonts, s_best, m_px)
+        let mx = cx - (w1 + wm + w2 + w3 + w4) * 0.5
+        let my: f32 = 52.0
+        d.text_outlined(fonts, mx, my, s_alias, m_px, COL_GOLD_BRIGHT, sh_col)
+        mx += w1
+        if !s_mode.is_empty() {
+            d.text_outlined(fonts, mx, my, s_mode, m_px, COL_TEAL_BRIGHT, sh_col)
+            mx += wm
+        }
+        d.text_outlined(fonts, mx, my, s_mid, m_px, COL_TEXT_IVORY, sh_col)
+        mx += w2
+        d.text_outlined(fonts, mx, my, s_diff, m_px, difficulty_color(world.difficulty), sh_col)
+        mx += w3
+        if !s_best.is_empty() {
+            d.text_outlined(fonts, mx, my, s_best, m_px, COL_GOLD_ANTIQUE, sh_col)
+        }
+
+        // Q Streak Bar
+        let streak = world.skillshot_streak
+        let thresh = if cfg.skillshot_streak_threshold > 1u32 { cfg.skillshot_streak_threshold } else { 1u32 }
+        let bar_w = 286.0 + 18.0 * ov
+        let shake_dx = if state.streak_break_timer > 0.001 { std.f32.sin(state.streak_break_timer * 52.0) * 6.0 * (state.streak_break_timer / 0.65) } else { 0.0 }
+        let s_left = cx - bar_w * 0.5 + shake_dx
+        let s_right = s_left + bar_w
+        let scy: f32 = 78.0
+        let break_frac = std.f32.clamp(state.streak_break_timer / 0.65, 0.0, 1.0)
+
+        let hit_pop = 1.0 + 0.14 * ease_out_cubic(std.f32.clamp(state.streak_hit_timer / 0.22, 0.0, 1.0))
+        d.diamond_filled(s_left + 8.0, scy, 5.2 * hit_pop, 5.2 * hit_pop, rgba(6u8, 10u8, 16u8, 210u8))
+        d.diamond_filled(s_left + 8.0, scy, 4.2 * hit_pop, 4.2 * hit_pop, if is_x2 { COL_SOLAR_GOLD } else { COL_AMBER_FIRE })
+        d.diamond_filled(s_left + 8.0, scy, 1.8, 1.8, COL_TEXT_IVORY)
+
+        if is_x2 {
+            let q_px = 15.0 * hit_pop
+            d.text_outlined(fonts, s_left + 18.0, scy - q_px * 0.5, "Q ${streak}", q_px, COL_SOLAR_GOLD, sh_col)
+        } else {
+            let ns = "Q ${streak}"
+            let nw = text_width(fonts, ns, 13.0)
+            d.text_outlined(fonts, s_left + 18.0, scy - 6.5, ns, 13.0, COL_TEXT_IVORY, sh_col)
+            d.text_outlined(fonts, s_left + 18.0 + nw + 1.0, scy - 5.5, "/${thresh}", 11.5, COL_TEXT_SLATE, sh_col)
+        }
+
+        let track_x = s_left + 74.0
+        let track_w = bar_w - 122.0
+        let track_h = 7.5 + 2.0 * ov
+        let track_y = scy - track_h * 0.5
+
+        if break_frac > 0.05 {
+            d.rect_filled(track_x, track_y, track_w, track_h, mul_alpha(rgba(130u8, 24u8, 34u8, 210u8), break_frac))
+            let ba = std.f32.min(1.0, break_frac * 1.6)
+            d.text_centered_outlined(fonts, track_x + track_w * 0.5, scy, "RACHA ROTA", 13.0, mul_alpha(rgba(255u8, 168u8, 176u8, 255u8), ba), mul_alpha(sh_col, ba))
+        } else if is_x2 {
+            d.rect_filled(track_x - 1.5, track_y - 1.5, track_w + 3.0, track_h + 3.0, rgba(4u8, 8u8, 14u8, 185u8))
+            d.rect_hgrad(track_x, track_y, track_w, track_h, rgba(255u8, 120u8, 24u8, 255u8), COL_SOLAR_GOLD)
+            let sweep_u = std.f32.rem_euclid(t_now * 0.90, 1.40) - 0.20
+            let sx0 = std.f32.clamp(track_x + sweep_u * track_w, track_x, track_x + track_w - 14.0)
+            d.rect_filled(sx0, track_y, 14.0, track_h, rgba(255u8, 252u8, 220u8, 160u8))
+            for e in 0i32..5i32 {
+                let ep = std.f32.rem_euclid(t_now * 1.30 + e.to_f32() * 0.21, 1.0)
+                let ex = track_x + track_w * (0.12 + 0.19 * e.to_f32()) + std.f32.sin(ep * 6.0 + e.to_f32()) * 3.0
+                let ey = track_y - 2.0 - ep * 12.0
+                let er = 2.6 * (1.0 - ep)
+                d.diamond_filled(ex, ey, er, er * 1.2, mul_alpha(if (e & 1i32) != 0i32 { COL_GOLD_BRIGHT } else { COL_AMBER_FIRE }, 1.0 - ep))
+            }
+        } else {
+            let seg_gap: f32 = 4.0
+            let seg_w = (track_w - seg_gap * 4.0) / 5.0
+            let per_seg = thresh.to_f32() / 5.0
+            for seg in 0i32..5i32 {
+                let sx = track_x + seg.to_f32() * (seg_w + seg_gap)
+                d.rect_filled(sx - 1.0, track_y - 1.0, seg_w + 2.0, track_h + 2.0, rgba(5u8, 10u8, 16u8, 155u8))
+                let seg_fill = std.f32.clamp((streak.to_f32() - seg.to_f32() * per_seg) / per_seg, 0.0, 1.0)
+                if seg_fill > 0.001 {
+                    let cl = if seg == 4i32 { COL_AMBER_FIRE } else if seg >= 2i32 { rgba(60u8, 200u8, 196u8, 255u8) } else { rgba(38u8, 184u8, 204u8, 255u8) }
+                    let cr = if seg == 4i32 { rgba(255u8, 224u8, 102u8, 255u8) } else if seg >= 2i32 { rgba(255u8, 176u8, 56u8, 255u8) } else { rgba(72u8, 228u8, 238u8, 255u8) }
+                    let fw = seg_w * seg_fill
+                    d.rect_hgrad(sx, track_y, fw, track_h, cl, cr)
+                    if seg_fill < 0.999 {
+                        d.rect_filled(sx + fw - 1.5, track_y, 1.5, track_h, COL_GOLD_BRIGHT)
+                    }
+                }
+            }
+        }
+
+        if is_x2 {
+            let pulse = 0.5 + 0.5 * std.f32.sin(t_now * 14.0)
+            let xcx = s_right - 18.0
+            d.circle_filled(xcx, scy, 15.0 + 2.5 * pulse, mul_alpha(COL_AMBER_FIRE, 0.30 + 0.22 * pulse), 18i32)
+            d.circle_filled(xcx, scy, 12.0, COL_SOLAR_GOLD, 18i32)
+            d.circle_stroke(xcx, scy, 12.0, COL_GOLD_BRIGHT, 1.4, 18i32)
+            d.text_centered(fonts, xcx, scy, "x2", 14.0, rgba(18u8, 10u8, 4u8, 255u8))
+        } else {
+            d.text_outlined(fonts, s_right - 30.0, scy - 6.5, "1x", 13.0, COL_TEXT_SLATE, sh_col)
+        }
+    }
+
+    // 1B2. Boss Health Bar + 300 HP Castigo Threshold
+    if world.is_boss_active() {
+        let b = world.boss
+        let is_elec = b.kind == sandshot_game.BossKind.VoltMechaRooster
+        let exec_rdy = b.execute_ready && b.hp > 0.5
+        let in_rng = world.is_player_in_castigo_range()
+        let hp_frac = std.f32.clamp(b.hp / std.f32.max(1.0, b.max_hp), 0.0, 1.0)
+        let disp_frac = std.f32.clamp(b.display_hp / std.f32.max(1.0, b.max_hp), 0.0, 1.0)
+        let exec_frac = std.f32.clamp(cfg.castigo_execute_hp / std.f32.max(1.0, b.max_hp), 0.05, 0.50)
+
+        let bw = std.f32.clamp(d.screen_w * 0.40, 380.0, 520.0)
+        let bh: f32 = 18.0
+        let bx = cx - bw * 0.5
+        let by: f32 = 114.0
+
+        draw_soft_backdrop(mut d, cx, by + 8.0, bw * 0.62, 34.0, 0.58)
+        let hdr = "${sandshot_game.boss_name(b.kind)} · ${sandshot_game.boss_subtitle(b.kind)}"
+        let name_col = if exec_rdy { lerp_col(COL_SOLAR_GOLD, COL_TEXT_IVORY, 0.5 + 0.5 * std.f32.sin(t_now * 14.0)) } else if is_elec { COL_TEAL_BRIGHT } else { COL_GOLD_BRIGHT }
+        d.text_centered_outlined(fonts, cx, by - 11.0, hdr, 15.5, name_col, sh_col)
+
+        let rim = if exec_rdy { if in_rng { COL_GOLD_BRIGHT } else { COL_AMBER_FIRE } } else if is_elec { COL_TEAL_ARCANE } else { COL_RUBY_BRIGHT }
+        draw_chamfer_panel(mut d, bx - 2.0, by - 2.0, bw + 4.0, bh + 4.0, 5.0, rgba(16u8, 20u8, 30u8, 235u8), rgba(6u8, 10u8, 16u8, 240u8), rim, if exec_rdy { 2.0 } else { 1.4 }, true)
+
+        if disp_frac > hp_frac + 0.002 {
+            d.rect_filled(bx, by, bw * disp_frac, bh, rgba(255u8, 238u8, 196u8, 195u8))
+        }
+        if hp_frac > 0.001 {
+            let fl = if exec_rdy { lerp_col(COL_AMBER_FIRE, COL_SOLAR_GOLD, 0.5 + 0.5 * std.f32.sin(t_now * 16.0)) } else if is_elec { rgba(18u8, 148u8, 230u8, 255u8) } else { rgba(178u8, 22u8, 42u8, 255u8) }
+            let fr = if exec_rdy { COL_GOLD_BRIGHT } else if is_elec { rgba(72u8, 238u8, 255u8, 255u8) } else { rgba(255u8, 118u8, 34u8, 255u8) }
+            d.rect_hgrad(bx, by, bw * hp_frac, bh, fl, fr)
+        }
+
+        let notch_x = bx + bw * exec_frac
+        if !exec_rdy && hp_frac > exec_frac {
+            d.rect_filled(bx, by, notch_x - bx, bh, rgba(255u8, 214u8, 68u8, 52u8))
+        }
+        d.line(notch_x, by - 3.0, notch_x, by + bh + 3.0, COL_GOLD_BRIGHT, 2.2)
+        d.diamond_filled(notch_x, by - 3.0, 3.6, 3.6, COL_SOLAR_GOLD)
+
+        let hp_i = std.f32.ceil(b.hp).to_i32()
+        let mhp_i = std.f32.ceil(b.max_hp).to_i32()
+        let hp_txt = if exec_rdy { "${hp_i} / ${mhp_i}  [CASTIGO]" } else { "${hp_i} / ${mhp_i}" }
+        d.text_centered_outlined(fonts, cx, by + bh * 0.5, hp_txt, 12.5, COL_TEXT_IVORY, sh_col)
+
+        if exec_rdy {
+            let f_key = sandshot_core.scancode_name(settings.keys.cast_f)
+            let em_msg = if in_rng {
+                "¡EN RANGO! PULSA [${f_key}] CASTIGO (300 DAÑO VERDADERO)"
+            } else {
+                "300 HP · ACÉRCATE AL CÍRCULO Y PULSA [${f_key}] CASTIGO"
+            }
+            let em_col = if in_rng { lerp_col(COL_GOLD_BRIGHT, COL_TEXT_IVORY, 0.5 + 0.5 * std.f32.sin(t_now * 18.0)) } else { COL_AMBER_FIRE }
+            d.text_centered_outlined(fonts, cx, by + bh + 11.0, em_msg, 13.0, em_col, sh_col)
+
+            if !state.show_main_menu {
+                let b_top = engine.arena_to_screen(b.pos, 92.0, cfg.width, cfg.height)
+                let bob = std.f32.sin(t_now * 11.0) * 4.5
+                let safe_y = std.f32.max(b_top.y, by + bh + 44.0)
+                let wtag = if in_rng { "CASTIGO [${f_key}]!" } else { "300 HP · [${f_key}]" }
+                let wtw = text_width(fonts, wtag, 14.5)
+                draw_soft_backdrop(mut d, b_top.x, safe_y - 8.0 + bob, wtw * 0.58 + 12.0, 12.0, 0.56)
+                d.text_centered_outlined(fonts, b_top.x, safe_y - 8.0 + bob, wtag, 14.5, em_col, sh_col)
+            }
+        } else {
+            d.text_centered_outlined(fonts, notch_x, by + bh + 9.0, "300", 10.5, COL_GOLD_ANTIQUE, sh_col)
+        }
+    }
+
+    // 1C. Floating Game Callout Banner
+    if state.active_callout.kind != CalloutKind.None && !state.show_main_menu {
+        let co = state.active_callout
+        let dur = std.f32.max(0.45, co.duration)
+        let t = co.age
+        let alpha: f32 = 1.0
+        let y_off: f32 = 0.0
+        let wing_frac: f32 = 1.0
+        let title_scale: f32 = 1.0
+        if t < 0.24 {
+            let ep = ease_out_cubic(t / 0.24)
+            alpha = ep
+            y_off = (1.0 - ep) * 16.0
+            wing_frac = ep
+            title_scale = 0.90 + 0.10 * ep
+        } else if t > dur - 0.40 {
+            let qp = ease_in_quad((t - (dur - 0.40)) / 0.40)
+            alpha = 1.0 - qp
+            y_off = -10.0 * qp
+        }
+
+        let title_col = COL_SOLAR_GOLD
+        let sub_col = rgba(255u8, 224u8, 168u8, 255u8)
+        let rule_col = COL_GOLD_ANTIQUE
+        let flank_hearts = false
+        match co.kind {
+            .Overdrive25 => { title_col = COL_SOLAR_GOLD; rule_col = COL_SOLAR_GOLD }
+            .HeartSpawned => { title_col = COL_RUBY_BRIGHT; sub_col = rgba(255u8, 206u8, 220u8, 255u8); rule_col = COL_RUBY_CORE; flank_hearts = true }
+            .HeartCollected => { title_col = COL_GOLD_BRIGHT; sub_col = rgba(255u8, 178u8, 200u8, 255u8); rule_col = COL_GOLD_ANTIQUE; flank_hearts = true }
+            .HeartRevive => { title_col = COL_TEAL_BRIGHT; sub_col = rgba(255u8, 236u8, 170u8, 255u8); rule_col = COL_TEAL_ARCANE }
+            .StreakBroken => { title_col = rgba(255u8, 146u8, 154u8, 255u8); sub_col = rgba(210u8, 194u8, 200u8, 240u8); rule_col = COL_ASH_BREAK }
+            .PickupGrabbed => { title_col = group_primary_color(co.group); sub_col = group_secondary_color(co.group); rule_col = title_col }
+            .CastigoHint => { title_col = COL_AMBER_FIRE; sub_col = COL_GOLD_BRIGHT; rule_col = COL_AMBER_FIRE }
+            .BossAlert => {
+                title_col = if co.group == sandshot_game.PickupGroup.Control { COL_TEAL_BRIGHT } else { COL_RUBY_BRIGHT }
+                sub_col = COL_GOLD_BRIGHT
+                rule_col = title_col
+            }
+            .BossExecute | .BossVictory => { title_col = COL_SOLAR_GOLD; sub_col = COL_TEXT_IVORY; rule_col = COL_GOLD_BRIGHT }
+            .None => {}
+        }
+
+        let t_px = 22.0 * title_scale
+        let tw = text_width(fonts, co.title, t_px)
+        let sw = text_width(fonts, co.sub, 12.5)
+        let half_w = std.f32.clamp(std.f32.max(tw, sw) * 0.5 + 56.0, 165.0, 305.0)
+        let top_y = (if world.is_boss_active() { 162.0 } else { 104.0 }) + y_off
+
+        draw_soft_backdrop(mut d, cx, top_y + 22.0, half_w * 1.05, 28.0, 0.44 * alpha)
+        draw_filigree_rule(mut d, cx, top_y + 45.0, half_w * 0.62 * wing_frac, rule_col, alpha * 0.78)
+        let orn_x = tw * 0.5 + 16.0
+        if flank_hearts {
+            draw_ruby_heart(mut d, cx - orn_x, top_y + 14.0, 6.4, 1.0, alpha, false)
+            draw_ruby_heart(mut d, cx + orn_x, top_y + 14.0, 6.4, 1.0, alpha, false)
+        } else {
+            d.diamond_filled(cx - orn_x, top_y + 14.0, 4.4, 4.4, mul_alpha(rule_col, alpha))
+            d.diamond_filled(cx + orn_x, top_y + 14.0, 4.4, 4.4, mul_alpha(rule_col, alpha))
+        }
+        d.text_centered_outlined(fonts, cx, top_y + 13.0, co.title, t_px, mul_alpha(title_col, alpha), mul_alpha(sh_col, alpha))
+        d.text_centered_outlined(fonts, cx, top_y + 33.0, co.sub, 12.5, mul_alpha(sub_col, alpha), mul_alpha(sh_col, alpha))
+    }
+
+    // 1D. Screen-Space Heart Locator + Orbiting Compass
+    if world.heart.active && !state.show_main_menu {
+        let bob = std.f32.sin(t_now * 6.5) * 6.0
+        let h_top = engine.arena_to_screen(world.heart.pos, 34.0, cfg.width, cfg.height)
+        let h_base = engine.arena_to_screen(world.heart.pos, 6.0, cfg.width, cfg.height)
+
+        let cyc = std.f32.rem_euclid(t_now * 1.15, 1.0)
+        let ring_r = 22.0 + cyc * 32.0
+        let ring_a = ((1.0 - cyc) * 235.0).to_u8()
+        d.circle_stroke(h_base.x, h_base.y, ring_r + 1.5, rgba(8u8, 4u8, 12u8, ring_a), 4.0, 28i32)
+        d.circle_stroke(h_base.x, h_base.y, ring_r, rgba(255u8, 36u8, 92u8, ring_a), 2.2, 28i32)
+
+        let bcx = h_top.x
+        let bcy = h_top.y - 26.0 + bob
+        let tw = text_width(fonts, "VIDA EXTRA", 13.5)
+        draw_soft_backdrop(mut d, bcx, bcy, tw * 0.55 + 16.0, 14.0, 0.58)
+        d.text_centered_outlined(fonts, bcx, bcy, "VIDA EXTRA", 13.5, COL_GOLD_BRIGHT, sh_col)
+        d.tri(bcx - 10.0, bcy + 10.0, bcx + 10.0, bcy + 10.0, bcx, bcy + 23.5, rgba(8u8, 4u8, 12u8, 240u8))
+        d.tri(bcx - 8.0, bcy + 11.0, bcx + 8.0, bcy + 11.0, bcx, bcy + 21.0, COL_RUBY_CORE)
+
+        if world.alive {
+            let p_scr = engine.arena_to_screen(p.pos, 12.0, cfg.width, cfg.height)
+            let dx = h_base.x - p_scr.x
+            let dy = h_base.y - p_scr.y
+            let dist = std.f32.hypot(dx, dy)
+            if dist > 78.0 {
+                let ux = dx / dist
+                let uy = dy / dist
+                let px = -uy
+                let py = ux
+                let orb = 46.0 + std.f32.sin(t_now * 8.0) * 4.0
+                let ax = p_scr.x + ux * (orb + 14.0)
+                let ay = p_scr.y + uy * (orb + 14.0)
+                let lx = p_scr.x + ux * orb + px * 8.5
+                let ly = p_scr.y + uy * orb + py * 8.5
+                let rx = p_scr.x + ux * orb - px * 8.5
+                let ry = p_scr.y + uy * orb - py * 8.5
+                d.tri(ax + ux * 2.5, ay + uy * 2.5, lx + px * 2.0 - ux * 1.5, ly + py * 2.0 - uy * 1.5, rx - px * 2.0 - ux * 1.5, ry - py * 2.0 - uy * 1.5, rgba(10u8, 4u8, 14u8, 245u8))
+                d.tri(ax, ay, lx, ly, rx, ry, COL_RUBY_CORE)
+            }
+        }
+    }
+
+    // 1E. Bottom Floating Skill Medallions (Q/E/F/R) + Active Buff Pills + Bajas + Distancia km
+    {
+        let box_sz = std.f32.clamp(d.screen_h * 0.082, 54.0, 68.0)
+        let gap: f32 = 14.0
+        let slots_w = box_sz * 4.0 + gap * 3.0
+        let start_x = cx - slots_w * 0.5
+        let slot_y = d.screen_h - box_sz - 22.0
+
+        draw_soft_backdrop(mut d, cx, slot_y + box_sz * 0.55, slots_w * 0.85, 38.0, 0.34)
+
+        if p.invuln_timer > 0.22 {
+            let max_bar = if p.boss_revive_blink { cfg.boss_revive_invuln_duration } else { 1.65 }
+            let frac = std.f32.clamp(p.invuln_timer / std.f32.max(0.1, max_bar), 0.0, 1.0)
+            let ib_w: f32 = 216.0
+            let ib_y = slot_y - 14.0
+            let inv_txt = if p.boss_revive_blink { "ZONA SEGURA · INVULNERABLE ${fmt_f32_1(p.invuln_timer)}s" } else { "INVULNERABLE ${fmt_f32_1(p.invuln_timer)}s" }
+            let inv_col = if p.boss_revive_blink && std.f32.sin(t_now * 32.0) > 0.0 { COL_GOLD_BRIGHT } else { COL_TEAL_BRIGHT }
+            d.text_centered_outlined(fonts, cx, ib_y - 10.0, inv_txt, 12.5, inv_col, sh_col)
+            d.rect_filled(cx - ib_w * 0.5, ib_y, ib_w, 6.0, rgba(6u8, 12u8, 20u8, 175u8))
+            d.rect_hgrad(cx - ib_w * 0.5, ib_y, ib_w * frac, 6.0, COL_TEAL_ARCANE, inv_col)
+        }
+
+        let electro = world.is_electro_coop()
+        draw_skill_slot(mut d, fonts, start_x, slot_y, box_sz, sandshot_core.scancode_name(settings.keys.cast_q), p.q_cooldown_left, world.active_q_cooldown_max(), 0i32, state.slot_ready_flash[0], electro)
+        draw_skill_slot(mut d, fonts, start_x + (box_sz + gap), slot_y, box_sz, sandshot_core.scancode_name(settings.keys.cast_e), p.e_cooldown_left, cfg.e_cooldown, 1i32, state.slot_ready_flash[1], electro)
+        if world.is_castigo_active() {
+            draw_castigo_slot(mut d, fonts, start_x + (box_sz + gap) * 2.0, slot_y, box_sz, sandshot_core.scancode_name(settings.keys.cast_f), world.boss.execute_ready, world.is_player_in_castigo_range(), world.boss.castigo_deny_flash, t_now)
+        } else {
+            draw_skill_slot(mut d, fonts, start_x + (box_sz + gap) * 2.0, slot_y, box_sz, sandshot_core.scancode_name(settings.keys.cast_f), p.f_cooldown_left, cfg.f_cooldown, 2i32, state.slot_ready_flash[2], electro)
+        }
+        draw_skill_slot(mut d, fonts, start_x + (box_sz + gap) * 3.0, slot_y, box_sz, sandshot_core.scancode_name(settings.keys.cast_r), p.r_cooldown_left, world.active_r_cooldown_max(), 3i32, state.slot_ready_flash[3], electro)
+
+        // Active Buff Pills
+        let pill_labels: Vec<str> = []
+        let pill_cols: Vec<u32> = []
+        let b = world.buffs
+        if b.slow_minions_timer > 0.05 { pill_labels.push("ESCARCHA ${fmt_f32_1(b.slow_minions_timer)}s"); pill_cols.push(pickup_primary_color(sandshot_game.PickupKind.SlowMinions)) }
+        if b.bounce_q_timer > 0.05 { pill_labels.push("Q REBOTE ${fmt_f32_1(b.bounce_q_timer)}s"); pill_cols.push(pickup_primary_color(sandshot_game.PickupKind.BounceQ)) }
+        if b.rapid_q_timer > 0.05 { pill_labels.push("FRENESI Q ${fmt_f32_1(b.rapid_q_timer)}s"); pill_cols.push(pickup_primary_color(sandshot_game.PickupKind.RapidQ)) }
+        if b.triple_q_timer > 0.05 { pill_labels.push("TRIPLE Q ${fmt_f32_1(b.triple_q_timer)}s"); pill_cols.push(pickup_primary_color(sandshot_game.PickupKind.TripleQ)) }
+        if b.has_shield { pill_labels.push("ESCUDO ${fmt_f32_1(b.shield_timer)}s"); pill_cols.push(pickup_primary_color(sandshot_game.PickupKind.ArcaneShield)) }
+        if b.speed_haste_timer > 0.05 { pill_labels.push("PRISA ${fmt_f32_1(b.speed_haste_timer)}s"); pill_cols.push(pickup_primary_color(sandshot_game.PickupKind.SpeedHaste)) }
+        if b.explosive_kills_timer > 0.05 { pill_labels.push("EXPLOSIVO ${fmt_f32_1(b.explosive_kills_timer)}s"); pill_cols.push(pickup_primary_color(sandshot_game.PickupKind.ExplosiveKills)) }
+
+        if !pill_labels.is_empty() {
+            let pill_h: f32 = 21.0
+            let pill_gap: f32 = 7.0
+            let pill_y = slot_y - (if p.invuln_timer > 0.22 { 48.0 } else { 30.0 })
+            let total_w: f32 = 0.0
+            let widths: Vec<f32> = []
+            for i in 0u64..pill_labels.len() {
+                let w = text_width(fonts, pill_labels[i], 12.0) + 16.0
+                widths.push(w)
+                total_w += w
+            }
+            total_w += pill_gap * (pill_labels.len() - 1u64).to_f32()
+            let px = cx - total_w * 0.5
+            for i in 0u64..pill_labels.len() {
+                let pw = widths[i]
+                d.chamfer_rect_filled(px, pill_y, pw, pill_h, 5.0, rgba(8u8, 16u8, 26u8, 210u8))
+                d.chamfer_rect_stroke(px, pill_y, pw, pill_h, 5.0, mul_alpha(pill_cols[i], 0.85), 1.4)
+                d.text_outlined(fonts, px + 8.0, pill_y + 4.5, pill_labels[i], 12.0, pill_cols[i], sh_col)
+                px += pw + pill_gap
+            }
+        }
+
+        // Left stat: BAJAS
+        let lx = start_x - 96.0
+        let lcy = slot_y + box_sz * 0.55
+        draw_target_icon(mut d, lx + 10.0, lcy, 6.5, COL_GOLD_ANTIQUE)
+        d.text_outlined(fonts, lx + 24.0, lcy - 14.0, "${world.kills}", 18.0, COL_TEXT_IVORY, sh_col)
+        d.text_outlined(fonts, lx + 24.0, lcy + 6.0, "BAJAS", 10.5, COL_TEXT_SLATE, sh_col)
+
+        // Right stat: DISTANCIA km
+        let rx = start_x + slots_w + 24.0
+        let rcy = slot_y + box_sz * 0.55
+        let moving = state.move_activity_smoothed > 0.15
+        draw_stride_chevrons(mut d, rx + 8.0, rcy, 6.8, if moving { COL_TEAL_BRIGHT } else { rgba(115u8, 140u8, 158u8, 220u8) })
+        let km_txt = fmt_f32_2(world.distance_km())
+        let kw = text_width(fonts, km_txt, 17.5)
+        d.text_outlined(fonts, rx + 22.0, rcy - 14.0, km_txt, 17.5, COL_TEXT_IVORY, sh_col)
+        d.text_outlined(fonts, rx + 22.0 + kw + 3.0, rcy - 10.0, "km", 11.5, COL_TEAL_BRIGHT, sh_col)
+        d.text_outlined(fonts, rx + 22.0, rcy + 5.5, "DISTANCIA", 10.5, COL_TEXT_SLATE, sh_col)
+        let act_w = 74.0 * std.f32.clamp(state.move_activity_smoothed, 0.0, 1.0)
+        d.rect_filled(rx + 22.0, rcy + 20.0, 74.0, 2.5, rgba(6u8, 12u8, 20u8, 145u8))
+        if act_w > 1.0 {
+            d.rect_hgrad(rx + 22.0, rcy + 20.0, act_w, 2.5, COL_TEAL_ARCANE, COL_TEAL_BRIGHT)
+        }
+    }
+
+    // 1F. Top-Right FPS / GPU Telemetry
+    {
+        let fps_i = std.f32.round(state.fps_smoothed).to_i32()
+        let gpu_s = fmt_f32_1(engine.timings.total_gpu_ms)
+        let perf = "${fps_i} FPS · ${gpu_s} ms"
+        let pw = text_width(fonts, perf, 13.0)
+        d.text_outlined(fonts, d.screen_w - pw - 16.0, 14.0, perf, 13.0, rgba(158u8, 244u8, 204u8, 235u8), sh_col)
+    }
+
+    // Minimalist Top-Left MENU [ESC] & LAB SONIDO [F2] buttons while actively playing
+    if !state.show_main_menu {
+        if ui_button(mut d, mut inp, fonts, 1001u32, 14.0, 10.0, 106.0, 24.0, "MENÚ [ESC]", 13.0, rgba(8u8, 16u8, 25u8, 80u8), rgba(20u8, 40u8, 64u8, 165u8), rgba(232u8, 194u8, 88u8, 95u8), rgba(250u8, 235u8, 188u8, 240u8)) {
+            sound.play(sandshot_game.AudioCueKind.UiClick, -0.4, 0.7, 1.0, 0i16, 0u8, now_sec)
+            state.show_main_menu = true
+            state.menu_screen = MenuScreen.Main
+            state.show_game_over_leaderboard = false
+            state.editing_alias = false
+        }
+        let lab_col = if state.show_sound_lab { rgba(115u8, 245u8, 217u8, 255u8) } else { rgba(184u8, 224u8, 245u8, 225u8) }
+        if ui_button(mut d, mut inp, fonts, 1002u32, 126.0, 10.0, 130.0, 24.0, "LAB SONIDO [F2]", 13.0, rgba(8u8, 16u8, 25u8, 80u8), rgba(20u8, 44u8, 62u8, 165u8), rgba(90u8, 198u8, 216u8, 95u8), lab_col) {
+            sound.play(sandshot_game.AudioCueKind.UiClick, -0.3, 0.7, 1.0, 0i16, 0u8, now_sec)
+            state.show_sound_lab = !state.show_sound_lab
+        }
+    }
+}

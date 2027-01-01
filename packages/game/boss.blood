@@ -1,0 +1,1136 @@
+namespace sandshot_game
+
+pub fn ArenaWorld.is_player_in_castigo_range(w: ArenaWorld) -> bool {
+    if !w.boss.active || (w.boss.state is .Dying) {
+        return false
+    }
+    let d = w.boss.pos.sub(w.player.pos)
+    d.len_sq() <= w.config.castigo_range * w.config.castigo_range
+}
+
+pub fn ArenaWorld.spawn_boss_now(mut w: ArenaWorld) {
+    if !w.alive { return }
+    if w.total_hearts() < w.config.boss_trigger_hearts {
+        let need = w.config.boss_trigger_hearts - 1i32
+        if w.extra_lives < need {
+            w.extra_lives = need
+        }
+    }
+    if !w.boss.active {
+        w.spawn_boss()
+    }
+}
+
+pub fn ArenaWorld.set_boss_hp_for_testing(mut w: ArenaWorld, hp: f32) {
+    if !w.boss.active { return }
+    let max_hp = std.f32.max(1.0, w.boss.max_hp)
+    w.boss.hp = std.f32.clamp(hp, 1.0, max_hp)
+    w.boss.display_hp = w.boss.hp
+    if w.boss.state is .Intro {
+        w.boss.state = BossAttackState.IdleMove
+        w.boss.state_timer = 0.65
+    }
+    if w.boss.hp <= w.boss.max_hp * 0.55 {
+        w.boss.phase2 = true
+    }
+    if w.boss.hp <= w.config.castigo_execute_hp + 0.5 && !w.boss.execute_ready {
+        w.boss.execute_ready = true
+        w.player.f_cooldown_left = 0.0
+        w.hud_notices.push(HudNotice {
+            kind: HudNoticeKind.BossExecuteReady
+            world_pos: w.boss.pos
+            value: std.f32.max(0.0, std.f32.round(w.config.castigo_execute_hp)).to_u32()
+            bonus: false
+            title: "¡REMATE CASTIGO [F] LISTO!"
+            detail: "ACÉRCATE AL CÍRCULO Y PULSA [F] PARA 300 DAÑO VERDADERO"
+            group: PickupGroup.Treasure
+            is_major_burst: true
+        })
+    }
+}
+
+pub fn ArenaWorld.spawn_boss(mut w: ArenaWorld) {
+    let electro = w.is_electro_coop()
+    let bkind = if electro { BossKind.VoltMechaRooster } else { BossKind.SanctuaryWarlord }
+    let spawn_x = if w.player.pos.x < w.config.width * 0.50 {
+        w.config.width * 0.74
+    } else {
+        w.config.width * 0.26
+    }
+    let bpos = w.clamp_to_arena(vec2(spawn_x, w.config.height * 0.50), 30.0 + 18.0)
+    let facing = safe_normalize(w.player.pos.sub(bpos), vec2(0.0, 1.0))
+    let beam_sign: f32 = if w.next_rand_float() < 0.5 { 1.0 } else { -1.0 }
+
+    w.boss = BossState {
+        active: true
+        kind: bkind
+        state: BossAttackState.Intro
+        pos: bpos
+        facing
+        radius: 30.0
+        hp: w.config.boss_max_hp
+        max_hp: w.config.boss_max_hp
+        display_hp: w.config.boss_max_hp
+        state_timer: 1.25
+        beam_sign
+        tier: w.bosses_defeated + 1u32
+    }
+
+    w.boss_hazards.clear()
+    w.boss_projectiles.clear()
+    w.npcs.clear()
+    w.pickups.clear()
+    w.heart.active = false
+
+    w.player.f_cooldown_left = 0.0
+    w.screen_shake = std.f32.max(w.screen_shake, 0.90)
+
+    w.events.push(VisualEvent {
+        kind: VisualEventKind.BossSpawn
+        prev_pos: bpos
+        pos: bpos
+        dir: facing
+        radius: 62.0
+        strength: 2.8
+    })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossSpawn, pos: bpos, gain: 1.0 })
+    let title = "${boss_name(bkind)} · ${boss_subtitle(bkind)}"
+    w.hud_notices.push(HudNotice {
+        kind: HudNoticeKind.BossSpawned
+        world_pos: bpos
+        value: std.f32.max(0.0, std.f32.round(w.boss.max_hp)).to_u32()
+        bonus: electro
+        title
+        detail: "¡ESQUIVA SUS HABILIDADES! · [F] CASTIGO REMATA LOS ÚLTIMOS 300 HP"
+        group: if electro { PickupGroup.Control } else { PickupGroup.Attack }
+        is_major_burst: true
+    })
+}
+
+pub fn ArenaWorld.damage_boss_normal(mut w: ArenaWorld, dmg: f32, hit_pos: Vec2, hit_dir: Vec2, is_water_hit: bool) {
+    if !w.boss.active || (w.boss.state is .Intro) || (w.boss.state is .Dying) {
+        return
+    }
+
+    if w.boss.hp <= w.config.castigo_execute_hp + 0.5 {
+        w.boss.execute_ready = true
+        w.boss.hit_flash = std.f32.max(w.boss.hit_flash, 0.12)
+        w.boss.castigo_deny_flash = std.f32.max(w.boss.castigo_deny_flash, 0.42)
+        w.events.push(VisualEvent {
+            kind: if is_water_hit { VisualEventKind.WaterWaveTrail } else { VisualEventKind.RockHit }
+            prev_pos: hit_pos
+            pos: hit_pos
+            dir: hit_dir
+            radius: 16.0
+            strength: 1.15
+        })
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.BossBarrierClang, pos: hit_pos, gain: 0.85 })
+        return
+    }
+
+    let prev_hp = w.boss.hp
+    w.boss.hp = std.f32.max(w.config.castigo_execute_hp, w.boss.hp - dmg)
+    w.boss.hit_flash = 0.18
+
+    if is_water_hit {
+        w.events.push(VisualEvent {
+            kind: VisualEventKind.ShortCircuitBlast
+            prev_pos: hit_pos
+            pos: hit_pos
+            dir: hit_dir
+            radius: 18.0
+            strength: 1.25
+        })
+        let bpos = w.boss.pos
+        w.spawn_short_circuit_arcs(bpos, hit_dir, 3i32, 46.0, 0.18)
+    } else {
+        w.events.push(VisualEvent {
+            kind: VisualEventKind.BossImpact
+            prev_pos: hit_pos
+            pos: hit_pos
+            dir: hit_dir
+            radius: 22.0
+            strength: 1.45
+        })
+    }
+    w.screen_shake = std.f32.max(w.screen_shake, 0.22)
+
+    let electro = w.is_electro_coop()
+    if !w.boss.phase2 && w.boss.hp <= w.boss.max_hp * 0.55 && prev_hp > w.boss.max_hp * 0.55 {
+        w.boss.phase2 = true
+        w.screen_shake = std.f32.max(w.screen_shake, 0.65)
+        w.events.push(VisualEvent {
+            kind: VisualEventKind.BossSpawn
+            prev_pos: w.boss.pos
+            pos: w.boss.pos
+            dir: w.boss.facing
+            radius: 54.0
+            strength: 2.2
+        })
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.BossSpawn, pos: w.boss.pos, gain: 0.92 })
+        let title = "¡${boss_name(w.boss.kind)} EN FASE 2!"
+        w.hud_notices.push(HudNotice {
+            kind: HudNoticeKind.BossPhase2
+            world_pos: w.boss.pos
+            value: 0u32
+            bonus: electro
+            title
+            detail: if electro {
+                "SOBRECARGA · DARDOS Y RAYOS MÁS RÁPIDOS"
+            } else {
+                "FURIA DEL CRISOL · LANZAS Y PILARES MÁS PRECISOS"
+            }
+            group: if electro { PickupGroup.Control } else { PickupGroup.Attack }
+            is_major_burst: true
+        })
+    }
+
+    if !w.boss.execute_ready && w.boss.hp <= w.config.castigo_execute_hp + 0.5 {
+        w.boss.execute_ready = true
+        w.player.f_cooldown_left = 0.0
+        w.screen_shake = std.f32.max(w.screen_shake, 0.55)
+        w.events.push(VisualEvent {
+            kind: VisualEventKind.HeartSpawn
+            prev_pos: w.boss.pos
+            pos: w.boss.pos
+            dir: vec2(0.0, -1.0)
+            radius: 48.0
+            strength: 2.2
+        })
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.HeartSpawn, pos: w.boss.pos, gain: 1.0 })
+        w.hud_notices.push(HudNotice {
+            kind: HudNoticeKind.BossExecuteReady
+            world_pos: w.boss.pos
+            value: std.f32.max(0.0, std.f32.round(w.config.castigo_execute_hp)).to_u32()
+            bonus: false
+            title: "¡300 HP · REMATA CON CASTIGO [F]!"
+            detail: "ACÉRCATE AL CÍRCULO DEL JEFE Y PULSA [F] (DAÑO VERDADERO)"
+            group: PickupGroup.Treasure
+            is_major_burst: true
+        })
+    }
+}
+
+pub fn ArenaWorld.try_cast_castigo(mut w: ArenaWorld) -> bool {
+    if !w.alive || !w.boss.active || (w.boss.state is .Intro) || (w.boss.state is .Dying) {
+        return false
+    }
+
+    if w.boss.hp > w.config.castigo_execute_hp + 0.5 {
+        w.boss.castigo_deny_flash = 0.50
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.CooldownDeny, pos: w.player.pos, gain: 0.65 })
+        w.hud_notices.push(HudNotice {
+            kind: HudNoticeKind.CastigoFeedback
+            world_pos: w.boss.pos
+            value: std.f32.max(0.0, std.f32.round(w.config.castigo_execute_hp)).to_u32()
+            bonus: false
+            title: "CASTIGO [F] · ÚLTIMOS 300 HP"
+            detail: "BAJA AL JEFE A 300 DE VIDA PARA REMATARLO CON DAÑO VERDADERO"
+            group: PickupGroup.Treasure
+            is_major_burst: false
+        })
+        return false
+    }
+
+    let to_boss = w.boss.pos.sub(w.player.pos)
+    if to_boss.len_sq() > w.config.castigo_range * w.config.castigo_range {
+        w.boss.castigo_deny_flash = 0.65
+        w.audio_cues.push(AudioCue { kind: AudioCueKind.CooldownDeny, pos: w.player.pos, gain: 0.72 })
+        w.hud_notices.push(HudNotice {
+            kind: HudNoticeKind.CastigoFeedback
+            world_pos: w.boss.pos
+            value: 0u32
+            bonus: false
+            title: "¡ACÉRCATE PARA CASTIGO [F]!"
+            detail: "ENTRA AL CÍRCULO DE RANGO DEL JEFE PARA REMATARLO"
+            group: PickupGroup.Treasure
+            is_major_burst: false
+        })
+        return false
+    }
+
+    w.boss.hp = 0.0
+    w.boss.execute_ready = false
+    w.boss.state = BossAttackState.Dying
+    w.boss.state_timer = 0.95
+    w.boss.hit_flash = 0.95
+    w.boss.castigo_beam_timer = 0.95
+    w.boss.castigo_beam_pos = w.boss.pos
+
+    w.player.facing = safe_normalize(to_boss, w.player.facing)
+    w.player.cast_anim_timer = 0.34
+    w.player.invuln_timer = std.f32.max(w.player.invuln_timer, 1.30)
+
+    w.boss_hazards.clear()
+    w.boss_projectiles.clear()
+
+    let bonus_pts = 300u32 * w.points_per_kill()
+    w.score += bonus_pts
+    if w.score > w.best_score { w.best_score = w.score }
+    w.screen_shake = std.f32.max(w.screen_shake, 1.25)
+
+    w.events.push(VisualEvent {
+        kind: VisualEventKind.CastigoSmite
+        prev_pos: w.player.pos
+        pos: w.boss.pos
+        dir: w.player.facing
+        radius: 68.0
+        strength: 3.2
+    })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.CastigoSmite, pos: w.boss.pos, gain: 1.0 })
+    if w.is_electro_coop() {
+        let bpos = w.boss.pos
+        let pface = w.player.facing
+        w.spawn_short_circuit_arcs(bpos, pface, 10i32, 95.0, 0.35)
+    }
+    let detail = "${boss_name(w.boss.kind)} EJECUTADO (300 DAÑO VERDADERO)"
+    w.hud_notices.push(HudNotice {
+        kind: HudNoticeKind.BossDefeated
+        world_pos: w.boss.pos
+        value: bonus_pts
+        bonus: w.is_double_score_active()
+        title: "¡CASTIGO LETAL · JEFE DERROTADO!"
+        detail
+        group: PickupGroup.Treasure
+        is_major_burst: true
+    })
+    true
+}
+
+priv fn ArenaWorld.finish_boss_death(mut w: ArenaWorld) {
+    let bpos = w.boss.pos
+    w.events.push(VisualEvent {
+        kind: VisualEventKind.BossDeath
+        prev_pos: bpos
+        pos: bpos
+        dir: vec2(0.0, -1.0)
+        radius: 76.0
+        strength: 3.4
+    })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossDefeated, pos: bpos, gain: 1.0 })
+    w.screen_shake = std.f32.max(w.screen_shake, 1.05)
+
+    w.bosses_defeated += 1u32
+    w.boss.active = false
+    w.boss.kind = BossKind.None
+    w.boss_hazards.clear()
+    w.boss_projectiles.clear()
+    w.victory = true
+}
+
+priv fn point_in_boss_hazard(pt: Vec2, h: BossHazard, extra_pad: f32) -> bool {
+    if h.kind is .MeteorZone {
+        let r = h.radius + extra_pad
+        let d = pt.sub(h.pos)
+        return d.len_sq() <= r * r
+    }
+    let end_pt = h.pos.add(h.dir.scale(h.length))
+    let dist = sd_segment_cpu(pt, h.pos, end_pt)
+    dist <= (h.radius + extra_pad)
+}
+
+priv fn ArenaWorld.pick_boss_safe_revive_pos(w: ArenaWorld) -> Vec2 {
+    let min_x = w.config.border_margin + 44.0
+    let max_x = w.config.width - w.config.border_margin - 44.0
+    let min_y = w.config.border_margin + 40.0
+    let max_y = w.config.height - w.config.border_margin - 40.0
+
+    let best_pos = w.clamp_to_arena(
+        vec2(w.config.width - w.boss.pos.x, w.config.height - w.boss.pos.y),
+        w.player.radius + 26.0
+    )
+    let best_score: f32 = -1.0e9
+
+    for gy in 0u64..5u64 {
+        let fy = gy.to_f32() / 4.0
+        for gx in 0u64..9u64 {
+            let fx = gx.to_f32() / 8.0
+            let cand = vec2(min_x + fx * (max_x - min_x), min_y + fy * (max_y - min_y))
+
+            let d_boss = cand.sub(w.boss.pos).len()
+            let sc = d_boss * 1.45
+
+            for hz in w.boss_hazards {
+                if point_in_boss_hazard(cand, hz, 38.0) {
+                    sc -= 1600.0
+                } else if point_in_boss_hazard(cand, hz, 85.0) {
+                    sc -= 220.0
+                }
+            }
+
+            for bp in w.boss_projectiles {
+                let d_cur = cand.sub(bp.pos).len()
+                let d_fut = sd_segment_cpu(cand, bp.pos, bp.pos.add(bp.vel.scale(0.45)))
+                let d_min = std.f32.min(d_cur, d_fut)
+                if d_min < 95.0 {
+                    sc -= (95.0 - d_min) * 14.0
+                }
+            }
+
+            let e0 = std.f32.min(cand.x - min_x, max_x - cand.x)
+            let e1 = std.f32.min(cand.y - min_y, max_y - cand.y)
+            let edge_clear = std.f32.min(e0, e1)
+            sc += std.f32.min(edge_clear, 55.0) * 0.45
+
+            if sc > best_score {
+                best_score = sc
+                best_pos = cand
+            }
+        }
+    }
+    w.clamp_to_arena(best_pos, w.player.radius + 14.0)
+}
+
+priv fn ArenaWorld.trigger_boss_safe_revive(mut w: ArenaWorld) {
+    w.extra_lives = if w.extra_lives > 0i32 { w.extra_lives - 1i32 } else { 0i32 }
+    w.alive = true
+
+    let old_pos = w.player.pos
+    let safe_pos = w.pick_boss_safe_revive_pos()
+
+    w.player.flash_ghost_pos = old_pos
+    w.player.flash_ghost_timer = 0.48
+    w.player.prev_pos = old_pos
+    w.player.pos = safe_pos
+    w.player.move_target = safe_pos
+    w.player.has_move_target = false
+    w.player.facing = safe_normalize(w.boss.pos.sub(safe_pos), w.player.facing)
+
+    w.player.invuln_timer = w.config.boss_revive_invuln_duration
+    w.player.boss_revive_blink = true
+
+    w.screen_shake = std.f32.max(w.screen_shake, 0.55)
+    w.events.push(VisualEvent {
+        kind: VisualEventKind.BossSafeRevive
+        prev_pos: old_pos
+        pos: safe_pos
+        dir: w.player.facing
+        radius: 38.0
+        strength: 2.0
+    })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.CastEOrigin, pos: old_pos, gain: 0.75 })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.CastEDest, pos: safe_pos, gain: 0.96 })
+    w.hud_notices.push(HudNotice {
+        kind: HudNoticeKind.BossSafeRevive
+        world_pos: safe_pos
+        value: (1i32 + w.extra_lives).to_u32()
+        bonus: false
+        title: "¡ZONA SEGURA · CORAZÓN USADO!"
+        detail: "INVULNERABILIDAD PARPADEANTE 1.5s · ¡ESQUIVA!"
+        group: PickupGroup.Control
+        is_major_burst: true
+    })
+}
+
+priv fn ArenaWorld.handle_player_boss_hit(mut w: ArenaWorld, hit_dir: Vec2) {
+    if !w.alive || w.god_mode || w.player.invuln_timer > 0.0 { return }
+    if (w.boss.state is .Intro) || (w.boss.state is .Dying) { return }
+
+    if w.buffs.has_shield {
+        w.buffs.has_shield = false
+        w.buffs.shield_timer = 0.0
+        w.player.invuln_timer = std.f32.max(w.player.invuln_timer, 1.0)
+        w.player.boss_revive_blink = true
+        w.screen_shake = std.f32.max(w.screen_shake, 0.48)
+        let bid = w.alloc_id()
+        w.pickup_bursts.push(PickupBurst {
+            id: bid
+            pos: w.player.pos
+            group: PickupGroup.Control
+            age: 0.0
+            duration: 0.40
+            scale: 1.25
+        })
+        w.events.push(VisualEvent {
+            kind: VisualEventKind.PickupControl
+            prev_pos: w.player.pos
+            pos: w.player.pos
+            dir: hit_dir
+            radius: 44.0
+            strength: 2.0
+        })
+        w.audio_cues.push(AudioCue {
+            kind: AudioCueKind.ShieldBreak
+            pos: w.player.pos
+            gain: 0.96
+            pitch_scale: 1.0
+            step_index: 0i16
+            flags: AUDIO_FLAG_STEREO_WIDE
+        })
+        w.hud_notices.push(HudNotice {
+            kind: HudNoticeKind.PickupGrabbed
+            world_pos: w.player.pos
+            value: 0u32
+            bonus: false
+            title: "¡ESCUDO ARCANO ABSORBIÓ EL GOLPE!"
+            detail: "SIGUE ESQUIVANDO"
+            group: PickupGroup.Control
+            is_major_burst: true
+        })
+        return
+    }
+
+    if w.extra_lives > 0i32 {
+        w.trigger_boss_safe_revive()
+        return
+    }
+
+    w.alive = false
+    w.screen_shake = 0.90
+    w.events.push(VisualEvent {
+        kind: VisualEventKind.PlayerHit
+        prev_pos: w.player.pos
+        pos: w.player.pos
+        dir: hit_dir
+        radius: 46.0
+        strength: 2.5
+    })
+    w.audio_cues.push(AudioCue { kind: AudioCueKind.PlayerDefeated, pos: w.player.pos, gain: 1.0 })
+}
+
+priv fn ArenaWorld.reposition_classic_boss(mut w: ArenaWorld, dt: f32, speed_scale: f32) {
+    let p2 = w.boss.phase2
+    let diff_mult = w.config.boss_pace_mult
+    let to_p = w.player.pos.sub(w.boss.pos)
+    let dist = to_p.len()
+    let dir = safe_normalize(to_p, w.boss.facing)
+    w.boss.facing = dir
+    let perp = vec2(-dir.y, dir.x)
+    let base_move = perp.scale(0.72 * w.boss.beam_sign)
+    let move_dir = if dist > 320.0 {
+        safe_normalize(base_move.add(dir.scale(0.65)), dir)
+    } else if dist < 205.0 {
+        safe_normalize(base_move.sub(dir.scale(0.65)), perp)
+    } else {
+        safe_normalize(base_move, perp)
+    }
+    let spd = (if p2 { 84.0 } else { 72.0 }) * diff_mult * speed_scale
+    w.boss.vel = move_dir.scale(spd)
+    w.boss.pos = w.clamp_to_arena(w.boss.pos.add(w.boss.vel.scale(dt)), w.boss.radius + 18.0)
+    w.boss.anim_phase += dt * (6.8 * speed_scale)
+}
+
+priv fn ArenaWorld.strafe_electro_boss(mut w: ArenaWorld, dt: f32, speed_scale: f32) {
+    let p2 = w.boss.phase2
+    let diff_mult = w.config.boss_pace_mult
+    let to_p = w.player.pos.sub(w.boss.pos)
+    let dist = to_p.len()
+    let dir = safe_normalize(to_p, w.boss.facing)
+    w.boss.facing = dir
+    let perp = vec2(-dir.y, dir.x)
+    let base_move = perp.scale(0.85 * w.boss.beam_sign)
+    let move_dir = if dist > 340.0 {
+        safe_normalize(base_move.add(dir.scale(0.55)), dir)
+    } else if dist < 220.0 {
+        safe_normalize(base_move.sub(dir.scale(0.65)), perp)
+    } else {
+        safe_normalize(base_move, perp)
+    }
+    let spd = (if p2 { 102.0 } else { 88.0 }) * diff_mult * speed_scale
+    w.boss.vel = move_dir.scale(spd)
+    w.boss.pos = w.clamp_to_arena(w.boss.pos.add(w.boss.vel.scale(dt)), w.boss.radius + 18.0)
+    w.boss.anim_phase += dt * (8.5 * speed_scale)
+}
+
+priv fn ArenaWorld.update_boss_classic(mut w: ArenaWorld, dt: f32) {
+    let p2 = w.boss.phase2
+    let diff_mult = w.config.boss_pace_mult
+    let pat = w.boss.pattern_index % 3i32
+
+    match w.boss.state {
+        .IdleMove => {
+            w.reposition_classic_boss(dt, 1.0)
+            w.boss.state_timer -= dt
+            if w.boss.state_timer <= 0.0 {
+                w.boss.vel = vec2(0.0, 0.0)
+                w.boss.sub_step = 0i32
+                w.boss.sub_timer = 0.0
+                w.boss.state = BossAttackState.Telegraph
+                if pat == 0i32 {
+                    let windup: f32 = if p2 { 0.28 } else { 0.34 }
+                    let aim = safe_normalize(w.player.pos.sub(w.boss.pos), w.boss.facing)
+                    w.boss.facing = aim
+                    w.boss.dash_target = aim
+                    w.boss.state_timer = windup
+                    let hid = w.alloc_id()
+                    w.boss_hazards.push(BossHazard {
+                        id: hid
+                        kind: BossHazardKind.AimSight
+                        pos: w.boss.pos
+                        dir: aim
+                        radius: 5.5
+                        length: 560.0
+                        telegraph_duration: windup
+                        active_duration: 0.0
+                        is_electro: false
+                    })
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.72 })
+                } else if pat == 1i32 {
+                    w.boss.state_timer = 0.22
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.65 })
+                } else {
+                    let windup: f32 = if p2 { 0.76 } else { 0.86 }
+                    let aim = safe_normalize(w.player.pos.sub(w.boss.pos), w.boss.facing)
+                    w.boss.facing = aim
+                    w.boss.state_timer = windup
+                    let hid = w.alloc_id()
+                    w.boss_hazards.push(BossHazard {
+                        id: hid
+                        kind: BossHazardKind.LineCharge
+                        pos: w.boss.pos
+                        dir: aim
+                        radius: 13.5
+                        length: 680.0
+                        telegraph_duration: windup
+                        active_duration: 0.24
+                        is_electro: false
+                    })
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.90 })
+                }
+            }
+        }
+        .Telegraph => {
+            w.boss.state_timer -= dt
+            if w.boss.state_timer <= 0.0 {
+                w.boss.state = BossAttackState.Executing
+                if pat == 0i32 {
+                    let d = safe_normalize(w.boss.dash_target, w.boss.facing)
+                    let spd = (if p2 { 535.0 } else { 485.0 }) * diff_mult
+                    let pid = w.alloc_id()
+                    let ppos = w.boss.pos.add(d.scale(w.boss.radius + 10.0))
+                    w.boss_projectiles.push(BossProjectile {
+                        id: pid
+                        prev_pos: w.boss.pos.add(d.scale(w.boss.radius * 0.5))
+                        pos: ppos
+                        vel: d.scale(spd)
+                        radius: 5.8
+                        max_life: 2.4
+                        style: 0u8
+                    })
+                    w.events.push(VisualEvent { kind: VisualEventKind.FireballTrail, prev_pos: w.boss.pos, pos: ppos, dir: d, radius: 14.0, strength: 1.4 })
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossAttack, pos: w.boss.pos, gain: 0.88 })
+                    w.boss.sub_step = 1i32
+                    w.boss.sub_timer = if p2 { 0.58 } else { 0.72 }
+                    w.boss.state_timer = 0.0
+                } else if pat == 1i32 {
+                    w.boss.sub_step = 0i32
+                    w.boss.sub_timer = 0.0
+                    w.boss.state_timer = 0.0
+                } else {
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossAttack, pos: w.boss.pos, gain: 0.96 })
+                    w.screen_shake = std.f32.max(w.screen_shake, 0.28)
+                    w.boss.sub_step = 1i32
+                    w.boss.sub_timer = 0.52
+                    w.boss.state_timer = if p2 { 1.55 } else { 0.34 }
+                }
+            }
+        }
+        .Executing => {
+            if pat == 0i32 {
+                let max_shots: i32 = if p2 { 4i32 } else { 3i32 }
+                w.reposition_classic_boss(dt, 0.45)
+                w.boss.sub_timer -= dt
+                if w.boss.sub_timer <= 0.0 {
+                    let shots_fired = (w.boss.sub_step + 1i32) / 2i32
+                    if (w.boss.sub_step & 1i32) == 1i32 {
+                        if shots_fired >= max_shots {
+                            w.boss.state = BossAttackState.Recover
+                            w.boss.state_timer = if p2 { 0.62 } else { 0.78 }
+                            w.boss.pattern_index += 1i32
+                        } else {
+                            let aim_pt = w.player.pos
+                            if shots_fired == 1i32 && w.player.has_move_target {
+                                aim_pt = aim_pt.add(safe_normalize(w.player.move_target.sub(w.player.pos), vec2(0.0, 0.0)).scale(36.0))
+                            } else if shots_fired == 2i32 {
+                                aim_pt = aim_pt.add(w.player.facing.scale(26.0))
+                            }
+                            let aim = safe_normalize(aim_pt.sub(w.boss.pos), w.boss.facing)
+                            let windup: f32 = if p2 { 0.28 } else { 0.33 }
+                            w.boss.facing = aim
+                            w.boss.dash_target = aim
+                            let hid = w.alloc_id()
+                            w.boss_hazards.push(BossHazard {
+                                id: hid
+                                kind: BossHazardKind.AimSight
+                                pos: w.boss.pos
+                                dir: aim
+                                radius: 5.5
+                                length: 560.0
+                                telegraph_duration: windup
+                                active_duration: 0.0
+                                is_electro: false
+                            })
+                            w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.65 })
+                            w.boss.sub_step += 1i32
+                            w.boss.sub_timer = windup
+                        }
+                    } else {
+                        let d = safe_normalize(w.boss.dash_target, w.boss.facing)
+                        let spd = (if p2 { 535.0 } else { 485.0 }) * diff_mult
+                        let pid = w.alloc_id()
+                        let ppos = w.boss.pos.add(d.scale(w.boss.radius + 10.0))
+                        w.boss_projectiles.push(BossProjectile {
+                            id: pid
+                            prev_pos: w.boss.pos.add(d.scale(w.boss.radius * 0.5))
+                            pos: ppos
+                            vel: d.scale(spd)
+                            radius: 5.8
+                            max_life: 2.4
+                            style: 0u8
+                        })
+                        w.events.push(VisualEvent { kind: VisualEventKind.FireballTrail, prev_pos: w.boss.pos, pos: ppos, dir: d, radius: 14.0, strength: 1.4 })
+                        w.audio_cues.push(AudioCue { kind: AudioCueKind.BossAttack, pos: w.boss.pos, gain: 0.88 })
+                        w.boss.sub_step += 1i32
+                        w.boss.sub_timer = if p2 { 0.58 } else { 0.74 }
+                    }
+                }
+            } else if pat == 1i32 {
+                let total_circles: i32 = if p2 { 4i32 } else { 3i32 }
+                w.reposition_classic_boss(dt, 0.55)
+                w.boss.sub_timer -= dt
+                if w.boss.sub_step < total_circles && w.boss.sub_timer <= 0.0 {
+                    let target = w.player.pos
+                    if (w.boss.sub_step & 1i32) == 1i32 {
+                        target = target.add(w.player.facing.scale(28.0))
+                    }
+                    target = w.clamp_to_arena(target, 54.0)
+                    let hid = w.alloc_id()
+                    w.boss_hazards.push(BossHazard {
+                        id: hid
+                        kind: BossHazardKind.MeteorZone
+                        pos: target
+                        radius: 50.0
+                        telegraph_duration: if p2 { 0.78 } else { 0.86 }
+                        active_duration: 0.22
+                        is_electro: false
+                    })
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: target, gain: 0.65 })
+                    w.boss.sub_step += 1i32
+                    w.boss.sub_timer = if p2 { 0.66 } else { 0.80 }
+                } else if w.boss.sub_step >= total_circles && w.boss.sub_timer <= 0.0 {
+                    w.boss.state = BossAttackState.Recover
+                    w.boss.state_timer = if p2 { 0.58 } else { 0.74 }
+                    w.boss.pattern_index += 1i32
+                }
+            } else {
+                if p2 && w.boss.sub_step == 1i32 {
+                    w.boss.sub_timer -= dt
+                    if w.boss.sub_timer <= 0.0 {
+                        w.boss.sub_step = 2i32
+                        let windup: f32 = 0.76
+                        let aim = safe_normalize(w.player.pos.sub(w.boss.pos), w.boss.facing)
+                        w.boss.facing = aim
+                        let hid = w.alloc_id()
+                        w.boss_hazards.push(BossHazard {
+                            id: hid
+                            kind: BossHazardKind.LineCharge
+                            pos: w.boss.pos
+                            dir: aim
+                            radius: 13.5
+                            length: 680.0
+                            telegraph_duration: windup
+                            active_duration: 0.24
+                            is_electro: false
+                        })
+                        w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.88 })
+                    }
+                }
+                w.boss.state_timer -= dt
+                if w.boss.state_timer <= 0.0 {
+                    w.boss.state = BossAttackState.Recover
+                    w.boss.state_timer = if p2 { 0.62 } else { 0.78 }
+                    w.boss.pattern_index += 1i32
+                }
+            }
+        }
+        .Recover => {
+            w.boss.facing = safe_normalize(w.player.pos.sub(w.boss.pos), w.boss.facing)
+            w.boss.state_timer -= dt
+            if w.boss.state_timer <= 0.0 {
+                w.boss.state = BossAttackState.IdleMove
+                w.boss.state_timer = if p2 { 0.72 } else { 0.96 }
+                w.boss.beam_sign = -w.boss.beam_sign
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn ArenaWorld.update_boss_electro(mut w: ArenaWorld, dt: f32) {
+    let p2 = w.boss.phase2
+    let diff_mult = w.config.boss_pace_mult
+    let pat = w.boss.pattern_index % 3i32
+
+    match w.boss.state {
+        .IdleMove => {
+            w.strafe_electro_boss(dt, 1.0)
+            w.boss.state_timer -= dt
+            if w.boss.state_timer <= 0.0 {
+                w.boss.vel = vec2(0.0, 0.0)
+                w.boss.sub_step = 0i32
+                w.boss.sub_timer = 0.0
+                w.boss.state = BossAttackState.Telegraph
+                if pat == 0i32 {
+                    let windup: f32 = if p2 { 0.30 } else { 0.35 }
+                    let aim = safe_normalize(w.player.pos.sub(w.boss.pos), w.boss.facing)
+                    w.boss.facing = aim
+                    w.boss.dash_target = aim
+                    w.boss.state_timer = windup
+                    let hid = w.alloc_id()
+                    w.boss_hazards.push(BossHazard {
+                        id: hid
+                        kind: BossHazardKind.AimSight
+                        pos: w.boss.pos
+                        dir: aim
+                        radius: 5.0
+                        length: 600.0
+                        telegraph_duration: windup
+                        active_duration: 0.0
+                        is_electro: true
+                    })
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.72 })
+                } else if pat == 1i32 {
+                    w.boss.state_timer = 0.22
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.65 })
+                } else {
+                    let windup: f32 = if p2 { 0.78 } else { 0.88 }
+                    let aim = safe_normalize(w.player.pos.sub(w.boss.pos), w.boss.facing)
+                    w.boss.facing = aim
+                    w.boss.state_timer = windup
+                    let hid = w.alloc_id()
+                    w.boss_hazards.push(BossHazard {
+                        id: hid
+                        kind: BossHazardKind.TeslaBeam
+                        pos: w.boss.pos
+                        dir: aim
+                        radius: 14.5
+                        length: 680.0
+                        angular_vel: 0.0
+                        telegraph_duration: windup
+                        active_duration: 0.25
+                        is_electro: true
+                    })
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.92 })
+                }
+            }
+        }
+        .Telegraph => {
+            w.boss.state_timer -= dt
+            if w.boss.state_timer <= 0.0 {
+                w.boss.state = BossAttackState.Executing
+                if pat == 0i32 {
+                    let d = safe_normalize(w.boss.dash_target, w.boss.facing)
+                    let spd = (if p2 { 565.0 } else { 515.0 }) * diff_mult
+                    let pid = w.alloc_id()
+                    let ppos = w.boss.pos.add(d.scale(w.boss.radius + 10.0))
+                    w.boss_projectiles.push(BossProjectile {
+                        id: pid
+                        prev_pos: w.boss.pos.add(d.scale(w.boss.radius * 0.5))
+                        pos: ppos
+                        vel: d.scale(spd)
+                        radius: 5.4
+                        max_life: 2.4
+                        style: 3u8
+                    })
+                    let bpos = w.boss.pos
+                    w.spawn_short_circuit_arcs(bpos, d, 2i32, 40.0, 0.14)
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossAttack, pos: bpos, gain: 0.88 })
+                    w.boss.sub_step = 1i32
+                    w.boss.sub_timer = if p2 { 0.62 } else { 0.78 }
+                    w.boss.state_timer = 0.0
+                } else if pat == 1i32 {
+                    w.boss.sub_step = 0i32
+                    w.boss.sub_timer = 0.0
+                    w.boss.state_timer = 0.0
+                } else {
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.ShortCircuitBlast, pos: w.boss.pos, gain: 0.95 })
+                    w.screen_shake = std.f32.max(w.screen_shake, 0.30)
+                    w.boss.sub_step = 1i32
+                    w.boss.sub_timer = 0.55
+                    w.boss.state_timer = if p2 { 1.60 } else { 0.36 }
+                }
+            }
+        }
+        .Executing => {
+            if pat == 0i32 {
+                let max_shots: i32 = if p2 { 4i32 } else { 3i32 }
+                let between_shots = (w.boss.sub_step & 1i32) == 1i32
+                if between_shots {
+                    w.strafe_electro_boss(dt, 1.25)
+                }
+                w.boss.sub_timer -= dt
+                if w.boss.sub_timer <= 0.0 {
+                    let shots_fired = (w.boss.sub_step + 1i32) / 2i32
+                    if between_shots {
+                        if shots_fired >= max_shots {
+                            w.boss.state = BossAttackState.Recover
+                            w.boss.state_timer = if p2 { 0.62 } else { 0.78 }
+                            w.boss.pattern_index += 1i32
+                        } else {
+                            w.boss.beam_sign = -w.boss.beam_sign
+                            let aim_pt = w.player.pos
+                            if shots_fired == 1i32 {
+                                aim_pt = aim_pt.add(w.player.facing.scale(24.0))
+                            }
+                            let aim = safe_normalize(aim_pt.sub(w.boss.pos), w.boss.facing)
+                            let windup: f32 = if p2 { 0.30 } else { 0.35 }
+                            w.boss.facing = aim
+                            w.boss.dash_target = aim
+                            let hid = w.alloc_id()
+                            w.boss_hazards.push(BossHazard {
+                                id: hid
+                                kind: BossHazardKind.AimSight
+                                pos: w.boss.pos
+                                dir: aim
+                                radius: 5.0
+                                length: 600.0
+                                telegraph_duration: windup
+                                active_duration: 0.0
+                                is_electro: true
+                            })
+                            w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.68 })
+                            w.boss.sub_step += 1i32
+                            w.boss.sub_timer = windup
+                        }
+                    } else {
+                        let d = safe_normalize(w.boss.dash_target, w.boss.facing)
+                        let spd = (if p2 { 565.0 } else { 515.0 }) * diff_mult
+                        let pid = w.alloc_id()
+                        let ppos = w.boss.pos.add(d.scale(w.boss.radius + 10.0))
+                        w.boss_projectiles.push(BossProjectile {
+                            id: pid
+                            prev_pos: w.boss.pos.add(d.scale(w.boss.radius * 0.5))
+                            pos: ppos
+                            vel: d.scale(spd)
+                            radius: 5.4
+                            max_life: 2.4
+                            style: 3u8
+                        })
+                        let bpos = w.boss.pos
+                        w.spawn_short_circuit_arcs(bpos, d, 2i32, 40.0, 0.14)
+                        w.audio_cues.push(AudioCue { kind: AudioCueKind.BossAttack, pos: bpos, gain: 0.88 })
+                        w.boss.sub_step += 1i32
+                        w.boss.sub_timer = if p2 { 0.62 } else { 0.78 }
+                    }
+                }
+            } else if pat == 1i32 {
+                let total_circles: i32 = if p2 { 4i32 } else { 3i32 }
+                w.strafe_electro_boss(dt, 0.70)
+                w.boss.sub_timer -= dt
+                if w.boss.sub_step < total_circles && w.boss.sub_timer <= 0.0 {
+                    let target = w.player.pos
+                    if (w.boss.sub_step & 1i32) == 1i32 {
+                        target = target.add(w.player.facing.scale(32.0))
+                    }
+                    target = w.clamp_to_arena(target, 58.0)
+                    let hid = w.alloc_id()
+                    w.boss_hazards.push(BossHazard {
+                        id: hid
+                        kind: BossHazardKind.MeteorZone
+                        pos: target
+                        radius: 56.0
+                        telegraph_duration: if p2 { 0.80 } else { 0.90 }
+                        active_duration: 0.24
+                        is_electro: true
+                    })
+                    w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: target, gain: 0.68 })
+                    w.boss.sub_step += 1i32
+                    w.boss.sub_timer = if p2 { 0.68 } else { 0.84 }
+                } else if w.boss.sub_step >= total_circles && w.boss.sub_timer <= 0.0 {
+                    w.boss.state = BossAttackState.Recover
+                    w.boss.state_timer = if p2 { 0.58 } else { 0.74 }
+                    w.boss.pattern_index += 1i32
+                }
+            } else {
+                if p2 && w.boss.sub_step == 1i32 {
+                    w.boss.sub_timer -= dt
+                    if w.boss.sub_timer <= 0.0 {
+                        w.boss.sub_step = 2i32
+                        let windup: f32 = 0.78
+                        let aim = safe_normalize(w.player.pos.sub(w.boss.pos), w.boss.facing)
+                        w.boss.facing = aim
+                        let hid = w.alloc_id()
+                        w.boss_hazards.push(BossHazard {
+                            id: hid
+                            kind: BossHazardKind.TeslaBeam
+                            pos: w.boss.pos
+                            dir: aim
+                            radius: 14.5
+                            length: 680.0
+                            angular_vel: 0.0
+                            telegraph_duration: windup
+                            active_duration: 0.25
+                            is_electro: true
+                        })
+                        w.audio_cues.push(AudioCue { kind: AudioCueKind.BossTelegraph, pos: w.boss.pos, gain: 0.90 })
+                    }
+                }
+                w.boss.state_timer -= dt
+                if w.boss.state_timer <= 0.0 {
+                    w.boss.state = BossAttackState.Recover
+                    w.boss.state_timer = if p2 { 0.62 } else { 0.78 }
+                    w.boss.pattern_index += 1i32
+                }
+            }
+        }
+        .Recover => {
+            w.boss.facing = safe_normalize(w.player.pos.sub(w.boss.pos), w.boss.facing)
+            w.boss.state_timer -= dt
+            if w.boss.state_timer <= 0.0 {
+                w.boss.state = BossAttackState.IdleMove
+                w.boss.state_timer = if p2 { 0.72 } else { 0.96 }
+                w.boss.beam_sign = -w.boss.beam_sign
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn ArenaWorld.update_boss_hazards(mut w: ArenaWorld, dt: f32) {
+    if w.boss_hazards.is_empty() { return }
+    let old_hazards = std.mem.replace(mut w.boss_hazards, [])
+    let alive: Vec<BossHazard> = Vec.with_capacity(old_hazards.len())
+
+    for hz0 in old_hazards {
+        let hz = hz0
+        hz.age += dt
+        let is_active = hz.age >= hz.telegraph_duration
+        let total_dur = hz.telegraph_duration + hz.active_duration
+
+        if hz.kind is .AimSight {
+            if hz.age < hz.telegraph_duration {
+                alive.push(hz)
+            }
+            continue
+        }
+
+        if ((hz.kind is .TeslaBeam) || (hz.kind is .LineCharge)) && !is_active {
+            hz.pos = w.boss.pos
+        }
+
+        if is_active && !hz.impact_emitted {
+            hz.impact_emitted = true
+            if hz.kind is .MeteorZone {
+                w.events.push(VisualEvent {
+                    kind: if hz.is_electro { VisualEventKind.ShortCircuitBlast } else { VisualEventKind.BossImpact }
+                    prev_pos: hz.pos
+                    pos: hz.pos
+                    dir: vec2(0.0, -1.0)
+                    radius: hz.radius * 0.72
+                    strength: 2.0
+                })
+                w.audio_cues.push(AudioCue {
+                    kind: if hz.is_electro { AudioCueKind.ShortCircuitBlast } else { AudioCueKind.FireballImpact }
+                    pos: hz.pos
+                    gain: 0.80
+                })
+                if hz.is_electro {
+                    w.spawn_short_circuit_arcs(hz.pos, vec2(1.0, 0.0), 4i32, hz.radius * 1.05, 0.22)
+                }
+                w.screen_shake = std.f32.max(w.screen_shake, 0.24)
+            } else {
+                w.audio_cues.push(AudioCue {
+                    kind: if hz.is_electro { AudioCueKind.ShortCircuitBlast } else { AudioCueKind.BossAttack }
+                    pos: hz.pos
+                    gain: 0.90
+                })
+                w.screen_shake = std.f32.max(w.screen_shake, 0.26)
+            }
+        }
+
+        if is_active && w.alive && w.player.invuln_timer <= 0.0 {
+            let pad = std.f32.max(0.0, w.player.radius - 4.5)
+            if point_in_boss_hazard(w.player.pos, hz, pad) {
+                w.handle_player_boss_hit(safe_normalize(w.player.pos.sub(hz.pos), vec2(1.0, 0.0)))
+            }
+        }
+
+        if hz.age < total_dur {
+            alive.push(hz)
+        }
+    }
+    w.boss_hazards = move alive
+}
+
+priv fn ArenaWorld.update_boss_projectiles(mut w: ArenaWorld, dt: f32) {
+    if w.boss_projectiles.is_empty() { return }
+    let old_bps = std.mem.replace(mut w.boss_projectiles, [])
+    let alive: Vec<BossProjectile> = Vec.with_capacity(old_bps.len())
+
+    for bp0 in old_bps {
+        let bp = bp0
+        bp.prev_pos = bp.pos
+        if std.f32.abs(bp.curve_rate) > 1.0e-4 {
+            bp.vel = rotate_vec(bp.vel, bp.curve_rate * dt)
+        }
+        bp.pos = bp.pos.add(bp.vel.scale(dt))
+        bp.age += dt
+
+        let out_of_bounds = bp.age >= bp.max_life ||
+            bp.pos.x < -36.0 || bp.pos.x > w.config.width + 36.0 ||
+            bp.pos.y < -36.0 || bp.pos.y > w.config.height + 36.0
+        if out_of_bounds { continue }
+
+        if w.alive && w.player.invuln_timer <= 0.0 {
+            let hit_r = (bp.radius + w.player.radius) * 0.84
+            if segment_circle_hit(bp.prev_pos, bp.pos, w.player.pos, hit_r) {
+                w.handle_player_boss_hit(safe_normalize(bp.vel, vec2(1.0, 0.0)))
+                continue
+            }
+        }
+
+        alive.push(bp)
+    }
+    w.boss_projectiles = move alive
+}
+
+pub fn ArenaWorld.update_boss(mut w: ArenaWorld, dt: f32) {
+    if !w.boss.active { return }
+
+    w.boss.hit_flash = std.f32.max(0.0, w.boss.hit_flash - dt * 1.4)
+    w.boss.castigo_beam_timer = std.f32.max(0.0, w.boss.castigo_beam_timer - dt)
+    w.boss.castigo_deny_flash = std.f32.max(0.0, w.boss.castigo_deny_flash - dt)
+
+    let hp_diff = w.boss.display_hp - w.boss.hp
+    if hp_diff > 0.1 {
+        w.boss.display_hp = std.f32.max(w.boss.hp, w.boss.display_hp - std.f32.max(140.0, hp_diff * 4.5) * dt)
+    } else {
+        w.boss.display_hp = w.boss.hp
+    }
+
+    if w.boss.state is .Intro {
+        w.boss.facing = safe_normalize(w.player.pos.sub(w.boss.pos), w.boss.facing)
+        w.boss.anim_phase += dt * 4.0
+        w.boss.state_timer -= dt
+        if w.boss.state_timer <= 0.0 {
+            w.boss.state = BossAttackState.IdleMove
+            w.boss.state_timer = 0.70
+        }
+        return
+    }
+
+    if w.boss.state is .Dying {
+        w.boss.state_timer -= dt
+        if w.boss.state_timer <= 0.0 {
+            w.finish_boss_death()
+        }
+        return
+    }
+
+    if w.boss.kind is .VoltMechaRooster {
+        w.update_boss_electro(dt)
+    } else {
+        w.update_boss_classic(dt)
+    }
+
+    w.update_boss_hazards(dt)
+    w.update_boss_projectiles(dt)
+
+    if w.boss.active && w.alive && w.player.invuln_timer <= 0.0 {
+        let hit_dist = (w.player.radius + w.boss.radius) * 0.86
+        let d = w.player.pos.sub(w.boss.pos)
+        if d.len_sq() <= hit_dist * hit_dist {
+            w.handle_player_boss_hit(safe_normalize(d, vec2(0.0, 1.0)))
+        }
+    }
+}
