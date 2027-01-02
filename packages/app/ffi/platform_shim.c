@@ -718,8 +718,8 @@ static int vk_create_frame_host_buffers(SandVkContext* c, SandVkFrame* f) {
     const uint64_t sizes[5] = {
         304ULL,
         48ULL * 256ULL,
-        32ULL * 512ULL,
-        16ULL * 512ULL,
+        32ULL * 1024ULL,
+        16ULL * 1024ULL,
         sizeof(SandUiVertex) * SAND_MAX_UI_VERTS
     };
     const VkBufferUsageFlags usages[5] = {

@@ -9,6 +9,7 @@ import {
   GameMode,
   HudNoticeKind,
   InputState,
+  NpcArchetype,
   PickupKind,
   VisualEventKind,
 } from "./types";
@@ -406,7 +407,8 @@ describe("ArenaWorld (web 1:1 parity)", () => {
     for (let i = 1; i < cfgs.length; ++i) {
       expect(cfgs[i].minSpawnInterval).toBeLessThan(cfgs[i - 1].minSpawnInterval);
       expect(cfgs[i].npcMaxSpeed).toBeGreaterThan(cfgs[i - 1].npcMaxSpeed);
-      expect(cfgs[i].maxActiveNpcs).toBeGreaterThan(cfgs[i - 1].maxActiveNpcs);
+      expect(cfgs[i].maxActiveNpcs).toBe(0);
+      expect(cfgs[i].npcMinSpawnDist).toBeLessThan(cfgs[i - 1].npcMinSpawnDist);
       expect(cfgs[i].bossMaxHp).toBeGreaterThanOrEqual(cfgs[i - 1].bossMaxHp);
       expect(cfgs[i].bossPaceMult).toBeGreaterThan(cfgs[i - 1].bossPaceMult);
     }
@@ -507,5 +509,71 @@ describe("ArenaWorld (web 1:1 parity)", () => {
     const shCues = w.consumeAudioCues();
     expect(shCues.some((c) => c.kind === AudioCueKind.ShieldBreak)).toBe(true);
     expect(shCues.some((c) => c.kind === AudioCueKind.ReviveExplosion)).toBe(false);
+  });
+
+  it("supports 3-HP Tank NPCs (3 Qs or instant delete via ExplosiveKills/R), uncapped hordes, and own-quadrant telegraphs via WASM", () => {
+    const w = new ArenaWorld(Difficulty.Medium, 4242, GameMode.Classic);
+    w.setAutoSpawn(false);
+    w.setAutoPickups(false);
+    w.setGodMode(true);
+    w.reset(4242);
+
+    const idle = makeIdleInput();
+    const p = { ...w.player.pos };
+    w.spawnTankAt({ x: p.x + 140, y: p.y }, 0.01);
+    expect(w.npcs.length).toBe(1);
+    expect(w.npcs[0].archetype).toBe(NpcArchetype.Tank);
+    expect(w.npcs[0].hp).toBe(3);
+    expect(w.npcs[0].maxHp).toBe(3);
+
+    // 3 basic Q shots kill Tank, preserving streak on every hit
+    for (let shot = 1; shot <= 3; ++shot) {
+      expect(w.tryCastQ({ x: p.x + 220, y: p.y })).toBe(true);
+      for (let s = 0; s < 35; ++s) w.step(1 / 60, idle);
+      if (shot < 3) {
+        expect(w.npcs.length).toBe(1);
+        expect(w.npcs[0].hp).toBe(3 - shot);
+      }
+      expect(w.skillshotStreak).toBe(shot);
+    }
+    expect(w.npcs.length).toBe(0);
+    expect(w.kills).toBe(1);
+    expect(w.score).toBe(2);
+
+    // ExplosiveKills deletes full 3-HP Tank via adjacent 1-HP mob detonation
+    w.spawnPickup(PickupKind.ExplosiveKills, true);
+    w.spawnNpcAt({ x: p.x + 120, y: p.y }, 0.01);
+    w.spawnTankAt({ x: p.x + 120, y: p.y + 62 }, 0.01);
+    expect(w.tryCastQ({ x: p.x + 160, y: p.y })).toBe(true);
+    for (let s = 0; s < 35; ++s) w.step(1 / 60, idle);
+    expect(w.npcs.length).toBe(0);
+    expect(w.kills).toBe(3);
+
+    // Uncapped spawning + own-quadrant telegraphs while camping in corner with Escarcha + Prisa
+    const hc = new ArenaWorld(Difficulty.Hardcore, 1337, GameMode.ElectroCoop);
+    hc.setAutoSpawn(true);
+    hc.setAutoPickups(false);
+    hc.setGodMode(true);
+    hc.reset(1337);
+    hc.player.pos = { x: 115, y: 105 };
+    hc.spawnPickup(PickupKind.SlowMinions, true);
+    hc.spawnPickup(PickupKind.SpeedHaste, true);
+
+    let sawOwnQuadTelegraph = false;
+    let sawTreeBlockedTelegraph = false;
+    for (let s = 0; s < 60 * 42; ++s) {
+      hc.step(1 / 60, idle);
+      for (const tg of hc.spawnTelegraphs) {
+        if (tg.edgePos.x < hc.config.width * 0.5 && tg.edgePos.y < hc.config.height * 0.5) {
+          sawOwnQuadTelegraph = true;
+        }
+        if (tg.pos.y < 0 && (tg.pos.x < 385 || tg.pos.x > 810)) sawTreeBlockedTelegraph = true;
+        if (tg.pos.y > hc.config.height && (tg.pos.x < 305 || tg.pos.x > 700)) sawTreeBlockedTelegraph = true;
+        if ((tg.pos.x < 0 || tg.pos.x > hc.config.width) && (tg.pos.y < 105 || tg.pos.y > 420)) sawTreeBlockedTelegraph = true;
+      }
+    }
+    expect(sawOwnQuadTelegraph).toBe(true);
+    expect(sawTreeBlockedTelegraph).toBe(false);
+    expect(hc.npcs.length).toBeGreaterThanOrEqual(25);
   });
 });

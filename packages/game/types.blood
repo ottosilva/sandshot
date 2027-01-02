@@ -43,6 +43,22 @@ pub fn Vec2.len(v: Vec2) -> f32 {
     std.f32.sqrt(v.len_sq())
 }
 
+pub fn Vec2.lerp(a: Vec2, b: Vec2, t: f32) -> Vec2 {
+    Vec2 {
+        x: a.x + (b.x - a.x) * t
+        y: a.y + (b.y - a.y) * t
+    }
+}
+
+pub fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let denom = edge1 - edge0
+    if denom <= 1.0e-6 {
+        return if x >= edge1 { 1.0 } else { 0.0 }
+    }
+    let t = std.f32.clamp((x - edge0) / denom, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
 pub fn safe_normalize(v: Vec2, fallback: Vec2) -> Vec2 {
     let lsq = v.len_sq()
     if lsq < 1.0e-8 {
@@ -598,7 +614,7 @@ pub fn pickup_meta(k: PickupKind) -> Option<PickupMeta> {
             base_points: 15u32
             short_tag: "EXPLOSIVO"
             name: "Bajas Explosivas (10s)"
-            desc: "+15 pts · Cada baja detona en area (r82u) matando cercanos, sin danarte."
+            desc: "+15 pts · Cada baja detona en area (r82u) borrando cercanos (incluso Tanques), sin danarte."
         })
         .SlowMinions => .Some(PickupMeta {
             kind: .SlowMinions
@@ -754,10 +770,10 @@ pub struct ArenaConfig {
     pub npc_radius: f32 = 13.5
     pub base_spawn_interval: f32 = 1.95
     pub min_spawn_interval: f32 = 0.82
-    pub npc_min_spawn_dist: f32 = 385.0
+    pub npc_min_spawn_dist: f32 = 165.0
     pub npc_spawn_offscreen: f32 = 24.0
     pub pair_chance: f32 = 0.14
-    pub max_active_npcs: i32 = 12i32
+    pub max_active_npcs: i32 = 0i32
     pub spawn_ramp_mult: f32 = 1.0
 
     pub boss_trigger_hearts: i32 = 5i32
@@ -830,6 +846,49 @@ pub struct HeartPickup {
     pub shimmer_accum: f32 = 0.0
 }
 
+@derive(Copy, Eq)
+pub enum NpcArchetype {
+    Normal
+    Tank
+}
+
+pub fn NpcArchetype.to_u32(a: NpcArchetype) -> u32 {
+    match a {
+        .Normal => 0u32
+        .Tank => 1u32
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PursuitRole {
+    Blinky
+    Pinky
+    Inky
+    Clyde
+}
+
+pub fn PursuitRole.to_u32(r: PursuitRole) -> u32 {
+    match r {
+        .Blinky => 0u32
+        .Pinky => 1u32
+        .Inky => 2u32
+        .Clyde => 3u32
+    }
+}
+
+@derive(Copy)
+pub struct SpawnTelegraph {
+    pub id: u32 = 0u32
+    pub pos: Vec2 = Vec2 {}
+    pub edge_pos: Vec2 = Vec2 {}
+    pub inward_dir: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+    pub archetype: NpcArchetype = NpcArchetype.Normal
+    pub role: PursuitRole = PursuitRole.Blinky
+    pub age: f32 = 0.0
+    pub duration: f32 = 0.85
+    pub is_rear_flank: bool = false
+}
+
 @derive(Copy)
 pub struct Npc {
     pub id: u32 = 0u32
@@ -841,6 +900,15 @@ pub struct Npc {
     pub anim_phase: f32 = 0.0
     pub step_accum: f32 = 0.0
     pub in_water: bool = false
+    pub archetype: NpcArchetype = NpcArchetype.Normal
+    pub role: PursuitRole = PursuitRole.Blinky
+    pub hp: u8 = 1u8
+    pub max_hp: u8 = 1u8
+    pub flank_sign: i8 = 1i8
+    pub home_quadrant: u8 = 0u8
+    pub ai_shy: bool = false
+    pub ai_timer: f32 = 0.0
+    pub hit_flash: f32 = 0.0
 }
 
 @derive(Copy)
@@ -858,6 +926,7 @@ pub struct DyingNpc {
     pub skid_accum: f32 = 0.0
     pub detonated: bool = false
     pub is_collateral: bool = false
+    pub is_tank: bool = false
 }
 
 pub struct Projectile {

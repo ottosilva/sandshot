@@ -879,12 +879,110 @@ priv fn draw_pickups_world_overlays(
     let p = world.player
     let buffs = world.buffs
 
-    // 1. Frost rings under slowed enemies
+    // 1. Frost rings under slowed enemies & 3-segment Armor HP pips above Tanks!
+    let is_elec = world.is_electro_coop()
     if buffs.slow_minions_timer > 0.01 {
         let fade = std.f32.clamp(buffs.slow_minions_timer, 0.0, 1.0)
         for i in 0u64..world.npcs.len() {
-            let sc = engine.arena_to_screen(world.npcs[i].pos, 2.0, cfg.width, cfg.height)
-            d.circle_stroke(sc.x, sc.y, 15.0, mul_alpha(rgba(96u8, 214u8, 255u8, 200u8), fade), 1.8, 16i32)
+            let npc = world.npcs[i]
+            let sc = engine.arena_to_screen(npc.pos, 2.0, cfg.width, cfg.height)
+            let fr_r: f32 = if npc.archetype == sandshot_game.NpcArchetype.Tank { 21.0 } else { 15.0 }
+            d.circle_stroke(sc.x, sc.y, fr_r, mul_alpha(rgba(96u8, 214u8, 255u8, 200u8), fade), 1.8, 16i32)
+        }
+    }
+
+    for i in 0u64..world.npcs.len() {
+        let npc = world.npcs[i]
+        if npc.archetype != sandshot_game.NpcArchetype.Tank {
+            continue
+        }
+        let head = engine.arena_to_screen(npc.pos, 54.0, cfg.width, cfg.height)
+        let max_pips: i32 = if npc.max_hp > 1u8 { npc.max_hp.to_i32() } else { 3i32 }
+        let cur_hp: i32 = npc.hp.to_i32()
+        let pip_w: f32 = 9.0
+        let pip_h: f32 = 4.5
+        let gap: f32 = 2.5
+        let total_w = pip_w * max_pips.to_f32() + gap * (max_pips - 1i32).to_f32()
+        let x0 = head.x - total_w * 0.5
+        let y0 = head.y - 6.0
+        d.rect_filled(x0 - 2.5, y0 - 2.0, total_w + 5.0, pip_h + 4.0, rgba(5u8, 8u8, 14u8, 220u8))
+        d.rect_stroke(x0 - 2.5, y0 - 2.0, total_w + 5.0, pip_h + 4.0, rgba(235u8, 182u8, 66u8, 180u8), 1.0)
+        let flash_on = npc.hit_flash > 0.02
+        let crit_pulse = cur_hp == 1i32 && std.f32.sin(t_now * 24.0) > 0.0
+        let fill_col = if flash_on {
+            rgba(255u8, 250u8, 230u8, 255u8)
+        } else if crit_pulse {
+            rgba(255u8, 72u8, 62u8, 255u8)
+        } else if is_elec {
+            rgba(255u8, 198u8, 48u8, 255u8)
+        } else {
+            rgba(255u8, 118u8, 36u8, 255u8)
+        }
+        for k in 0i32..max_pips {
+            let px = x0 + k.to_f32() * (pip_w + gap)
+            let c = if k < cur_hp { fill_col } else { rgba(34u8, 40u8, 52u8, 195u8) }
+            d.rect_filled(px, y0, pip_w, pip_h, c)
+        }
+    }
+
+    // 1b. Consistent Edge Spawn Telegraphs (ALWAYS visible inside viewport, never clipped by 2.5D perspective!)
+    let inv_sx = std.f32.max(1.0, engine.win_logical_w.to_f32()) / std.f32.max(1.0, engine.win_pix_w.to_f32())
+    let inv_sy = std.f32.max(1.0, engine.win_logical_h.to_f32()) / std.f32.max(1.0, engine.win_pix_h.to_f32())
+    let vp_l = engine.viewport.x.to_f32() * inv_sx
+    let vp_t = engine.viewport.y.to_f32() * inv_sy
+    let vp_r = (engine.viewport.x + engine.viewport.w).to_f32() * inv_sx
+    let vp_b = (engine.viewport.y + engine.viewport.h).to_f32() * inv_sy
+
+    for i in 0u64..world.spawn_telegraphs.len() {
+        let tg = world.spawn_telegraphs[i]
+        let prog = std.f32.clamp(tg.age / std.f32.max(0.05, tg.duration), 0.0, 1.0)
+        let is_tank_tg = tg.archetype == sandshot_game.NpcArchetype.Tank
+        let raw_sc = engine.arena_to_screen(tg.edge_pos, 4.0, cfg.width, cfg.height)
+        let raw_tip = engine.arena_to_screen(tg.edge_pos.add(tg.inward_dir.scale(26.0)), 4.0, cfg.width, cfg.height)
+        let ux = raw_tip.x - raw_sc.x
+        let uy = raw_tip.y - raw_sc.y
+        let ulen = std.f32.hypot(ux, uy)
+        let dx = if ulen > 0.01 { ux / ulen } else { 0.0 }
+        let dy = if ulen > 0.01 { uy / ulen } else { 1.0 }
+        let px = -dy
+        let py = dx
+
+        let pad: f32 = if is_tank_tg { 36.0 } else { 28.0 }
+        let sc_x = std.f32.clamp(raw_sc.x, vp_l + pad, std.f32.max(vp_l + pad, vp_r - pad))
+        let sc_y = std.f32.clamp(raw_sc.y, vp_t + pad, std.f32.max(vp_t + pad, vp_b - pad))
+
+        let urgent = if (tg.is_rear_flank || is_tank_tg) && prog > 0.70 { 0.72 + 0.28 * std.f32.sin(t_now * 44.0) } else { 1.0 }
+        let base_col = if is_tank_tg {
+            rgba(255u8, 178u8, 38u8, 245u8)
+        } else if is_elec {
+            if tg.is_rear_flank { rgba(56u8, 224u8, 255u8, 240u8) } else { rgba(110u8, 206u8, 245u8, 215u8) }
+        } else {
+            if tg.is_rear_flank { rgba(255u8, 66u8, 52u8, 240u8) } else { rgba(255u8, 134u8, 62u8, 215u8) }
+        }
+        let ring_r: f32 = if is_tank_tg { 23.0 } else if tg.is_rear_flank { 16.5 } else { 13.5 }
+        let shrink_r = ring_r * (1.38 - 0.78 * prog)
+        let alpha = (0.48 + 0.52 * prog) * urgent
+
+        d.circle_filled(sc_x, sc_y, ring_r, mul_alpha(rgba(10u8, 6u8, 10u8, 132u8), alpha), 20i32)
+        d.circle_stroke(sc_x, sc_y, ring_r, mul_alpha(base_col, alpha * 0.92), if is_tank_tg { 2.4 } else if tg.is_rear_flank { 1.9 } else { 1.5 }, 20i32)
+        d.circle_stroke(sc_x, sc_y, shrink_r, mul_alpha(rgba(255u8, 244u8, 200u8, 240u8), alpha), 1.5, 20i32)
+        if is_tank_tg {
+            d.diamond_stroke(sc_x, sc_y, ring_r * 0.62, ring_r * 0.62, mul_alpha(rgba(255u8, 92u8, 46u8, 235u8), alpha), 1.8)
+        }
+
+        // Inward arrow chevron pointing from perimeter into the arena!
+        let slide = 5.0 + 9.0 * prog
+        let ax = sc_x + dx * (ring_r + slide)
+        let ay = sc_y + dy * (ring_r + slide)
+        let bx = sc_x + dx * (ring_r + slide - 10.0)
+        let by = sc_y + dy * (ring_r + slide - 10.0)
+        let hw: f32 = if is_tank_tg { 8.0 } else if tg.is_rear_flank { 6.4 } else { 5.4 }
+        d.tri(ax, ay, bx + px * hw, by + py * hw, bx - px * hw, by - py * hw, mul_alpha(base_col, alpha))
+
+        if is_tank_tg {
+            d.text_centered_outlined(fonts, sc_x, sc_y - ring_r - 9.0, "TANQUE", 10.5, mul_alpha(rgba(255u8, 214u8, 86u8, 250u8), alpha), rgba(4u8, 8u8, 14u8, 225u8))
+        } else if tg.is_rear_flank {
+            d.text_centered_outlined(fonts, sc_x, sc_y + 0.5, "!", 13.0, mul_alpha(rgba(255u8, 244u8, 214u8, 250u8), alpha), rgba(4u8, 8u8, 14u8, 225u8))
         }
     }
 

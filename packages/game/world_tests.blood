@@ -726,7 +726,8 @@ test "difficulty levels are ordered" {
         let b = ArenaWorld.new(levels[i], 1u32, GameMode.Classic)
         assert b.config.min_spawn_interval < a.config.min_spawn_interval
         assert b.config.npc_max_speed > a.config.npc_max_speed
-        assert b.config.max_active_npcs > a.config.max_active_npcs
+        assert a.config.max_active_npcs == 0i32 && b.config.max_active_npcs == 0i32
+        assert b.config.npc_min_spawn_dist < a.config.npc_min_spawn_dist
         assert b.config.boss_max_hp > a.config.boss_max_hp
     }
     let top = ArenaWorld.new(Difficulty.Hardcore, 1u32, GameMode.Classic)
@@ -839,4 +840,164 @@ test "dopamine audio and q feel" {
         if c.kind is .ReviveExplosion { saw_rev = true }
     }
     assert saw_shield && !saw_rev
+}
+
+test "tank npcs take 3 basic Q hits but get deleted by explosive kills and R" {
+    let w = ArenaWorld.new(Difficulty.Medium, 4242u32, GameMode.Classic)
+    w.auto_spawn = false
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(4242u32)
+
+    let idle = InputState {}
+    let p = w.player.pos
+    w.spawn_tank_at(p.add(vec2(140.0, 0.0)), 0.01)
+    assert w.npcs.len() == 1
+    assert (w.npcs[0].archetype is .Tank) && w.npcs[0].hp == 3u8 && w.npcs[0].max_hp == 3u8
+    assert w.npcs[0].radius > w.config.npc_radius
+
+    // 1st basic Q: chips HP 3 -> 2, preserves skillshot streak, flashes armor
+    assert w.try_cast_q(p.add(vec2(200.0, 0.0)))
+    for _ in 0u64..35u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.len() == 1 && w.npcs[0].hp == 2u8 && w.kills == 0u32 && w.skillshot_streak == 1u32
+
+    // 2nd basic Q: chips HP 2 -> 1
+    assert w.try_cast_q(p.add(vec2(220.0, 0.0)))
+    for _ in 0u64..35u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.len() == 1 && w.npcs[0].hp == 1u8 && w.kills == 0u32 && w.skillshot_streak == 2u32
+
+    // 3rd basic Q: kills Tank (+2 pts for Tank!)
+    assert w.try_cast_q(p.add(vec2(240.0, 0.0)))
+    for _ in 0u64..35u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.is_empty() && w.kills == 1u32 && w.score == 2u32 && w.skillshot_streak == 3u32
+
+    // ExplosiveKills deletes a full 3-HP Tank when an adjacent normal mob dies!
+    w.spawn_pickup(PickupKind.ExplosiveKills, true)
+    w.spawn_npc_at(p.add(vec2(120.0, 0.0)), 0.01)
+    w.spawn_tank_at(p.add(vec2(120.0, 62.0)), 0.01)
+    assert w.npcs.len() == 2 && w.npcs[1].hp == 3u8
+    assert w.try_cast_q(p.add(vec2(160.0, 0.0)))
+    for _ in 0u64..35u64 { w.step(1.0 / 60.0, idle) }
+    assert w.npcs.is_empty() && w.kills == 3u32
+
+    // Ultimate R also deletes full 3-HP Tanks immediately
+    w.spawn_tank_at(p.add(vec2(95.0, 0.0)), 0.01)
+    assert w.npcs.len() == 1 && w.npcs[0].hp == 3u8
+    assert w.try_cast_r()
+    assert w.npcs.is_empty() && w.kills == 4u32
+}
+
+test "uncapped horde keeps spawning past old 18 cap and camps trigger own-quadrant telegraphs" {
+    let w = ArenaWorld.new(Difficulty.Hardcore, 1337u32, GameMode.ElectroCoop)
+    w.auto_spawn = true
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(1337u32)
+
+    // Place player in top-left quadrant corner and stack Escarcha + Prisa while standing/camping!
+    w.player.pos = vec2(115.0, 105.0)
+    w.camp_anchor_pos = w.player.pos
+    w.last_player_quadrant = 0u8
+    w.spawn_pickup(PickupKind.SlowMinions, true)
+    w.spawn_pickup(PickupKind.SpeedHaste, true)
+
+    let idle = InputState {}
+    let saw_own_quad_telegraph = false
+    let saw_tank = false
+    for s in 0u64..(60u64 * 42u64) {
+        if (s % 360u64) == 0u64 {
+            w.buffs.slow_minions_timer = 8.0
+            w.buffs.speed_haste_timer = 8.0
+        }
+        w.step(1.0 / 60.0, idle)
+        for tg in w.spawn_telegraphs {
+            if tg.edge_pos.x < w.config.width * 0.5 && tg.edge_pos.y < w.config.height * 0.5 {
+                saw_own_quad_telegraph = true
+            }
+        }
+        for npc in w.npcs {
+            if npc.archetype is .Tank { saw_tank = true }
+        }
+    }
+    assert w.camp_heat > 0.5
+    assert saw_own_quad_telegraph
+    assert saw_tank
+    // Old Hardcore cap was 16 (18 with pair); uncapped horde must exceed 24 active NPCs!
+    assert w.npcs.len() >= 25
+}
+
+test "pacman ghost pursuit roles differentiate Blinky Pinky Inky Clyde and respect flash lag" {
+    let w = ArenaWorld.new(Difficulty.Medium, 8080u32, GameMode.Classic)
+    w.auto_spawn = false
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(8080u32)
+
+    // Walk smoothly in +X so player_move_vel builds up cleanly
+    let walk_right = InputState { move_axis: vec2(1.0, 0.0) }
+    w.player.pos = vec2(320.0, 270.0)
+    for _ in 0u64..20u64 { w.step(1.0 / 60.0, walk_right) }
+    assert w.player_move_vel.x > 140.0
+
+    let p = w.player.pos
+    // Spawn Blinky and Pinky at identical offset directly above player: Pinky must lead +X!
+    w.spawn_npc_with_profile(vec2(p.x, p.y - 210.0), 100.0, NpcArchetype.Normal, PursuitRole.Blinky)
+    w.spawn_npc_with_profile(vec2(p.x, p.y - 210.0), 100.0, NpcArchetype.Normal, PursuitRole.Pinky)
+    w.step(1.0 / 60.0, walk_right)
+    assert w.npcs[1].vel.x > w.npcs[0].vel.x + 18.0
+
+    // Inky pincer using a Tank anchor behind (-X) pushes target ahead (+X) of player
+    w.npcs.clear()
+    w.spawn_npc_with_profile(vec2(p.x - 140.0, p.y), 60.0, NpcArchetype.Tank, PursuitRole.Blinky)
+    w.spawn_npc_with_profile(vec2(p.x, p.y + 190.0), 100.0, NpcArchetype.Normal, PursuitRole.Inky)
+    w.step(1.0 / 60.0, walk_right)
+    assert w.npcs[1].vel.x > 25.0
+
+    // Clyde enters shy tangential cut when 72 < d < 145 with another NPC active, and commits straight at d <= 68
+    w.npcs.clear()
+    w.spawn_npc_with_profile(vec2(p.x - 200.0, p.y), 100.0, NpcArchetype.Normal, PursuitRole.Blinky)
+    w.spawn_npc_with_profile(vec2(p.x + 115.0, p.y), 100.0, NpcArchetype.Normal, PursuitRole.Clyde)
+    w.step(1.0 / 60.0, InputState {})
+    assert w.npcs[1].ai_shy
+
+    let clyde_close = w.npcs[1]
+    clyde_close.pos = vec2(p.x + 52.0, p.y)
+    w.npcs[1] = clyde_close
+    w.step(1.0 / 60.0, InputState {})
+    assert !w.npcs[1].ai_shy && w.npcs[1].vel.x < -50.0
+
+    // Flash F resets walk velocity and sets brief flash lag so AI never tele-snipes blinks
+    assert w.try_cast_f(p.add(vec2(180.0, 0.0)))
+    assert w.player_move_vel.len() < 0.01 && w.player_flash_lag > 0.15
+}
+
+test "every wave spawn telegraphs consistently and never spawns behind perimeter trees or waterfall" {
+    let w = ArenaWorld.new(Difficulty.Medium, 2027u32, GameMode.Classic)
+    w.auto_spawn = true
+    w.auto_pickups = false
+    w.god_mode = true
+    w.reset(2027u32)
+
+    // Initial 3 enemies also telegraph cleanly from tree-free entryways
+    assert w.npcs.is_empty() && w.spawn_telegraphs.len() == 3
+
+    for _ in 0u64..80u64 {
+        let before_npcs = w.npcs.len()
+        let before_tgs = w.spawn_telegraphs.len()
+        w.spawn_wave_npc()
+        // 100% of wave spawns queue a telegraph instead of silently popping in
+        assert w.npcs.len() == before_npcs
+        assert w.spawn_telegraphs.len() > before_tgs
+    }
+
+    // Verify ZERO telegraphs overlap any corner tree, waterfall/substation, or fallen column!
+    for tg in w.spawn_telegraphs {
+        if tg.pos.y < 0.0 {
+            assert tg.pos.x >= 385.0 && tg.pos.x <= 810.0
+        } else if tg.pos.y > w.config.height {
+            assert tg.pos.x >= 305.0 && tg.pos.x <= 700.0
+        } else {
+            assert tg.pos.y >= 105.0 && tg.pos.y <= 420.0
+        }
+    }
 }

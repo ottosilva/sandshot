@@ -20,6 +20,7 @@ export interface BloodWasmExports {
   sand_world_set_boss_hp: (h: bigint, hp: number) => void;
   sand_world_spawn_boss_now: (h: bigint) => void;
   sand_world_spawn_npc_at: (h: bigint, x: number, y: number, speedOverride: number) => void;
+  sand_world_spawn_tank_at: (h: bigint, x: number, y: number, speedOverride: number) => void;
   sand_world_spawn_pickup: (h: bigint, kind: number, applyDirectly: number) => void;
   sand_world_spawn_pickup_at: (h: bigint, kind: number, x: number, y: number) => void;
   sand_world_spawn_pickup_group: (h: bigint, group: number, applyDirectly: number) => void;

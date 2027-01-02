@@ -17,8 +17,8 @@ pub const PIPE_BLOOM_V: u32 = 13u32
 
 pub const FRAMES_IN_FLIGHT: u32 = 2u32
 pub const MAX_EMITTERS: u64 = 256
-pub const MAX_ENTITIES: u64 = 512
-pub const MAX_HITBOXES: u64 = 512
+pub const MAX_ENTITIES: u64 = 1024
+pub const MAX_HITBOXES: u64 = 1024
 pub const MAX_PARTICLES: i32 = 524288i32
 
 @derive(Copy)

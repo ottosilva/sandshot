@@ -6,6 +6,7 @@ import {
   GameMode,
   HudNotice,
   HudNoticeKind,
+  NpcArchetype,
   PickupGroup,
   PickupKind,
   Vec2,
@@ -1587,9 +1588,132 @@ export class HudCanvas {
     }
 
     // ========================================================================
-    // 1D-bis. Floating Floor Objective World Tags + Flying +PTS Animations!
+    // 1D-bis. Tank Armor HP Pips, Edge Spawn Telegraphs, Floor Tags & Flying +PTS!
     // ========================================================================
     if (!menuOpen) {
+      const isElec = world.isElectroCoop;
+
+      // Tank 3-segment Armor HP Pips floating cleanly above each Tank
+      for (const npc of world.npcs) {
+        if (npc.archetype !== NpcArchetype.Tank) continue;
+        const head = engine.arenaToScreen(npc.pos, 54);
+        const maxPips = Math.max(2, npc.maxHp || 3);
+        const curHp = npc.hp;
+        const pipW = 9;
+        const pipH = 4.5;
+        const gap = 2.5;
+        const totalW = pipW * maxPips + gap * (maxPips - 1);
+        const x0 = head.x - totalW * 0.5;
+        const y0 = head.y - 6;
+
+        ctx.save();
+        ctx.fillStyle = "rgba(5, 8, 14, 0.86)";
+        ctx.strokeStyle = "rgba(235, 182, 66, 0.72)";
+        ctx.lineWidth = 1;
+        ctx.fillRect(x0 - 2.5, y0 - 2, totalW + 5, pipH + 4);
+        ctx.strokeRect(x0 - 2.5, y0 - 2, totalW + 5, pipH + 4);
+
+        const flashOn = npc.hitFlash > 0.02;
+        const critPulse = curHp === 1 && Math.sin(tNow * 24) > 0;
+        const fillCol = flashOn
+          ? "#fffbe6"
+          : critPulse
+            ? "#ff483e"
+            : isElec
+              ? "#ffc630"
+              : "#ff7624";
+        for (let k = 0; k < maxPips; ++k) {
+          ctx.fillStyle = k < curHp ? fillCol : "rgba(34, 40, 52, 0.78)";
+          ctx.fillRect(x0 + k * (pipW + gap), y0, pipW, pipH);
+        }
+        ctx.restore();
+      }
+
+      // Consistent Edge Spawn Telegraphs (ALWAYS clamped inside visible viewport, never clipped by 2.5D perspective!)
+      for (const tg of world.spawnTelegraphs) {
+        const prog = clamp(tg.age / Math.max(0.05, tg.duration), 0, 1);
+        const isTankTg = tg.archetype === NpcArchetype.Tank;
+        const rawSc = engine.arenaToScreen(tg.edgePos, 4);
+        const rawTip = engine.arenaToScreen(
+          { x: tg.edgePos.x + tg.inwardDir.x * 26, y: tg.edgePos.y + tg.inwardDir.y * 26 },
+          4,
+        );
+        const ux = rawTip.x - rawSc.x;
+        const uy = rawTip.y - rawSc.y;
+        const ulen = Math.hypot(ux, uy);
+        const dx = ulen > 0.01 ? ux / ulen : 0;
+        const dy = ulen > 0.01 ? uy / ulen : 1;
+        const px = -dy;
+        const py = dx;
+
+        const pad = isTankTg ? 36 : 28;
+        const scX = clamp(rawSc.x, vr.x + pad, Math.max(vr.x + pad, vr.x + vr.width - pad));
+        const scY = clamp(rawSc.y, vr.y + pad, Math.max(vr.y + pad, vr.y + vr.height - pad));
+
+        const urgent = (tg.isRearFlank || isTankTg) && prog > 0.7 ? 0.72 + 0.28 * Math.sin(tNow * 44) : 1;
+        const alpha = (0.48 + 0.52 * prog) * urgent;
+        const baseCol = isTankTg
+          ? "#ffb226"
+          : isElec
+            ? tg.isRearFlank ? "#38e0ff" : "#6ecef5"
+            : tg.isRearFlank ? "#ff4234" : "#ff863e";
+        const ringR = isTankTg ? 23 : tg.isRearFlank ? 16.5 : 13.5;
+        const shrinkR = ringR * (1.38 - 0.78 * prog);
+
+        ctx.save();
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        ctx.fillStyle = "rgba(10, 6, 10, 0.52)";
+        ctx.beginPath();
+        ctx.arc(scX, scY, ringR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = baseCol;
+        ctx.lineWidth = isTankTg ? 2.4 : tg.isRearFlank ? 1.9 : 1.5;
+        ctx.beginPath();
+        ctx.arc(scX, scY, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = "rgba(255, 244, 200, 0.94)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(scX, scY, shrinkR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        if (isTankTg) {
+          const dr = ringR * 0.62;
+          ctx.strokeStyle = "#ff5c2e";
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(scX, scY - dr);
+          ctx.lineTo(scX + dr, scY);
+          ctx.lineTo(scX, scY + dr);
+          ctx.lineTo(scX - dr, scY);
+          ctx.closePath();
+          ctx.stroke();
+        }
+
+        const slide = 5 + 9 * prog;
+        const ax = scX + dx * (ringR + slide);
+        const ay = scY + dy * (ringR + slide);
+        const bx = scX + dx * (ringR + slide - 10);
+        const by = scY + dy * (ringR + slide - 10);
+        const hw = isTankTg ? 8 : tg.isRearFlank ? 6.4 : 5.4;
+        ctx.fillStyle = baseCol;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx + px * hw, by + py * hw);
+        ctx.lineTo(bx - px * hw, by - py * hw);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        if (isTankTg) {
+          drawOutlinedText(ctx, "TANQUE", scX, scY - ringR - 15, `800 10.5px ${FONT_UI}`, "#ffd656", "center", alpha);
+        } else if (tg.isRearFlank) {
+          drawOutlinedText(ctx, "!", scX, scY - 7, `900 13px ${FONT_UI}`, "#fff4d6", "center", alpha);
+        }
+      }
+
       for (const pk of world.floorPickups) {
         if (pk.kind === PickupKind.GoldCoins) continue; // Keep 5-coin arcs visually pure without text spam
         const remain = pk.maxLife - pk.age;

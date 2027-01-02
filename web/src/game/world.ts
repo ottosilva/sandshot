@@ -23,12 +23,15 @@ import {
   InputState,
   LightningArc,
   Npc,
+  NpcArchetype,
   PickupBurst,
   PickupGroup,
   PickupKind,
   Player,
   Projectile,
+  PursuitRole,
   RainZone,
+  SpawnTelegraph,
   Vec2,
   VisualEvent,
   VisualEventKind,
@@ -142,6 +145,7 @@ export class ArenaWorld {
   private m_player: Player;
   private m_npcs: Npc[] = [];
   private m_dyingNpcs: DyingNpc[] = [];
+  private m_spawnTelegraphs: SpawnTelegraph[] = [];
   private m_projectiles: Projectile[] = [];
   private m_rainZones: RainZone[] = [];
   private m_lightningArcs: LightningArc[] = [];
@@ -407,6 +411,8 @@ export class ArenaWorld {
       this.m_npcs[i] = {
         id: r.u32(), pos: r.vec2(), vel: r.vec2(), facing: r.vec2(),
         radius: r.f32(), speed: r.f32(), animPhase: r.f32(), stepAccum: 0, inWater: r.bool(),
+        archetype: r.u32() as NpcArchetype, role: r.u32() as PursuitRole,
+        hp: r.u32(), maxHp: r.u32(), hitFlash: r.f32(),
       };
     }
 
@@ -416,7 +422,7 @@ export class ArenaWorld {
       this.m_dyingNpcs[i] = {
         id: r.u32(), pos: r.vec2(), vel: r.vec2(), facing: r.vec2(), impactDir: r.vec2(),
         radius: r.f32(), animPhase: r.f32(), age: r.f32(), duration: r.f32(),
-        skidAccum: 0, detonated: false, hitStopTimer: r.f32(), isCollateral: r.bool(),
+        skidAccum: 0, detonated: false, hitStopTimer: r.f32(), isCollateral: r.bool(), isTank: r.bool(),
       };
     }
 
@@ -484,6 +490,16 @@ export class ArenaWorld {
         telegraphDuration: r.f32(), activeDuration: r.f32(), isElectro: r.bool(), impactEmitted: r.bool(),
       };
     }
+
+    const tgCount = r.u32();
+    this.m_spawnTelegraphs.length = tgCount;
+    for (let i = 0; i < tgCount; ++i) {
+      this.m_spawnTelegraphs[i] = {
+        id: r.u32(), pos: r.vec2(), edgePos: r.vec2(), inwardDir: r.vec2(),
+        archetype: r.u32() as NpcArchetype, role: r.u32() as PursuitRole,
+        age: r.f32(), duration: r.f32(), isRearFlank: r.bool(),
+      };
+    }
   }
 
   // Getters (100% API compatible with WebGL engine, HUD canvas, and Vitest suite!)
@@ -494,6 +510,7 @@ export class ArenaWorld {
   get player(): Player { return this.m_player; }
   get npcs(): readonly Npc[] { return this.m_npcs; }
   get dyingNpcs(): readonly DyingNpc[] { return this.m_dyingNpcs; }
+  get spawnTelegraphs(): readonly SpawnTelegraph[] { return this.m_spawnTelegraphs; }
   get projectiles(): readonly Projectile[] { return this.m_projectiles; }
   get rainZones(): readonly RainZone[] { return this.m_rainZones; }
   get lightningArcs(): readonly LightningArc[] { return this.m_lightningArcs; }
@@ -586,6 +603,12 @@ export class ArenaWorld {
   spawnNpcAt(pos: Vec2, speedOverride = -1): void {
     this.pushOverridesToWasm();
     this.rt.exports.sand_world_spawn_npc_at(this.handle, pos.x, pos.y, speedOverride);
+    this.syncFromWasm();
+  }
+
+  spawnTankAt(pos: Vec2, speedOverride = -1): void {
+    this.pushOverridesToWasm();
+    this.rt.exports.sand_world_spawn_tank_at(this.handle, pos.x, pos.y, speedOverride);
     this.syncFromWasm();
   }
 

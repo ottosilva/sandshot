@@ -422,7 +422,7 @@ priv fn run_app() -> u8 needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Clock
     let deferred_obstacle_refresh = false
     let menu_bg_valid = false
     let sim_step_accum: f64 = 0.0
-    let sim_step_interval: f64 = 1.0 / 60.0
+    let sim_step_interval: f64 = 1.0 / 75.0
 
     while running {
         let frame_start_ticks = Platform.sdl_perf_counter()
@@ -755,11 +755,22 @@ priv fn run_app() -> u8 needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Clock
             gpu_emitters.clear()
             let events = world.consume_events()
             let has_big_explosion = false
+            let has_burst_event = false
             let footstep_count: u32 = 0u32
             for ei in 0u64..events.len() {
                 let e = events[ei]
                 if e.kind == sandshot_game.VisualEventKind.ChaosExplosion || e.kind == sandshot_game.VisualEventKind.ReviveExplosion || e.kind == sandshot_game.VisualEventKind.CastigoSmite {
                     has_big_explosion = true
+                }
+                let is_continuous = e.kind == sandshot_game.VisualEventKind.Footstep
+                    || e.kind == sandshot_game.VisualEventKind.FireballTrail
+                    || e.kind == sandshot_game.VisualEventKind.VolleyTrail
+                    || e.kind == sandshot_game.VisualEventKind.RicochetTrail
+                    || e.kind == sandshot_game.VisualEventKind.WaterWaveTrail
+                    || e.kind == sandshot_game.VisualEventKind.RainFall
+                    || e.kind == sandshot_game.VisualEventKind.HeartSpawn
+                if !is_continuous {
+                    has_burst_event = true
                 }
                 if e.kind == sandshot_game.VisualEventKind.Footstep {
                     if footstep_count >= 6u32 {
@@ -810,26 +821,32 @@ priv fn run_app() -> u8 needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Clock
             for i in 0u64..world.npcs.len() {
                 if gpu_entities.len() >= MAX_ENTITIES { break }
                 let npc = world.npcs[i]
+                let is_tank_bit: u32 = if npc.archetype == sandshot_game.NpcArchetype.Tank { 524288u32 } else { 0u32 }
+                let hp_bits: u32 = (npc.hp.to_u32() & 3u32) << 10u32
+                let role_bits: u32 = (npc.role.to_u32() & 3u32) << 12u32
+                let hf_q: u32 = std.f32.clamp(std.f32.round((npc.hit_flash / 0.24) * 15.0), 0.0, 15.0).to_u32()
+                let hf_bits: u32 = (hf_q & 15u32) << 14u32
                 gpu_entities.push(sandshot_sim.GpuEntity {
                     pos: sandshot_sim.GpuVec2 { x: npc.pos.x, y: npc.pos.y }
                     facing: sandshot_sim.GpuVec2 { x: npc.facing.x, y: npc.facing.y }
                     radius: npc.radius
                     anim_phase: npc.anim_phase
                     kind: 1u32
-                    flags: (npc.id % 3u32) | (((npc.id * 37u32) & 63u32) << 2u32) | (if npc.in_water { 256u32 } else { 0u32 })
+                    flags: (npc.id % 3u32) | (((npc.id * 37u32) & 63u32) << 2u32) | (if npc.in_water { 256u32 } else { 0u32 }) | hp_bits | role_bits | hf_bits | is_tank_bit
                 })
             }
             for i in 0u64..world.dying_npcs.len() {
                 if gpu_entities.len() >= MAX_ENTITIES { break }
                 let dn = world.dying_npcs[i]
                 let db = std.f32.clamp(std.f32.round((dn.age / std.f32.max(0.01, dn.duration)) * 255.0), 0.0, 255.0).to_u32()
+                let is_tank_bit: u32 = if dn.is_tank { 524288u32 } else { 0u32 }
                 gpu_entities.push(sandshot_sim.GpuEntity {
                     pos: sandshot_sim.GpuVec2 { x: dn.pos.x, y: dn.pos.y }
                     facing: sandshot_sim.GpuVec2 { x: dn.facing.x, y: dn.facing.y }
                     radius: dn.radius
                     anim_phase: dn.anim_phase
                     kind: 1u32
-                    flags: (dn.id % 3u32) | (((dn.id * 37u32) & 63u32) << 2u32) | 512u32 | (db << 10u32) | (if dn.hit_stop_timer > 0.0 { 262144u32 } else { 0u32 })
+                    flags: (dn.id % 3u32) | (((dn.id * 37u32) & 63u32) << 2u32) | 512u32 | (db << 10u32) | (if dn.hit_stop_timer > 0.0 { 262144u32 } else { 0u32 }) | is_tank_bit
                 })
             }
             for i in 0u64..world.projectiles.len() {
@@ -989,9 +1006,9 @@ priv fn run_app() -> u8 needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Clock
                 refresh_obstacles = false
             }
 
-            // Adaptive 60 Hz Fluid & Sand CA cadence (100% FPS-invariant smoke/fire physics while Particles/2.5D/UI run at full native FPS!)
+            // Adaptive 75 Hz Fluid & Sand CA cadence (immediate on impacts/bursts, chronological segment coalescing!)
             sim_step_accum += raw_dt
-            let run_fluid_sand = cli.full_sim_every_frame || rendered_frames == 0i32 || has_big_explosion || refresh_obstacles || sim_step_accum >= sim_step_interval
+            let run_fluid_sand = cli.full_sim_every_frame || rendered_frames == 0i32 || has_burst_event || refresh_obstacles || sim_step_accum >= sim_step_interval
             let cur_em_count = gpu_emitters.len().to_u32()
             let eff_sim_dt = std.f32.min(raw_dt.to_f32(), 0.033)
             if run_fluid_sand {
@@ -1006,10 +1023,18 @@ priv fn run_app() -> u8 needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Clock
                 } else {
                     sim_step_accum = 0.0
                 }
-                for pi in 0u64..pending_sim_emitters.len() {
-                    push_emitter_merged(mut gpu_emitters, pending_sim_emitters[pi])
+                if !pending_sim_emitters.is_empty() {
+                    // Merge chronologically (oldest pending first -> current frame onto it) so swept trails collapse into ONE clean non-overlapping segment!
+                    for gi in 0u64..gpu_emitters.len() {
+                        push_emitter_merged(mut pending_sim_emitters, gpu_emitters[gi])
+                    }
+                    gpu_emitters.clear()
+                    for pi in 0u64..pending_sim_emitters.len() {
+                        gpu_emitters.push(pending_sim_emitters[pi])
+                    }
+                    pending_sim_emitters.clear()
+                    cur_em_count = gpu_emitters.len().to_u32()
                 }
-                pending_sim_emitters.clear()
             } else {
                 for gi in 0u64..gpu_emitters.len() {
                     push_emitter_merged(mut pending_sim_emitters, gpu_emitters[gi])

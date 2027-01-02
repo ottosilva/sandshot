@@ -2143,8 +2143,11 @@ void main() {
 
     if (kind == EV_FIREBALL_TRAIL || kind == EV_RICOCHET_TRAIL || kind == EV_WATER_TRAIL) {
       vec2 perp = vec2(-eDir.y, eDir.x);
-      float gTight = exp(-(d * d) / (2.0 * (r * 0.42) * (r * 0.42)));
-      vel += (eDir * 15.0 + perp * sign(dot(fromC, perp)) * 4.8) * gTight * str * fluidScale;
+      float lat = dot(fromC, perp) / max(r * 0.55, 1.0);
+      float smoothSide = lat * exp(-lat * lat * 0.70);
+      float swirl = sin(dot(arenaPos, eDir) * 0.22 - uTime * 14.0) * 0.50;
+      float gTight = exp(-(d * d) / (2.0 * (r * 0.45) * (r * 0.45)));
+      vel += (eDir * 13.0 + perp * (smoothSide * 3.6 + swirl * 2.2)) * gTight * str * fluidScale;
     } else if (kind == EV_FIREBALL_EXPLODE || kind == EV_PLAYER_HIT) {
       float turb = 0.50 + 0.85 * valueNoise(arenaPos * 0.095 + vec2(curP.x * 0.07, -curP.y * 0.07));
       float ring = exp(-pow((distC - r * 0.46) / (r * 0.32), 2.0)) * turb;
@@ -2870,8 +2873,8 @@ uniform vec4 uLightCol[12];
 
 // Ground contact shadows & wade ripples (capped to 16 active characters)
 uniform int uCharCount;
-uniform vec4 uCharPos[16];
-uniform vec4 uCharMeta[16];
+uniform vec4 uCharPos[48];
+uniform vec4 uCharMeta[48];
 
 ${COMMON_GLSL}
 
@@ -3490,18 +3493,19 @@ void main() {
 
     float entShadow = 1.0;
     float wadeRipple = 0.0;
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < 48; ++i) {
       if (i >= uCharCount) break;
       vec2 ep = uCharPos[i].xy;
       int cKind = int(uCharMeta[i].z + 0.5);
-      float shScale = (cKind == 10) ? 2.25 : ((cKind == 8) ? clamp(uCharMeta[i].x / 13.5, 0.50, 1.05) : 1.0);
+      int cFlags = int(uCharMeta[i].w + 0.5);
+      bool isTankSh = (cKind == 1 && (cFlags & 524288) != 0);
+      float shScale = (cKind == 10) ? 2.25 : ((cKind == 8) ? clamp(uCharMeta[i].x / 13.5, 0.50, 1.05) : (isTankSh ? 1.42 : 1.0));
       vec2 dd = groundArena - (ep + vec2(6.0, 5.0) * shScale);
       if (abs(dd.x) < 28.0 * shScale && abs(dd.y) < 24.0 * shScale) {
         vec2 shD = vec2(dot(dd, vec2(0.78, 0.62)) / (15.5 * shScale), dot(dd, vec2(-0.62, 0.78)) / (8.5 * shScale));
         float sh = smoothstep(1.12, 0.32, length(shD));
         entShadow = min(entShadow, 1.0 - sh * ((cKind == 8) ? 0.52 : ((cKind == 10) ? 0.72 : 0.62)));
       }
-      int cFlags = int(uCharMeta[i].w + 0.5);
       if (cKind == 1 && (cFlags & 256) != 0) {
         float dw = length(groundArena - ep);
         if (dw < 24.0) {
@@ -3934,9 +3938,10 @@ void main() {
   int kind = int(uEntMeta.z + 0.5);
   int flags = int(uEntMeta.w + 0.5);
   vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? 0.0 : 1.0);
-  float halfX = (kind == 10) ? 58.0 : ((kind == 6) ? 18.5 : ((kind == 8) ? (uEntMeta.x + 3.5) : 34.5));
+  bool isTankV = (kind == 1 && (flags & 524288) != 0);
+  float halfX = (kind == 10) ? 58.0 : ((kind == 6) ? 18.5 : ((kind == 8) ? (uEntMeta.x + 3.5) : (isTankV ? 48.0 : 34.5)));
   float minZ  = (kind == 10) ? -12.0 : ((kind == 6) ? -4.5 : ((kind == 8) ? -(uEntMeta.x + 3.5) : -6.5));
-  float maxZ  = (kind == 10) ? 98.0 : ((kind == 6) ? 38.5 : ((kind == 8) ?  (uEntMeta.x + 3.5) : 50.5));
+  float maxZ  = (kind == 10) ? 98.0 : ((kind == 6) ? 38.5 : ((kind == 8) ?  (uEntMeta.x + 3.5) : (isTankV ? 68.0 : 50.5)));
   float lx = corner.x * halfX;
   float lz = mix(minZ, maxZ, corner.y);
 
@@ -4310,7 +4315,8 @@ void main() {
     return;
   }
 
-  const float kTexScale = 0.86;
+  bool isTank = (kind == 1 && (flags & 524288) != 0);
+  float kTexScale = isTank ? (0.86 * 1.34) : 0.86;
   float tx = lx / kTexScale;
   float tz = lz / kTexScale;
   vec3 nrm = vec3(0.0, 0.0, 1.0);
@@ -4526,6 +4532,40 @@ void main() {
     }
   }
 
+  if (isTank && !isDying && alb.a > 0.32 && matTag >= 0.08) {
+    int liveHp = (flags >> 10) & 3;
+    float liveHitFlash = float((flags >> 14) & 15) / 15.0;
+    if (uGameMode == 1) {
+      if (matTag > 0.42 && matTag < 0.88) {
+        alb.rgb = mix(alb.rgb * vec3(0.46, 0.50, 0.58), vec3(0.76, 0.48, 0.06), 0.34);
+      } else {
+        alb.rgb = mix(alb.rgb * vec3(0.54, 0.52, 0.60), vec3(0.14, 0.16, 0.22), 0.28);
+      }
+      if (liveHp == 1) {
+        float warnP = 0.5 + 0.5 * sin(uTime * 22.0 + animPhase);
+        alb.rgb = mix(alb.rgb, vec3(1.65, 0.68, 0.14), warnP * 0.38);
+        emMask = max(emMask, warnP * 0.52);
+      }
+    } else {
+      if (matTag > 0.42 && matTag < 0.88) {
+        alb.rgb = mix(alb.rgb * vec3(0.48, 0.42, 0.46), vec3(0.86, 0.44, 0.10), 0.30);
+      } else {
+        alb.rgb = mix(alb.rgb * vec3(0.52, 0.36, 0.38), vec3(0.16, 0.05, 0.06), 0.26);
+      }
+      if (liveHp == 1) {
+        float warnP = 0.5 + 0.5 * sin(uTime * 22.0 + animPhase);
+        alb.rgb = mix(alb.rgb, vec3(1.85, 0.38, 0.10), warnP * 0.42);
+        emMask = max(emMask, warnP * 0.58);
+      }
+    }
+    if (liveHitFlash > 0.02) {
+      vec3 hitC = (uGameMode == 1) ? vec3(1.45, 2.75, 3.35) : vec3(2.95, 2.45, 1.45);
+      alb.rgb = mix(alb.rgb, hitC, liveHitFlash * 0.82);
+      emMask = max(emMask, liveHitFlash * 0.92);
+      if (liveHitFlash > 0.45) matTag = 1.0;
+    }
+  }
+
   if (isHitStopped && alb.a > 0.32) {
     vec3 flashCol = (uGameMode == 1)
       ? vec3(1.65, 2.95, 3.60)
@@ -4556,20 +4596,20 @@ void main() {
         }
       }
     } else {
-      float dissolve = smoothstep(0.24, 0.90, deathT);
+      float dissolve = smoothstep(0.06, 0.90, deathT);
       if (burnN < dissolve) {
         alb = vec4(0.0);
       } else {
-        float hitFlash = smoothstep(0.30, 0.0, deathT);
-        float edgeBand = 1.0 - smoothstep(0.0, 0.28, burnN - dissolve);
-        float charAmt = smoothstep(0.18, 0.68, deathT);
-        vec3 charred = mix(alb.rgb, vec3(0.025, 0.018, 0.020), charAmt * 0.82);
-        vec3 edgeFire = fireColour(clamp(0.45 + 0.55 * edgeBand, 0.0, 1.0)) * (1.55 + 0.85 * edgeBand);
-        vec3 col = mix(charred, edgeFire, edgeBand * smoothstep(0.14, 0.36, deathT));
-        col = mix(col, vec3(2.85, 2.25, 1.25), hitFlash * 0.92);
+        float hitFlash = smoothstep(0.24, 0.0, deathT);
+        float edgeBand = 1.0 - smoothstep(0.0, 0.30, burnN - dissolve);
+        float charAmt = smoothstep(0.10, 0.62, deathT);
+        vec3 charred = mix(alb.rgb, vec3(0.025, 0.018, 0.020), charAmt * 0.84);
+        vec3 edgeFire = fireColour(clamp(0.48 + 0.52 * edgeBand, 0.0, 1.0)) * (1.70 + 0.95 * edgeBand);
+        vec3 col = mix(charred, edgeFire, edgeBand * smoothstep(0.02, 0.22, deathT));
+        col = mix(col, vec3(3.05, 2.45, 1.35), hitFlash * 0.92);
         alb.rgb = col;
-        emMask = max(emMask, max(hitFlash, edgeBand * smoothstep(0.14, 0.36, deathT)));
-        if (hitFlash > 0.25 || edgeBand > 0.35) matTag = 1.0;
+        emMask = max(emMask, max(hitFlash, edgeBand * smoothstep(0.02, 0.22, deathT)));
+        if (hitFlash > 0.22 || edgeBand > 0.30) matTag = 1.0;
       }
     }
   }
@@ -4788,13 +4828,16 @@ void main() {
     int style = int(uVfxParam.w + 0.5);
     float streakBoost = clamp(uQBoost.x, 0.0, 1.0);
     float ovBoost = clamp(uQBoost.y, 0.0, 1.0);
-    float stretch = (lp.x < 0.0) ? mix(0.42, 0.34, streakBoost * 0.7) : 1.05;
-    float d = length(vec2(lp.x * stretch, lp.y));
-    float maxRad = pRad * (2.4 + 0.45 * ovBoost);
+    float stretch = (lp.x < 0.0) ? mix(style == 0 ? 0.36 : 0.42, 0.28, streakBoost * 0.7) : 1.05;
+    float tailWob = (style == 0 && lp.x < 0.0)
+      ? (sin(lp.x * 0.28 - uTime * 28.0) * 1.15 + (valueNoise(vec2(lp.x * 0.18 - uTime * 12.0, lp.y * 0.22)) - 0.5) * 2.4) * clamp(-lp.x / (pRad * 2.2), 0.0, 1.0)
+      : 0.0;
+    float d = length(vec2(lp.x * stretch, lp.y + tailWob));
+    float maxRad = pRad * (2.5 + 0.45 * ovBoost);
     if (d >= maxRad) discard;
-    float outer = exp(-(d * d) / (pRad * pRad * (1.05 + 0.35 * ovBoost)));
-    float mid   = smoothstep(pRad * 1.22, pRad * 0.25, d);
-    float core  = smoothstep(pRad * (0.65 + 0.14 * streakBoost), 0.0, d);
+    float outer = exp(-(d * d) / (pRad * pRad * (1.12 + 0.35 * ovBoost)));
+    float mid   = smoothstep(pRad * 1.24, pRad * 0.24, d);
+    float core  = smoothstep(pRad * (0.68 + 0.14 * streakBoost), 0.0, d);
     float energyGain = 1.0 + 0.22 * streakBoost + 0.26 * ovBoost;
     if (style == 1) {
       vec3 outerC = mix(vec3(0.14, 0.95, 1.85), vec3(0.45, 2.15, 3.20), ovBoost * 0.75);
@@ -4802,50 +4845,68 @@ void main() {
     } else if (style == 2) {
       addCol = vec3(0.20, 1.35, 2.45) * outer * 1.30 * energyGain + vec3(0.65, 2.10, 2.95) * mid * 0.95 + vec3(2.55, 2.90, 3.20) * core;
     } else {
-      vec3 outerC = mix(vec3(1.5, 0.32, 0.03), vec3(2.35, 1.22, 0.14), streakBoost * 0.45 + ovBoost * 0.50);
-      vec3 midC   = mix(vec3(2.1, 0.95, 0.16), vec3(3.05, 2.05, 0.42), streakBoost * 0.35 + ovBoost * 0.45);
-      addCol = outerC * outer * 1.30 * energyGain + midC * mid * 0.92 + vec3(2.8, 2.45, 1.55) * core;
+      float lick = 0.88 + 0.22 * valueNoise(vec2(lp.x * 0.24 - uTime * 18.0, lp.y * 0.30));
+      vec3 outerC = mix(vec3(1.75, 0.38, 0.04), vec3(2.45, 1.28, 0.16), streakBoost * 0.45 + ovBoost * 0.50);
+      vec3 midC   = mix(vec3(2.25, 1.05, 0.18), vec3(3.15, 2.15, 0.45), streakBoost * 0.35 + ovBoost * 0.45);
+      addCol = outerC * outer * 1.38 * lick * energyGain + midC * mid * 0.94 + vec3(2.95, 2.55, 1.65) * core;
     }
     addBloom = clamp((outer + mid) * (1.0 + 0.18 * ovBoost), 0.0, 1.0);
   } else if (uVfxKind == 1) {
-    // Dying Enemy 3-Stage Impact Flash & Climax Detonation (Classic fiery OR Mode B electric pop!)
+    // Dying Enemy VFX: Classic = ONE unified single-beat fiery obliteration; Mode B = X-ray contact zap -> electric pop!
     float deathT = uVfxParam.x;
     float seedF  = uVfxParam.y;
     bool electro = (uVfxParam.z > 0.5);
     float rSq = dot(vLocalPx, vLocalPx);
     if (rSq >= 38.0 * 38.0) discard;
     float rD = sqrt(rSq);
-    if (deathT < 0.42) {
-      float p1 = deathT / 0.42;
-      float ringR = mix(3.5, electro ? 20.0 : 25.0, sqrt(p1));
-      float ring = smoothstep(3.4, 0.0, abs(rD - ringR)) * (1.0 - p1);
-      float innerRing = smoothstep(2.4, 0.0, abs(rD - ringR * 0.56)) * (1.0 - p1) * 0.72;
-      float core = exp(-rSq / 68.0) * pow(1.0 - p1, 0.85);
-      float crossH = exp(-abs(vLocalPx.y) * 0.72) * exp(-abs(vLocalPx.x) * 0.12);
-      float crossV = exp(-abs(vLocalPx.x) * 0.72) * exp(-abs(vLocalPx.y) * 0.12);
-      float hitStar = (crossH + crossV) * smoothstep(0.55, 0.0, p1) * 0.95;
-      vec3 impC = electro
-        ? mix(vec3(0.24, 1.55, 2.95), vec3(2.85, 3.20, 3.55), clamp(core + hitStar * 0.65, 0.0, 1.0))
-        : mix(vec3(2.6, 0.96, 0.16), vec3(3.4, 2.95, 1.95), clamp(core + hitStar * 0.65, 0.0, 1.0));
-      addCol += impC * (ring * 1.45 + innerRing + core * 1.65 + hitStar * 1.35);
-      addBloom = max(addBloom, clamp(ring + core + hitStar, 0.0, 1.0));
-    }
-    if (deathT > (electro ? 0.66 : 0.45)) {
-      float p3 = clamp((deathT - (electro ? 0.66 : 0.45)) / (electro ? 0.34 : 0.55), 0.0, 1.0);
+    if (electro) {
+      if (deathT < 0.42) {
+        float p1 = deathT / 0.42;
+        float ringR = mix(3.5, 20.0, sqrt(p1));
+        float ring = smoothstep(3.4, 0.0, abs(rD - ringR)) * (1.0 - p1);
+        float innerRing = smoothstep(2.4, 0.0, abs(rD - ringR * 0.56)) * (1.0 - p1) * 0.72;
+        float core = exp(-rSq / 68.0) * pow(1.0 - p1, 0.85);
+        float crossH = exp(-abs(vLocalPx.y) * 0.72) * exp(-abs(vLocalPx.x) * 0.12);
+        float crossV = exp(-abs(vLocalPx.x) * 0.72) * exp(-abs(vLocalPx.y) * 0.12);
+        float hitStar = (crossH + crossV) * smoothstep(0.55, 0.0, p1) * 0.95;
+        vec3 impC = mix(vec3(0.24, 1.55, 2.95), vec3(2.85, 3.20, 3.55), clamp(core + hitStar * 0.65, 0.0, 1.0));
+        addCol += impC * (ring * 1.45 + innerRing + core * 1.65 + hitStar * 1.35);
+        addBloom = max(addBloom, clamp(ring + core + hitStar, 0.0, 1.0));
+      }
+      if (deathT > 0.66) {
+        float p3 = clamp((deathT - 0.66) / 0.34, 0.0, 1.0);
+        float ang = atan(vLocalPx.y, vLocalPx.x);
+        float wob = 0.80 + 0.22 * sin(ang * 4.0 + seedF) + 0.14 * cos(ang * 6.0 - seedF * 1.7);
+        float blastR = mix(5.5, 24.0, pow(p3, 0.58)) * wob;
+        float normR = rD / max(blastR, 1.0);
+        if (normR < 1.15) {
+          float env = sin(p3 * 3.14159265);
+          float coreF = exp(-(normR * normR) * 2.5) * env;
+          float shock = smoothstep(0.28, 0.0, abs(normR - 0.86)) * (1.0 - p3);
+          float temp = clamp((1.0 - normR * 0.80) * (1.20 - p3 * 0.50), 0.0, 1.0);
+          vec3 fCol = mix(vec3(0.20, 1.25, 2.45), vec3(2.65, 3.10, 3.45), temp) * (1.55 + 0.85 * coreF);
+          addCol += fCol * (coreF * 1.45 + shock * 1.25);
+          addBloom = max(addBloom, clamp((coreF + shock) * 1.0, 0.0, 1.0));
+        }
+      }
+    } else {
       float ang = atan(vLocalPx.y, vLocalPx.x);
-      float wob = 0.80 + 0.22 * sin(ang * 4.0 + seedF) + 0.14 * cos(ang * 6.0 - seedF * 1.7);
-      float blastR = mix(5.5, electro ? 24.0 : 33.0, pow(p3, 0.58)) * wob;
+      float wob = 0.84 + 0.18 * sin(ang * 4.0 + seedF) + 0.12 * cos(ang * 6.0 - seedF * 1.7);
+      float blastR = mix(7.0, 33.0, pow(deathT, 0.52)) * wob;
       float normR = rD / max(blastR, 1.0);
-      if (normR < 1.15) {
-        float env = sin(p3 * 3.14159265);
-        float coreF = exp(-(normR * normR) * 2.5) * env;
-        float shock = smoothstep(0.28, 0.0, abs(normR - 0.86)) * (1.0 - p3);
-        float temp = clamp((1.0 - normR * 0.80) * (1.20 - p3 * 0.50), 0.0, 1.0);
-        vec3 fCol = electro
-          ? mix(vec3(0.20, 1.25, 2.45), vec3(2.65, 3.10, 3.45), temp) * (1.55 + 0.85 * coreF)
-          : fireColour(temp) * (1.70 + 0.95 * coreF);
-        addCol += fCol * (coreF * 1.45 + shock * 1.25);
-        addBloom = max(addBloom, clamp((coreF + shock) * 1.0, 0.0, 1.0));
+      if (normR < 1.18) {
+        float fade = pow(1.0 - deathT, 0.82);
+        float snapFlash = smoothstep(0.30, 0.0, deathT);
+        float coreF = exp(-(normR * normR) * 2.5) * fade;
+        float ringR = mix(4.0, 30.0, pow(deathT, 0.48));
+        float shock = smoothstep(3.4, 0.0, abs(rD - ringR)) * pow(1.0 - deathT, 1.10);
+        float crossH = exp(-abs(vLocalPx.y) * 0.72) * exp(-abs(vLocalPx.x) * 0.12);
+        float crossV = exp(-abs(vLocalPx.x) * 0.72) * exp(-abs(vLocalPx.y) * 0.12);
+        float hitStar = (crossH + crossV) * snapFlash * 0.85;
+        float temp = clamp((1.0 - normR * 0.76) * (1.15 - deathT * 0.58) + snapFlash * 0.35, 0.0, 1.0);
+        vec3 fCol = fireColour(temp) * (1.60 + 0.90 * coreF + 0.55 * snapFlash);
+        addCol += fCol * (coreF * 1.35 + shock * 1.20) + vec3(3.3, 2.85, 1.85) * hitStar;
+        addBloom = max(addBloom, clamp((coreF + shock + hitStar) * 1.0, 0.0, 1.0));
       }
     }
     if (addBloom <= 0.004 && dot(addCol, addCol) <= 1e-5) discard;
@@ -5018,18 +5079,18 @@ void main() {
       if (addBloom <= 0.005) discard;
     }
   } else if (uVfxKind == 9) {
-    // Directional 45ms Q Muzzle Flash Starburst at Casting Hand!
+    // Crisp Directional 45ms Q Muzzle Flash Starburst at Casting Hand!
     float rSqM = dot(vLocalPx, vLocalPx);
-    if (rSqM >= 34.0 * 34.0) discard;
+    if (rSqM >= 26.0 * 26.0) discard;
     vec2 mf = normalize(vec2(uVfxParam.x, uVfxParam.y * 0.72) + vec2(1e-5, 0.0));
     vec2 mr = vec2(-mf.y, mf.x);
     vec2 ml = vec2(dot(vLocalPx, mf), dot(vLocalPx, mr));
-    float a = uVfxParam.z;
+    float a = uVfxParam.z * uVfxParam.z;
     bool electro = (uVfxParam.w > 0.5);
-    float fwdCone = smoothstep(-5.0, 2.0, ml.x) * exp(-max(0.0, ml.x) * 0.085) * exp(-abs(ml.y) * (0.28 + max(0.0, ml.x) * 0.014));
-    float crossSpike = exp(-abs(ml.x) * 0.42) * exp(-abs(ml.y) * 0.14);
-    float coreFlash = exp(-rSqM / 34.0);
-    float flare = (fwdCone * 1.15 + crossSpike * 0.72 + coreFlash * 1.25) * a;
+    float fwdCone = smoothstep(-3.0, 2.0, ml.x) * exp(-max(0.0, ml.x) * 0.11) * exp(-abs(ml.y) * (0.34 + max(0.0, ml.x) * 0.018));
+    float crossSpike = exp(-abs(ml.x) * 0.52) * exp(-abs(ml.y) * 0.16);
+    float coreFlash = exp(-rSqM / 18.0);
+    float flare = (fwdCone * 1.05 + crossSpike * 0.85 + coreFlash * 0.85) * a;
     if (flare <= 0.005) discard;
     vec3 mCol = electro
       ? mix(vec3(0.32, 1.85, 3.20), vec3(2.80, 3.30, 3.70), clamp(coreFlash + uQBoost.y * 0.35, 0.0, 1.0))

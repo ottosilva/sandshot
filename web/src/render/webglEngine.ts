@@ -4,6 +4,7 @@ import {
   BossAttackState,
   BossKind,
   GameMode,
+  NpcArchetype,
   PickupGroup,
   PickupKind,
   Vec2,
@@ -58,7 +59,7 @@ const kMaxBossHazards = 12;
 
 const kMaxEmitters = 16;
 const kMaxLights = 12;
-const kMaxShadowChars = 16;
+const kMaxShadowChars = 48;
 const kMaxParticles = 4200;
 
 const kBrazierPos: readonly Vec2[] = [
@@ -911,16 +912,16 @@ export class WebGLEngine {
 
     for (const ev of events) {
       if (ev.kind === VisualEventKind.FireballTrail) {
-        for (let k = 0; k < 2; ++k) {
+        for (let k = 0; k < 3; ++k) {
           this.spawnParticle(
-            ev.pos.x + (Math.random() - 0.5) * 8,
-            ev.pos.y + (Math.random() - 0.5) * 8,
+            ev.pos.x + (Math.random() - 0.5) * 9,
+            ev.pos.y + (Math.random() - 0.5) * 9,
             12 + Math.random() * 6,
-            -ev.dir.x * 45 + (Math.random() - 0.5) * 40,
-            -ev.dir.y * 45 + (Math.random() - 0.5) * 40,
-            16 + Math.random() * 26,
-            68, 0.92, 0.25 + Math.random() * 0.18,
-            2.3, 0.95, 0.22, 2.8, true
+            -ev.dir.x * (35 + Math.random() * 30) + (Math.random() - 0.5) * 46,
+            -ev.dir.y * (35 + Math.random() * 30) + (Math.random() - 0.5) * 46,
+            18 + Math.random() * 32,
+            68, 0.92, 0.26 + Math.random() * 0.22,
+            2.5, 1.05, 0.24, 2.8, true
           );
         }
       } else if (ev.kind === VisualEventKind.WaterWaveTrail || ev.kind === VisualEventKind.RicochetTrail) {
@@ -1588,7 +1589,12 @@ export class WebGLEngine {
 
     let tieIdx = 1;
     for (const npc of world.npcs) {
-      const flg = (npc.id % 3) | (((npc.id * 37) & 63) << 2) | (npc.inWater ? 256 : 0);
+      const isTankBit = npc.archetype === NpcArchetype.Tank ? 524288 : 0;
+      const hpBits = (npc.hp & 3) << 10;
+      const roleBits = (npc.role & 3) << 12;
+      const hfQ = Math.max(0, Math.min(15, Math.round((npc.hitFlash / 0.24) * 15)));
+      const hfBits = (hfQ & 15) << 14;
+      const flg = (npc.id % 3) | (((npc.id * 37) & 63) << 2) | (npc.inWater ? 256 : 0) | hpBits | roleBits | hfBits | isTankBit;
       this.drawEntities.push({
         x: npc.pos.x, y: npc.pos.y, fx: npc.facing.x, fy: npc.facing.y,
         radius: npc.radius, animPhase: npc.animPhase, kind: 1, flags: flg, tie: tieIdx++,
@@ -1608,7 +1614,8 @@ export class WebGLEngine {
     }
     for (const dn of world.dyingNpcs) {
       const deathByte = Math.max(0, Math.min(255, Math.round((dn.age / Math.max(0.01, dn.duration)) * 255)));
-      const flg = (dn.id % 3) | (((dn.id * 37) & 63) << 2) | 512 | (deathByte << 10) | (dn.hitStopTimer > 0 ? 262144 : 0);
+      const isTankBit = dn.isTank ? 524288 : 0;
+      const flg = (dn.id % 3) | (((dn.id * 37) & 63) << 2) | 512 | (deathByte << 10) | (dn.hitStopTimer > 0 ? 262144 : 0) | isTankBit;
       this.drawEntities.push({
         x: dn.pos.x, y: dn.pos.y, fx: dn.facing.x, fy: dn.facing.y,
         radius: dn.radius, animPhase: dn.animPhase, kind: 1, flags: flg, tie: tieIdx++,

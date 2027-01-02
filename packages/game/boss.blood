@@ -79,6 +79,7 @@ pub fn ArenaWorld.spawn_boss(mut w: ArenaWorld) {
     w.boss_hazards.clear()
     w.boss_projectiles.clear()
     w.npcs.clear()
+    w.spawn_telegraphs.clear()
     w.pickups.clear()
     w.heart.active = false
 

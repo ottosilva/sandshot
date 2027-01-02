@@ -136,6 +136,13 @@ pub fn world_spawn_npc_at(h: u64, x: f32, y: f32, speed_override: f32) {
     })
 }
 
+@export("sand_world_spawn_tank_at")
+pub fn world_spawn_tank_at(h: u64, x: f32, y: f32, speed_override: f32) {
+    std.hot.with_box_mut<sandshot_game.ArenaWorld, ()>(h, { mut w =>
+        w.spawn_tank_at(sandshot_game.vec2(x, y), speed_override)
+    })
+}
+
 @export("sand_world_spawn_pickup")
 pub fn world_spawn_pickup(h: u64, kind: u32, apply_directly: u32) {
     let k = sandshot_game.pickup_kind_from_u32(kind)
@@ -426,6 +433,11 @@ pub fn world_sync_snapshot(h: u64, mut out: [u8]) -> u32 {
             put_f32(mut out, mut off, n.speed)
             put_f32(mut out, mut off, n.anim_phase)
             put_bool(mut out, mut off, n.in_water)
+            put_u32(mut out, mut off, n.archetype.to_u32())
+            put_u32(mut out, mut off, n.role.to_u32())
+            put_u32(mut out, mut off, n.hp.to_u32())
+            put_u32(mut out, mut off, n.max_hp.to_u32())
+            put_f32(mut out, mut off, n.hit_flash)
         }
 
         // 9. Dying NPCs
@@ -443,6 +455,7 @@ pub fn world_sync_snapshot(h: u64, mut out: [u8]) -> u32 {
             put_f32(mut out, mut off, dn.duration)
             put_f32(mut out, mut off, dn.hit_stop_timer)
             put_bool(mut out, mut off, dn.is_collateral)
+            put_bool(mut out, mut off, dn.is_tank)
         }
 
         // 10. Projectiles
@@ -544,6 +557,21 @@ pub fn world_sync_snapshot(h: u64, mut out: [u8]) -> u32 {
             put_f32(mut out, mut off, hz.active_duration)
             put_bool(mut out, mut off, hz.is_electro)
             put_bool(mut out, mut off, hz.impact_emitted)
+        }
+
+        // 17. SpawnTelegraphs
+        put_u32(mut out, mut off, w.spawn_telegraphs.len().to_u32())
+        for i in 0u64..w.spawn_telegraphs.len() {
+            let tg = w.spawn_telegraphs[i]
+            put_u32(mut out, mut off, tg.id)
+            put_vec2(mut out, mut off, tg.pos)
+            put_vec2(mut out, mut off, tg.edge_pos)
+            put_vec2(mut out, mut off, tg.inward_dir)
+            put_u32(mut out, mut off, tg.archetype.to_u32())
+            put_u32(mut out, mut off, tg.role.to_u32())
+            put_f32(mut out, mut off, tg.age)
+            put_f32(mut out, mut off, tg.duration)
+            put_bool(mut out, mut off, tg.is_rear_flank)
         }
 
         std.hot.box_put<sandshot_game.ArenaWorld>(h, move w)

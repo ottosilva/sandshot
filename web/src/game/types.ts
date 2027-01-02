@@ -366,7 +366,7 @@ export const kPickupCatalog: readonly PickupMeta[] = [
     basePoints: 15,
     shortTag: "EXPLOSIVO",
     name: "Bajas Explosivas (10s)",
-    desc: "+15 pts · Cada baja detona en área (r82u) matando cercanos, sin dañarte.",
+    desc: "+15 pts · Cada baja detona en área (r82u) borrando cercanos (incluso Tanques), sin dañarte.",
   },
   {
     kind: PickupKind.SlowMinions,
@@ -568,6 +568,30 @@ export interface HeartPickup {
   shimmerAccum: number;
 }
 
+export enum NpcArchetype {
+  Normal = 0,
+  Tank = 1,
+}
+
+export enum PursuitRole {
+  Blinky = 0,
+  Pinky = 1,
+  Inky = 2,
+  Clyde = 3,
+}
+
+export interface SpawnTelegraph {
+  id: number;
+  pos: Vec2;
+  edgePos: Vec2;
+  inwardDir: Vec2;
+  archetype: NpcArchetype;
+  role: PursuitRole;
+  age: number;
+  duration: number;
+  isRearFlank: boolean;
+}
+
 export interface Npc {
   id: number;
   pos: Vec2;
@@ -578,6 +602,11 @@ export interface Npc {
   animPhase: number;
   stepAccum: number;
   inWater: boolean;
+  archetype: NpcArchetype;
+  role: PursuitRole;
+  hp: number;
+  maxHp: number;
+  hitFlash: number;
 }
 
 export interface DyingNpc {
@@ -594,6 +623,7 @@ export interface DyingNpc {
   detonated: boolean;
   hitStopTimer: number;
   isCollateral: boolean;
+  isTank: boolean;
 }
 
 export interface Projectile {
@@ -709,10 +739,10 @@ export function createDefaultConfig(): ArenaConfig {
     npcRadius: 13.5,
     baseSpawnInterval: 1.95,
     minSpawnInterval: 0.82,
-    npcMinSpawnDist: 385,
+    npcMinSpawnDist: 165,
     npcSpawnOffscreen: 24,
     pairChance: 0.14,
-    maxActiveNpcs: 12,
+    maxActiveNpcs: 0,
     spawnRampMult: 1,
   };
 }

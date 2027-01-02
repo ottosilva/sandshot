@@ -9,6 +9,7 @@ pub struct ArenaWorld {
     pub player: Player = Player {}
     pub npcs: Vec<Npc> = []
     pub dying_npcs: Vec<DyingNpc> = []
+    pub spawn_telegraphs: Vec<SpawnTelegraph> = []
     pub projectiles: Vec<Projectile> = []
     pub q_casts: Vec<QCast> = []
     pub rain_zones: Vec<RainZone> = []
@@ -69,6 +70,18 @@ pub struct ArenaWorld {
     pub next_entity_id: u32 = 1u32
     pub seed: u32 = 0x5A17_D507u32
     pub rng_state: u32 = 0x5A17_D507u32
+
+    // Pac-Man Pursuit AI & Anti-Camping Spawner state
+    pub player_move_vel: Vec2 = Vec2 {}
+    pub player_flash_lag: f32 = 0.0
+    pub camp_anchor_pos: Vec2 = Vec2 { x: 480.0, y: 270.0 }
+    pub last_player_quadrant: u8 = 0u8
+    pub camp_heat: f32 = 0.0
+    pub ai_cycle_timer: f32 = 0.0
+    pub ai_scatter_active: bool = false
+    pub role_bag_cursor: u32 = 0u32
+    pub spawns_since_tank: u32 = 0u32
+    pub side_spawn_heat: [f32; 4] = [0.0; 4]
 }
 
 priv const WATER_PATH: [Vec2; 10] = [
@@ -230,8 +243,8 @@ pub fn ArenaWorld.apply_difficulty_config(mut w: ArenaWorld, diff: Difficulty) {
             w.config.npc_max_speed = 116.0
             w.config.base_spawn_interval = 2.40
             w.config.min_spawn_interval = 1.05
-            w.config.npc_min_spawn_dist = 410.0
-            w.config.max_active_npcs = 9i32
+            w.config.npc_min_spawn_dist = 185.0
+            w.config.max_active_npcs = 0i32
             w.config.pair_chance = 0.08
             w.config.spawn_ramp_mult = 0.65
             w.config.boss_max_hp = 1200.0
@@ -243,8 +256,8 @@ pub fn ArenaWorld.apply_difficulty_config(mut w: ArenaWorld, diff: Difficulty) {
             w.config.npc_max_speed = 147.0
             w.config.base_spawn_interval = 1.90
             w.config.min_spawn_interval = 0.79
-            w.config.npc_min_spawn_dist = 385.0
-            w.config.max_active_npcs = 13i32
+            w.config.npc_min_spawn_dist = 165.0
+            w.config.max_active_npcs = 0i32
             w.config.pair_chance = 0.15
             w.config.spawn_ramp_mult = 1.05
             w.config.boss_max_hp = 1500.0
@@ -256,8 +269,8 @@ pub fn ArenaWorld.apply_difficulty_config(mut w: ArenaWorld, diff: Difficulty) {
             w.config.npc_max_speed = 158.0
             w.config.base_spawn_interval = 1.70
             w.config.min_spawn_interval = 0.67
-            w.config.npc_min_spawn_dist = 370.0
-            w.config.max_active_npcs = 15i32
+            w.config.npc_min_spawn_dist = 150.0
+            w.config.max_active_npcs = 0i32
             w.config.pair_chance = 0.17
             w.config.spawn_ramp_mult = 1.15
             w.config.boss_max_hp = 1800.0
@@ -269,8 +282,8 @@ pub fn ArenaWorld.apply_difficulty_config(mut w: ArenaWorld, diff: Difficulty) {
             w.config.npc_max_speed = 166.0
             w.config.base_spawn_interval = 1.52
             w.config.min_spawn_interval = 0.60
-            w.config.npc_min_spawn_dist = 362.0
-            w.config.max_active_npcs = 16i32
+            w.config.npc_min_spawn_dist = 140.0
+            w.config.max_active_npcs = 0i32
             w.config.pair_chance = 0.20
             w.config.spawn_ramp_mult = 1.22
             w.config.boss_max_hp = 2100.0
@@ -320,6 +333,7 @@ pub fn ArenaWorld.reset(mut w: ArenaWorld, new_seed: u32) {
 
     w.npcs.clear()
     w.dying_npcs.clear()
+    w.spawn_telegraphs.clear()
     w.projectiles.clear()
     w.q_casts.clear()
     w.rain_zones.clear()
@@ -367,6 +381,18 @@ pub fn ArenaWorld.reset(mut w: ArenaWorld, new_seed: u32) {
     w.screen_shake = 0.0
     w.camera_kick = vec2(0.0, 0.0)
     w.camera_kick_vel = vec2(0.0, 0.0)
+    w.player_move_vel = vec2(0.0, 0.0)
+    w.player_flash_lag = 0.0
+    w.camp_anchor_pos = start_pos
+    w.last_player_quadrant = quadrant_of_pos(start_pos, w.config.width, w.config.height)
+    w.camp_heat = 0.0
+    w.ai_cycle_timer = 0.0
+    w.ai_scatter_active = false
+    w.role_bag_cursor = 0u32
+    w.spawns_since_tank = 0u32
+    for s in 0u64..4u64 {
+        w.side_spawn_heat[s] = 0.0
+    }
 
     if w.auto_spawn {
         let off = w.config.npc_spawn_offscreen
@@ -381,16 +407,11 @@ pub fn ArenaWorld.reset(mut w: ArenaWorld, new_seed: u32) {
             sides[ju] = tmp
             i -= 1i32
         }
+        let open_roles: [PursuitRole; 3] = [PursuitRole.Blinky, PursuitRole.Pinky, PursuitRole.Clyde]
         for k in 0u64..3u64 {
-            let u = 0.10 + w.next_rand_float() * 0.80
-            let pos = match sides[k] {
-                0i32 => vec2(u * w.config.width, -off)
-                1i32 => vec2(u * w.config.width, w.config.height + off)
-                2i32 => vec2(-off, u * w.config.height)
-                _ => vec2(w.config.width + off, u * w.config.height)
-            }
-            let spd = w.config.npc_base_speed * (0.94 + 0.12 * w.next_rand_float())
-            w.spawn_npc_at(pos, spd)
+            let side = sides[k]
+            let pos = w.sample_clear_edge(side, false)
+            w.queue_spawn_telegraph_dur(pos, side, NpcArchetype.Normal, open_roles[k], false, 0.55)
         }
     }
 }
@@ -1161,7 +1182,8 @@ pub fn ArenaWorld.register_npc_kill(
     is_collateral: bool
 ) {
     w.kills += 1u32
-    let pts = w.points_per_kill()
+    let is_tank = npc.archetype is .Tank
+    let pts = w.points_per_kill() * (if is_tank { 2u32 } else { 1u32 })
     w.score += pts
     if w.score > w.best_score { w.best_score = w.score }
 
@@ -1171,24 +1193,37 @@ pub fn ArenaWorld.register_npc_kill(
 
     if w.dying_npcs.len() < 28 {
         let hit_stop: f32 = if apply_hit_stop {
-            if electro { 0.026 } else { 0.032 }
+            if electro { 0.026 } else { 0.022 }
         } else {
             0.0
+        }
+        // Classic Mode: ONE unified single-beat impact+obliteration (no delayed second explosion 200ms later!).
+        // ElectroCoop keeps its 2-stage X-ray short-circuit -> black soot pop sequence intact.
+        if !electro {
+            w.events.push(VisualEvent {
+                kind: VisualEventKind.NpcDeath
+                prev_pos: npc.pos
+                pos: npc.pos
+                dir
+                radius: if is_tank { 34.0 } else { 26.0 }
+                strength: if is_tank { 2.25 } else { 1.75 }
+            })
         }
         w.dying_npcs.push(DyingNpc {
             id: npc.id
             pos: npc.pos
-            vel: dir.scale(if electro { 52.0 } else { 295.0 })
+            vel: dir.scale(if electro { 52.0 } else if is_tank { 115.0 } else { 145.0 })
             facing: npc.facing
             impact_dir: dir
             radius: npc.radius
             anim_phase: npc.anim_phase
             hit_stop_timer: hit_stop
             age: 0.0
-            duration: if electro { 0.36 } else { 0.25 }
+            duration: if electro { 0.36 } else if is_tank { 0.22 } else { 0.16 }
             skid_accum: 0.0
-            detonated: false
+            detonated: !electro
             is_collateral
+            is_tank
         })
     } else {
         w.events.push(VisualEvent {
@@ -1196,16 +1231,21 @@ pub fn ArenaWorld.register_npc_kill(
             prev_pos: npc.pos
             pos: npc.pos
             dir
-            radius: if electro { 15.0 } else { 26.0 }
-            strength: if electro { 1.25 } else { 1.85 }
+            radius: if electro { if is_tank { 22.0 } else { 15.0 } } else if is_tank { 35.0 } else { 26.0 }
+            strength: if electro { if is_tank { 1.65 } else { 1.25 } } else if is_tank { 2.35 } else { 1.85 }
         })
+    }
+
+    if is_tank {
+        w.screen_shake = std.f32.max(w.screen_shake, 0.36)
     }
 
     if emit_death_sfx {
         w.audio_cues.push(AudioCue {
             kind: if electro { AudioCueKind.ShortCircuitBlast } else { AudioCueKind.NpcDeath }
             pos: npc.pos
-            gain: audio_gain
+            gain: if is_tank { std.f32.min(1.0, audio_gain * 1.12) } else { audio_gain }
+            pitch_scale: if is_tank { 0.84 } else { 1.0 }
         })
     }
     w.hud_notices.push(HudNotice {
@@ -1216,7 +1256,7 @@ pub fn ArenaWorld.register_npc_kill(
         title: ""
         detail: ""
         group: PickupGroup.Treasure
-        is_major_burst: false
+        is_major_burst: is_tank
     })
 
     if allow_explosive_chain && w.buffs.explosive_kills_timer > 0.0 {
@@ -1770,6 +1810,8 @@ pub fn ArenaWorld.try_cast_e(mut w: ArenaWorld, target_world: Vec2) -> bool {
     w.player.move_target = dest
     w.player.e_cooldown_left = w.config.e_cooldown
     w.player.invuln_timer = std.f32.max(w.player.invuln_timer, w.config.e_invuln_duration)
+    w.player_move_vel = vec2(0.0, 0.0)
+    w.player_flash_lag = 0.22
 
     let near_miss = w.has_near_miss_enemy_at(origin, 48.0)
     w.events.push(VisualEvent { kind: VisualEventKind.FlashOrigin, prev_pos: origin, pos: dest, dir, radius: 38.0, strength: 1.9 })
@@ -1819,6 +1861,8 @@ pub fn ArenaWorld.try_cast_f(mut w: ArenaWorld, target_world: Vec2) -> bool {
     w.player.move_target = dest
     w.player.f_cooldown_left = w.config.f_cooldown
     w.player.invuln_timer = std.f32.max(w.player.invuln_timer, w.config.f_invuln_duration)
+    w.player_move_vel = vec2(0.0, 0.0)
+    w.player_flash_lag = 0.22
 
     let near_miss = w.has_near_miss_enemy_at(origin, 48.0)
     w.events.push(VisualEvent { kind: VisualEventKind.LolFlash, prev_pos: origin, pos: dest, dir, radius: 44.0, strength: 2.3 })
@@ -2034,44 +2078,284 @@ pub fn ArenaWorld.trigger_chaos_burst(mut w: ArenaWorld) {
     w.screen_shake = std.f32.max(w.screen_shake, 0.45)
 }
 
-pub fn ArenaWorld.spawn_npc_at(mut w: ArenaWorld, pos: Vec2, speed_override: f32) {
+priv fn quadrant_of_pos(pos: Vec2, width: f32, height: f32) -> u8 {
+    let qx: u8 = if pos.x >= width * 0.5 { 1u8 } else { 0u8 }
+    let qy: u8 = if pos.y >= height * 0.5 { 2u8 } else { 0u8 }
+    qx + qy
+}
+
+priv fn quadrant_corner_pos(quadrant: u8, width: f32, height: f32) -> Vec2 {
+    match quadrant & 3u8 {
+        0u8 => vec2(width * 0.17, height * 0.23)
+        1u8 => vec2(width * 0.83, height * 0.23)
+        2u8 => vec2(width * 0.17, height * 0.77)
+        _ => vec2(width * 0.83, height * 0.77)
+    }
+}
+
+pub fn ArenaWorld.spawn_npc_with_profile(
+    mut w: ArenaWorld,
+    pos: Vec2,
+    speed_override: f32,
+    archetype: NpcArchetype,
+    role: PursuitRole
+) {
     let id = w.alloc_id()
+    let is_tank = archetype is .Tank
     let spd: f32 = if speed_override > 0.0 {
         speed_override
     } else {
         let ramp = std.f32.min(1.0, w.survival_time / 155.0 + w.score.to_f32() / 220.0)
         let jitter = 0.92 + 0.16 * w.next_rand_float()
-        (w.config.npc_base_speed + ramp * (w.config.npc_max_speed - w.config.npc_base_speed)) * jitter
+        let base_s = (w.config.npc_base_speed + ramp * (w.config.npc_max_speed - w.config.npc_base_speed)) * jitter
+        if is_tank { base_s * 0.62 } else { base_s }
     }
     let facing = safe_normalize(w.player.pos.sub(pos), vec2(1.0, 0.0))
     let anim_phase = w.next_rand_float() * 6.283185
     let in_water = w.is_water_wet_at(pos)
+    let hp: u8 = if is_tank { 3u8 } else { 1u8 }
+    let rad: f32 = if is_tank { 18.5 } else { w.config.npc_radius }
+    let flank_sign: i8 = if (id & 1u32) == 0u32 { 1i8 } else { -1i8 }
+    let home_quadrant: u8 = (w.role_bag_cursor & 3u32).to_u8()
     w.npcs.push(Npc {
         id
         pos
         vel: vec2(0.0, 0.0)
         facing
-        radius: w.config.npc_radius
+        radius: rad
         speed: spd
         anim_phase
         step_accum: 0.0
         in_water
+        archetype
+        role
+        hp
+        max_hp: hp
+        flank_sign
+        home_quadrant
+        ai_shy: false
+        ai_timer: 0.0
+        hit_flash: 0.0
     })
 }
 
-priv fn sample_edge(width: f32, height: f32, off: f32, side: i32, u: f32) -> Vec2 {
+pub fn ArenaWorld.spawn_npc_at(mut w: ArenaWorld, pos: Vec2, speed_override: f32) {
+    w.spawn_npc_with_profile(pos, speed_override, NpcArchetype.Normal, PursuitRole.Blinky)
+}
+
+pub fn ArenaWorld.spawn_tank_at(mut w: ArenaWorld, pos: Vec2, speed_override: f32) {
+    w.spawn_npc_with_profile(pos, speed_override, NpcArchetype.Tank, PursuitRole.Blinky)
+}
+
+// Clear unobstructed spawn entryway ranges on all 4 borders, matching the exact
+// 2.5D perimeter layout (10 corner trees, upper-left waterfall/substation, 2 fallen columns, 6 braziers)
+// so enemies NEVER spawn behind a tree canopy or cliff!
+priv fn edge_clear_min(side: i32) -> f32 {
     match side {
-        0i32 => vec2(u * width, -off)
-        1i32 => vec2(u * width, height + off)
-        2i32 => vec2(-off, u * height)
-        _ => vec2(width + off, u * height)
+        0i32 => 385.0 // North: clear of NW trees (22, 96), waterfall/substation (96..328) & north brazier (362)
+        1i32 => 305.0 // South: clear of SW/SSW trees (62, 192) & fallen column 1 (268)
+        2i32 => 105.0 // West:  clear of NW outer trees (-46, 22)
+        _ => 105.0    // East:  clear of NE outer trees (938, 1006)
     }
 }
 
+priv fn edge_clear_max(side: i32) -> f32 {
+    match side {
+        0i32 => 810.0 // North: clear of NNE/NE trees (864, 938)
+        1i32 => 700.0 // South: clear of SSE/SE trees (768, 898)
+        2i32 => 420.0 // West:  clear of SW tree canopy (62, 514 projecting upward)
+        _ => 420.0    // East:  clear of SE tree canopy (898, 514 projecting upward)
+    }
+}
+
+priv fn is_spawn_edge_clear(pos: Vec2, side: i32) -> bool {
+    let coord = if side == 0i32 || side == 1i32 { pos.x } else { pos.y }
+    if coord < edge_clear_min(side) || coord > edge_clear_max(side) {
+        return false
+    }
+    // Avoid direct overlap with perimeter braziers & fallen column 0 on East border
+    if side == 1i32 && coord > 564.0 && coord < 608.0 { return false } // South brazier (586, 504)
+    if (side == 2i32 || side == 3i32) && coord > 142.0 && coord < 182.0 { return false } // W/E braziers (y=162)
+    if side == 3i32 && coord > 266.0 && coord < 326.0 { return false } // East fallen column 0 (902, 296)
+    true
+}
+
+priv fn edge_pos_from_coord(width: f32, height: f32, off: f32, side: i32, coord: f32) -> Vec2 {
+    match side {
+        0i32 => vec2(coord, -off)
+        1i32 => vec2(coord, height + off)
+        2i32 => vec2(-off, coord)
+        _ => vec2(width + off, coord)
+    }
+}
+
+priv fn ArenaWorld.sample_clear_edge(mut w: ArenaWorld, side: i32, quadrant_bias: bool) -> Vec2 {
+    let width = w.config.width
+    let height = w.config.height
+    let off = w.config.npc_spawn_offscreen
+    let lo0 = edge_clear_min(side)
+    let hi0 = edge_clear_max(side)
+    let lo = lo0
+    let hi = hi0
+    if quadrant_bias {
+        let mid = if side == 0i32 || side == 1i32 { width * 0.5 } else { height * 0.5 }
+        let in_lo = if side == 0i32 || side == 1i32 { w.player.pos.x < mid } else { w.player.pos.y < mid }
+        if in_lo {
+            hi = std.f32.max(lo0 + 40.0, std.f32.min(hi0, mid + 24.0))
+        } else {
+            lo = std.f32.min(hi0 - 40.0, std.f32.max(lo0, mid - 24.0))
+        }
+    }
+    let fallback = edge_pos_from_coord(width, height, off, side, (lo + hi) * 0.5)
+    for _ in 0u64..8u64 {
+        let c = lo + w.next_rand_float() * (hi - lo)
+        let pos = edge_pos_from_coord(width, height, off, side, c)
+        if is_spawn_edge_clear(pos, side) {
+            return pos
+        }
+    }
+    if is_spawn_edge_clear(fallback, side) {
+        return fallback
+    }
+    edge_pos_from_coord(width, height, off, side, lo0 + 12.0)
+}
+
+priv fn edge_inward_dir(side: i32) -> Vec2 {
+    match side {
+        0i32 => vec2(0.0, 1.0)
+        1i32 => vec2(0.0, -1.0)
+        2i32 => vec2(1.0, 0.0)
+        _ => vec2(-1.0, 0.0)
+    }
+}
+
+priv fn ArenaWorld.pick_wave_archetype(mut w: ArenaWorld) -> NpcArchetype {
+    if w.survival_time < 18.0 && w.kills < 14u32 {
+        w.spawns_since_tank += 1u32
+        return NpcArchetype.Normal
+    }
+    if w.spawns_since_tank < 3u32 {
+        w.spawns_since_tank += 1u32
+        return NpcArchetype.Normal
+    }
+    let phase = w.current_game_phase()
+    let chance: f32 = if phase is .Mid {
+        0.15
+    } else {
+        match w.difficulty {
+            .Easy => 0.14
+            .Medium => 0.18
+            .Hard => 0.22
+            .Hardcore => 0.25
+        }
+    }
+    if w.next_rand_float() < chance {
+        w.spawns_since_tank = 0u32
+        return NpcArchetype.Tank
+    }
+    w.spawns_since_tank += 1u32
+    NpcArchetype.Normal
+}
+
+priv fn ArenaWorld.pick_wave_role(mut w: ArenaWorld, archetype: NpcArchetype, is_rear_flank: bool) -> PursuitRole {
+    let idx = w.role_bag_cursor
+    w.role_bag_cursor += 1u32
+
+    if archetype is .Tank {
+        return if (idx % 10u32) < 7u32 { PursuitRole.Blinky } else { PursuitRole.Clyde }
+    }
+    if is_rear_flank {
+        return match idx % 10u32 {
+            0u32 | 2u32 | 4u32 | 6u32 | 9u32 => PursuitRole.Pinky
+            1u32 | 5u32 | 8u32 => PursuitRole.Inky
+            _ => PursuitRole.Blinky
+        }
+    }
+    if w.current_game_phase() is .Early {
+        return match idx % 8u32 {
+            0u32 | 2u32 | 4u32 | 6u32 => PursuitRole.Blinky
+            1u32 | 7u32 => PursuitRole.Pinky
+            5u32 => PursuitRole.Inky
+            _ => PursuitRole.Clyde
+        }
+    }
+    match idx % 8u32 {
+        0u32 | 3u32 | 7u32 => PursuitRole.Blinky
+        1u32 | 5u32 => PursuitRole.Pinky
+        2u32 | 6u32 => PursuitRole.Inky
+        _ => PursuitRole.Clyde
+    }
+}
+
+priv fn ArenaWorld.queue_spawn_telegraph_dur(
+    mut w: ArenaWorld,
+    pos: Vec2,
+    side: i32,
+    archetype: NpcArchetype,
+    role: PursuitRole,
+    is_rear_flank: bool,
+    dur: f32
+) {
+    let id = w.alloc_id()
+    let edge_pos = vec2(
+        std.f32.clamp(pos.x, 18.0, w.config.width - 18.0),
+        std.f32.clamp(pos.y, 18.0, w.config.height - 18.0)
+    )
+    w.spawn_telegraphs.push(SpawnTelegraph {
+        id
+        pos
+        edge_pos
+        inward_dir: edge_inward_dir(side)
+        archetype
+        role
+        age: 0.0
+        duration: dur
+        is_rear_flank
+    })
+}
+
+priv fn ArenaWorld.queue_spawn_telegraph(
+    mut w: ArenaWorld,
+    pos: Vec2,
+    side: i32,
+    archetype: NpcArchetype,
+    role: PursuitRole,
+    is_rear_flank: bool,
+    dist_player: f32
+) {
+    let dur: f32 = if archetype is .Tank {
+        1.05
+    } else if is_rear_flank || dist_player < 335.0 {
+        0.85
+    } else {
+        0.60
+    }
+    w.queue_spawn_telegraph_dur(pos, side, archetype, role, is_rear_flank, dur)
+}
+
+pub fn ArenaWorld.update_spawn_telegraphs(mut w: ArenaWorld, dt: f32) {
+    if w.spawn_telegraphs.is_empty() { return }
+    let old = std.mem.replace(mut w.spawn_telegraphs, [])
+    let pending: Vec<SpawnTelegraph> = Vec.with_capacity(old.len())
+    for t0 in old {
+        let t = t0
+        t.age += dt
+        if t.age >= t.duration {
+            w.spawn_npc_with_profile(t.pos, -1.0, t.archetype, t.role)
+        } else {
+            pending.push(t)
+        }
+    }
+    w.spawn_telegraphs = move pending
+}
+
 pub fn ArenaWorld.spawn_wave_npc(mut w: ArenaWorld) {
-    let allowed_raw = 4i32 + (w.score / 7u32).to_i32()
-    let allowed_now = if allowed_raw < w.config.max_active_npcs { allowed_raw } else { w.config.max_active_npcs }
-    if w.npcs.len().to_i32() >= allowed_now {
+    let total_live = (w.npcs.len() + w.spawn_telegraphs.len()).to_i32()
+    if w.config.max_active_npcs > 0i32 && total_live >= w.config.max_active_npcs {
+        return
+    }
+    // Technical memory/GPU safety guard only (far above normal gameplay)
+    if total_live >= 512i32 {
         return
     }
 
@@ -2080,27 +2364,69 @@ pub fn ArenaWorld.spawn_wave_npc(mut w: ArenaWorld) {
     let off = w.config.npc_spawn_offscreen
     let min_dist = w.config.npc_min_spawn_dist
 
-    let best_pos = sample_edge(width, height, off, 0i32, 0.5)
-    let best_side: i32 = 0i32
-    let best_score: f32 = -1.0
+    for s in 0u64..4u64 {
+        w.side_spawn_heat[s] *= 0.84
+    }
+
+    let p = w.player.pos
+    let pvel = w.player_move_vel
+    let pspeed = pvel.len()
+    let pdir = if pspeed > 20.0 { pvel.scale(1.0 / pspeed) } else { w.player.facing }
+
+    let q_x_side: i32 = if p.x < width * 0.5 { 2i32 } else { 3i32 }
+    let q_y_side: i32 = if p.y < height * 0.5 { 0i32 } else { 1i32 }
+
+    // 30% base own-quadrant / rear flank chance, ramping up to 70% if camping a quadrant or corner!
+    let rear_chance = std.f32.clamp(0.30 + w.camp_heat * 0.40, 0.30, 0.72)
+    let is_rear_flank = w.next_rand_float() < rear_chance
+
+    let best_pos = w.sample_clear_edge(q_x_side, is_rear_flank)
+    let best_side: i32 = q_x_side
+    let best_score: f32 = -1.0e9
+    let eff_min_dist: f32 = if is_rear_flank { std.f32.min(min_dist, 115.0) } else { min_dist }
 
     for _ in 0u64..20u64 {
-        let side = (w.next_rand_float() * 4.0).to_i32() % 4i32
-        let u = 0.06 + w.next_rand_float() * 0.88
-        let cand = sample_edge(width, height, off, side, u)
-        let dist_player = cand.sub(w.player.pos).len()
-
-        let min_npc_dist: f32 = 1.0e6
-        for existing in w.npcs {
-            min_npc_dist = std.f32.min(min_npc_dist, cand.sub(existing.pos).len())
+        let side: i32 = if is_rear_flank {
+            if w.next_rand_float() < 0.5 { q_x_side } else { q_y_side }
+        } else {
+            (w.next_rand_float() * 4.0).to_i32() % 4i32
+        }
+        let cand = w.sample_clear_edge(side, is_rear_flank)
+        let to_cand = cand.sub(p)
+        let dist_player = to_cand.len()
+        if dist_player < eff_min_dist {
+            continue
         }
 
-        let sc = dist_player + std.f32.min(min_npc_dist, 140.0) * 0.85
-        if dist_player >= min_dist && min_npc_dist >= 72.0 {
-            best_pos = cand
-            best_side = side
-            break
+        let min_other_sq: f32 = 1.0e12
+        let npc_len = w.npcs.len()
+        let stride: u64 = if npc_len > 48 { npc_len / 24 } else { 1 }
+        let idx: u64 = 0
+        while idx < npc_len {
+            let d_sq = cand.sub(w.npcs[idx].pos).len_sq()
+            if d_sq < min_other_sq { min_other_sq = d_sq }
+            idx += stride
         }
+        for tg in w.spawn_telegraphs {
+            let d_sq = cand.sub(tg.pos).len_sq()
+            if d_sq < min_other_sq { min_other_sq = d_sq }
+        }
+        let min_npc_dist = std.f32.sqrt(min_other_sq)
+        let spacing_bonus = std.f32.min(min_npc_dist, 120.0) * 0.70
+        let side_penalty = w.side_spawn_heat[side.to_u64()] * 95.0
+
+        let sc: f32 = if is_rear_flank {
+            // Prefer own-quadrant borders & behind the player's movement vector (fairly telegraphed!)
+            let dir_cand = safe_normalize(to_cand, vec2(1.0, 0.0))
+            let rear_align = -dir_cand.dot(pdir)
+            let dist_fit = -std.f32.abs(dist_player - 205.0) * 0.55
+            dist_fit + rear_align * 85.0 + spacing_bonus - side_penalty * 0.65
+        } else {
+            // Balanced wrap-around distance sweet spot (~300u) instead of maximizing distance!
+            let dist_fit = -std.f32.abs(dist_player - 300.0) * 0.42
+            dist_fit + spacing_bonus - side_penalty
+        }
+
         if sc > best_score {
             best_score = sc
             best_pos = cand
@@ -2108,19 +2434,41 @@ pub fn ArenaWorld.spawn_wave_npc(mut w: ArenaWorld) {
         }
     }
 
-    w.spawn_npc_at(best_pos, -1.0)
+    w.side_spawn_heat[best_side.to_u64()] += 1.0
 
-    if w.score >= 10u32 && w.npcs.len().to_i32() < allowed_now && w.next_rand_float() < w.config.pair_chance {
+    let archetype = w.pick_wave_archetype()
+    let role = w.pick_wave_role(archetype, is_rear_flank)
+    let best_dist = best_pos.sub(p).len()
+    let urgent_flank = is_rear_flank || best_dist < 335.0
+
+    // ALWAYS telegraph every incoming wave spawn cleanly on the perimeter!
+    w.queue_spawn_telegraph(best_pos, best_side, archetype, role, urgent_flank, best_dist)
+
+    let after_total = (w.npcs.len() + w.spawn_telegraphs.len()).to_i32()
+    let can_pair = (w.config.max_active_npcs <= 0i32 || after_total < w.config.max_active_npcs) && after_total < 512i32
+    if w.score >= 10u32 && can_pair && w.next_rand_float() < w.config.pair_chance {
         let edge_tan = if best_side == 0i32 || best_side == 1i32 { vec2(1.0, 0.0) } else { vec2(0.0, 1.0) }
         let sign: f32 = if w.next_rand_float() < 0.5 { -1.0 } else { 1.0 }
+        let clo = edge_clear_min(best_side)
+        let chi = edge_clear_max(best_side)
         let pair_pos = best_pos.add(edge_tan.scale(sign * 48.0))
         if best_side == 0i32 || best_side == 1i32 {
-            pair_pos.x = std.f32.clamp(pair_pos.x, 20.0, width - 20.0)
+            pair_pos.x = std.f32.clamp(pair_pos.x, clo, chi)
         } else {
-            pair_pos.y = std.f32.clamp(pair_pos.y, 20.0, height - 20.0)
+            pair_pos.y = std.f32.clamp(pair_pos.y, clo, chi)
         }
-        if pair_pos.sub(w.player.pos).len() >= min_dist * 0.85 {
-            w.spawn_npc_at(pair_pos, -1.0)
+        if !is_spawn_edge_clear(pair_pos, best_side) {
+            pair_pos = best_pos.add(edge_tan.scale(-sign * 48.0))
+            if best_side == 0i32 || best_side == 1i32 {
+                pair_pos.x = std.f32.clamp(pair_pos.x, clo, chi)
+            } else {
+                pair_pos.y = std.f32.clamp(pair_pos.y, clo, chi)
+            }
+        }
+        let pair_dist = pair_pos.sub(p).len()
+        if is_spawn_edge_clear(pair_pos, best_side) && pair_dist >= eff_min_dist * 0.85 {
+            let pair_role = w.pick_wave_role(NpcArchetype.Normal, is_rear_flank)
+            w.queue_spawn_telegraph(pair_pos, best_side, NpcArchetype.Normal, pair_role, urgent_flank || pair_dist < 335.0, pair_dist)
         }
     }
 }
@@ -2148,6 +2496,7 @@ pub fn ArenaWorld.update_player(mut w: ArenaWorld, dt: f32, input: InputState) {
     w.player.cast_anim_timer = std.f32.max(0.0, w.player.cast_anim_timer - dt)
     w.player.q_muzzle_timer = std.f32.max(0.0, w.player.q_muzzle_timer - dt)
     w.player.q_buffer_timer = std.f32.max(0.0, w.player.q_buffer_timer - dt)
+    w.player_flash_lag = std.f32.max(0.0, w.player_flash_lag - dt)
     w.player.cooldown_deny_quiet_timer = std.f32.max(0.0, w.player.cooldown_deny_quiet_timer - dt)
     w.player.move_marker_timer = std.f32.max(0.0, w.player.move_marker_timer - dt)
     w.player.flash_ghost_timer = std.f32.max(0.0, w.player.flash_ghost_timer - dt)
@@ -2192,6 +2541,7 @@ pub fn ArenaWorld.update_player(mut w: ArenaWorld, dt: f32, input: InputState) {
         w.player.has_move_target = false
         w.player.move_target = w.player.pos
         w.player.move_marker_timer = 0.0
+        w.player_move_vel = vec2(0.0, 0.0)
     } else if has_wasd {
         w.player.has_move_target = false
         w.player.move_target = w.player.pos
@@ -2287,8 +2637,34 @@ pub fn ArenaWorld.update_player(mut w: ArenaWorld, dt: f32, input: InputState) {
 
     let p_clamped = w.clamp_to_arena(w.player.pos, w.player.radius)
     w.player.pos = p_clamped
-    let walked_now = p_clamped.sub(walk_start).len()
+    let walk_delta = p_clamped.sub(walk_start)
+    let walked_now = walk_delta.len()
     w.distance_units += walked_now
+
+    // Smoothed walk-only velocity for Pac-Man Pinky/Inky pursuit (immune to Q facing & E/F teleports!)
+    if dt > 1.0e-5 {
+        let inst_vel = walk_delta.scale(1.0 / dt)
+        let smooth_a = 1.0 - std.f32.exp(-dt / 0.14)
+        w.player_move_vel = w.player_move_vel.lerp(inst_vel, smooth_a)
+    }
+
+    // Track quadrant/corner camping heat so rear/own-quadrant flank spawns break safe corners
+    let cur_quad = quadrant_of_pos(p_clamped, w.config.width, w.config.height)
+    let anchor_dist = p_clamped.sub(w.camp_anchor_pos).len()
+    let near_edge = p_clamped.x < 190.0 || p_clamped.x > w.config.width - 190.0 ||
+        p_clamped.y < 145.0 || p_clamped.y > w.config.height - 145.0
+    if cur_quad == w.last_player_quadrant && anchor_dist < 175.0 {
+        let rate: f32 = if near_edge { 0.34 } else { 0.20 }
+        w.camp_heat = std.f32.min(1.0, w.camp_heat + dt * rate)
+    } else {
+        w.last_player_quadrant = cur_quad
+        if anchor_dist >= 175.0 {
+            w.camp_anchor_pos = p_clamped
+        } else {
+            w.camp_anchor_pos = w.camp_anchor_pos.lerp(p_clamped, std.f32.min(1.0, dt * 3.5))
+        }
+        w.camp_heat = std.f32.max(0.0, w.camp_heat - dt * 0.42)
+    }
     let wet = w.is_water_wet_at(p_clamped)
     if walked_now > 0.01 && wet {
         w.player.water_step_accum += walked_now
@@ -2447,6 +2823,13 @@ priv fn vec_u32_contains(xs: Vec<u32>, target: u32) -> bool {
 
 pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
     let n_npcs = w.npcs.len()
+    let npc_hp: Vec<i32> = Vec.with_capacity(n_npcs)
+    for i in 0u64..n_npcs {
+        let h = w.npcs[i].hp.to_i32()
+        npc_hp.push(if h > 0i32 { h } else { 1i32 })
+    }
+    let npc_damaged: Vec<bool> = Vec.filled(n_npcs, false)
+    let npc_dmg_dir: Vec<Vec2> = Vec.filled(n_npcs, vec2(1.0, 0.0))
     let npc_killed: Vec<bool> = Vec.filled(n_npcs, false)
     let npc_hit_stop: Vec<bool> = Vec.filled(n_npcs, false)
     let npc_collateral: Vec<bool> = Vec.filled(n_npcs, false)
@@ -2530,15 +2913,21 @@ pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
                 let npc_i = w.npcs[i]
                 if vec_u32_contains(proj.hit_npc_ids, npc_i.id) { continue }
                 if segment_circle_hit(proj.prev_pos, proj.pos, npc_i.pos, proj.radius + npc_i.radius) {
-                    npc_killed[i] = true
-                    npc_hit_stop[i] = true
-                    npc_kill_dir[i] = dir
+                    npc_hp[i] -= 1i32
+                    npc_damaged[i] = true
+                    npc_dmg_dir[i] = dir
                     proj.hit_npc_ids.push(npc_i.id)
                     destroy = true
 
-                    if proj.is_bounce_shot {
-                        let bidx = PickupKind.BounceQ.to_u64()
-                        w.pickup_stats[bidx].bonus_kills += 1u32
+                    let primary_killed = npc_hp[i] <= 0i32
+                    if primary_killed {
+                        npc_killed[i] = true
+                        npc_hit_stop[i] = true
+                        npc_kill_dir[i] = dir
+                        if proj.is_bounce_shot {
+                            let bidx = PickupKind.BounceQ.to_u64()
+                            w.pickup_stats[bidx].bonus_kills += 1u32
+                        }
                     }
 
                     let hit_res = w.register_q_cast_hit(proj.q_cast_id)
@@ -2547,14 +2936,20 @@ pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
 
                     let splash_hits: Vec<u64> = []
                     for j in 0u64..n_npcs {
-                        if npc_killed[j] { continue }
+                        if j == i || npc_killed[j] { continue }
                         let npc_j = w.npcs[j]
                         let sr = w.config.q_splash_radius + npc_j.radius
                         let sd = npc_j.pos.sub(proj.pos)
                         if sd.len_sq() <= sr * sr {
-                            npc_killed[j] = true
-                            npc_hit_stop[j] = true
-                            npc_kill_dir[j] = safe_normalize(sd.add(dir.scale(18.0)), dir)
+                            let sdir = safe_normalize(sd.add(dir.scale(18.0)), dir)
+                            npc_hp[j] -= 1i32
+                            npc_damaged[j] = true
+                            npc_dmg_dir[j] = sdir
+                            if npc_hp[j] <= 0i32 {
+                                npc_killed[j] = true
+                                npc_hit_stop[j] = true
+                                npc_kill_dir[j] = sdir
+                            }
                             splash_hits.push(j)
                             if proj.is_water_bolt && w.lightning_arcs.len() < 48 {
                                 let aid = w.alloc_id()
@@ -2570,20 +2965,23 @@ pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
                     }
                     let is_collateral = !splash_hits.is_empty()
                     if is_collateral {
-                        npc_collateral[i] = true
-                        for j in splash_hits { npc_collateral[j] = true }
+                        if primary_killed { npc_collateral[i] = true }
+                        for j in splash_hits {
+                            if npc_killed[j] { npc_collateral[j] = true }
+                        }
                     }
 
                     let hit_flags: u8 =
                         (if w.is_double_score_active() { AUDIO_FLAG_OVERDRIVE_X2 } else { 0u8 }) |
                         (if proj.is_water_bolt { AUDIO_FLAG_ELECTRO_MODE } else { 0u8 })
                     let streak_step: i16 = (if w.skillshot_streak > 1u32 { w.skillshot_streak } else { 1u32 }).to_i16()
+                    let armor_pitch: f32 = if !primary_killed { 0.84 } else { 1.0 }
 
                     w.audio_cues.push(AudioCue {
                         kind: AudioCueKind.QHitmarker
                         pos: proj.pos
                         gain: 0.88
-                        pitch_scale: 1.0
+                        pitch_scale: armor_pitch
                         step_index: streak_step
                         flags: hit_flags
                     })
@@ -2629,8 +3027,8 @@ pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
                         w.audio_cues.push(AudioCue {
                             kind: AudioCueKind.ShortCircuitBlast
                             pos: proj.pos
-                            gain: 1.0
-                            pitch_scale: 1.0
+                            gain: if primary_killed { 1.0 } else { 0.82 }
+                            pitch_scale: armor_pitch
                             step_index: streak_step
                             flags: hit_flags
                         })
@@ -2640,14 +3038,14 @@ pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
                             prev_pos: proj.prev_pos
                             pos: proj.pos
                             dir
-                            radius: 22.0
-                            strength: if is_collateral { 1.85 } else { 1.50 }
+                            radius: if primary_killed { 22.0 } else { 18.0 }
+                            strength: if is_collateral { 1.85 } else if primary_killed { 1.50 } else { 1.25 }
                         })
                         w.audio_cues.push(AudioCue {
                             kind: AudioCueKind.FireballImpact
                             pos: proj.pos
-                            gain: 1.0
-                            pitch_scale: 1.0
+                            gain: if primary_killed { 1.0 } else { 0.84 }
+                            pitch_scale: armor_pitch
                             step_index: streak_step
                             flags: hit_flags
                         })
@@ -2660,6 +3058,7 @@ pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
                         let best_idx: i64 = -1i64
                         for k in 0u64..n_npcs {
                             if npc_killed[k] { continue }
+                            if vec_u32_contains(proj.hit_npc_ids, w.npcs[k].id) { continue }
                             let dv = w.npcs[k].pos.sub(npc_i.pos)
                             let d_sq = dv.len_sq()
                             if d_sq < best_dist_sq {
@@ -2745,7 +3144,14 @@ pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
             killed_hit_stop.push(npc_hit_stop[i])
             killed_collat.push(npc_collateral[i])
         } else {
-            surviving_npcs.push(w.npcs[i])
+            let surv = w.npcs[i]
+            if npc_damaged[i] {
+                let rem = if npc_hp[i] > 1i32 { npc_hp[i] } else { 1i32 }
+                surv.hp = rem.to_u8()
+                surv.hit_flash = 0.24
+                surv.pos = w.clamp_to_arena(surv.pos.add(npc_dmg_dir[i].scale(6.5)), surv.radius)
+            }
+            surviving_npcs.push(surv)
         }
     }
     w.npcs = move surviving_npcs
@@ -2759,48 +3165,214 @@ pub fn ArenaWorld.update_projectiles(mut w: ArenaWorld, dt: f32) {
 pub fn ArenaWorld.update_npcs(mut w: ArenaWorld, dt: f32) {
     let frost_mult: f32 = if w.buffs.slow_minions_timer > 0.0 { 0.55 } else { 1.0 }
     let n = w.npcs.len()
+    if n == 0 { return }
+
+    let width = w.config.width
+    let height = w.config.height
     let outer_pad = w.config.npc_spawn_offscreen + 20.0
+    let p = w.player.pos
+    let pvel = w.player_move_vel
+    let pspeed = pvel.len()
+    let pdir = if pspeed > 15.0 { pvel.scale(1.0 / pspeed) } else { vec2(0.0, 0.0) }
+    let flash_scale: f32 = if w.player_flash_lag > 0.0 {
+        1.0 - std.f32.clamp(w.player_flash_lag / 0.22, 0.0, 1.0)
+    } else {
+        1.0
+    }
+    let lead_scale = flash_scale * (if frost_mult < 0.99 { 0.50 } else { 1.0 })
+
+    // 1. O(N) Pre-pass: Build 20x12 spatial hash grid (48u cells) + find Inky Anchor (closest Tank/Blinky)!
+    let cell_head: [i32; 240] = [-1i32; 240]
+    let npc_next: Vec<i32> = Vec.filled(n, -1i32)
+
+    let anchor_pos = vec2(width * 0.5, height * 0.5)
+    let anchor_score: f32 = 1.0e12
+    let fallback_anchor = vec2(width * 0.5, height * 0.5)
+    let fallback_d: f32 = 1.0e12
+
+    for i in 0u64..n {
+        let pos = w.npcs[i].pos
+        let cx = std.f32.clamp(std.f32.floor(pos.x / 48.0), 0.0, 19.0).to_i32()
+        let cy = std.f32.clamp(std.f32.floor(pos.y / 48.0), 0.0, 11.0).to_i32()
+        let cell = (cy * 20i32 + cx).to_u64()
+        npc_next[i] = cell_head[cell]
+        cell_head[cell] = i.to_i32()
+
+        let d = pos.sub(p).len()
+        if d < fallback_d {
+            fallback_d = d
+            fallback_anchor = pos
+        }
+        let is_tank = w.npcs[i].archetype is .Tank
+        let is_blinky = w.npcs[i].role is .Blinky
+        if is_tank || is_blinky {
+            let weighted = if is_tank { d * 0.85 } else { d }
+            if weighted < anchor_score {
+                anchor_score = weighted
+                anchor_pos = pos
+            }
+        }
+    }
+    if anchor_score > 1.0e11 {
+        anchor_pos = fallback_anchor
+    }
+
+    let step_thresh: f32 = if n > 48 { 88.0 } else if n > 24 { 56.0 } else { 32.0 }
 
     for i in 0u64..n {
         let npc = w.npcs[i]
         let prev_pos = npc.pos
-        let desired = safe_normalize(w.player.pos.sub(npc.pos), npc.facing)
-
-        let sep = vec2(0.0, 0.0)
-        for j in 0u64..n {
-            if i == j { continue }
-            let other = w.npcs[j]
-            let diff = npc.pos.sub(other.pos)
-            let min_sep = (npc.radius + other.radius) * 1.15
-            let d_sq = diff.len_sq()
-            if d_sq > 1.0e-5 && d_sq < min_sep * min_sep {
-                let d = std.f32.sqrt(d_sq)
-                sep = sep.add(diff.scale((1.0 / d) * ((min_sep - d) / min_sep)))
-            }
+        let is_tank = npc.archetype is .Tank
+        if npc.hit_flash > 0.0 {
+            npc.hit_flash = std.f32.max(0.0, npc.hit_flash - dt)
         }
 
         npc.in_water = w.is_water_wet_at(npc.pos)
         let base_spd = if npc.in_water { npc.speed * w.config.water_npc_slow_mult } else { npc.speed }
-        let eff_speed = base_spd * frost_mult
+        let elroy_mult: f32 = if (npc.role is .Blinky) && !is_tank {
+            npc.ai_timer += dt
+            if npc.ai_timer > 12.0 || w.camp_heat > 0.55 {
+                let extra = if w.camp_heat > 0.55 { 0.09 } else { 0.08 }
+                1.0 + extra
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        }
+        let eff_speed = std.f32.min(base_spd * frost_mult * elroy_mult, w.config.player_speed * 0.84)
 
-        let move_dir = safe_normalize(desired.add(sep.scale(0.95)), desired)
+        let to_player = p.sub(npc.pos)
+        let d_player = to_player.len()
+        let dir_from_p = safe_normalize(npc.pos.sub(p), vec2(1.0, 0.0))
+        let fsign: f32 = if npc.flank_sign >= 0i8 { 1.0 } else { -1.0 }
+        let home_pt = quadrant_corner_pos(npc.home_quadrant, width, height)
+
+        // 2. Pac-Man Ghost Pursuit Role Target Computation
+        let role_target = p
+        match npc.role {
+            .Blinky => {
+                role_target = p
+            }
+            .Pinky => {
+                if pspeed > 15.0 && lead_scale > 0.01 {
+                    let t_lead = std.f32.clamp(d_player / std.f32.max(1.0, eff_speed + pspeed), 0.0, 0.70)
+                    let lead_len = std.f32.min(pspeed * t_lead, 155.0) * lead_scale
+                    let c_dot = dir_from_p.dot(pdir)
+                    let w_ahead: f32 = if c_dot > 0.35 {
+                        std.f32.clamp(1.0 - (c_dot - 0.35) / 0.65, 0.15, 1.0)
+                    } else {
+                        1.0
+                    }
+                    let perp = vec2(-pdir.y * fsign, pdir.x * fsign)
+                    let lat = 38.0 * std.f32.max(0.0, -c_dot) * lead_scale
+                    role_target = p.add(pdir.scale(lead_len * w_ahead)).add(perp.scale(lat))
+                }
+            }
+            .Inky => {
+                let pivot_t = std.f32.min(0.30, 75.0 / std.f32.max(pspeed, 1.0)) * lead_scale
+                let pivot = p.add(pvel.scale(pivot_t))
+                let w_vec = pivot.sub(anchor_pos)
+                let w_len = w_vec.len()
+                let arm = if w_len > 1.0e-3 {
+                    w_vec.scale(std.f32.clamp(w_len, 55.0, 175.0) / w_len)
+                } else {
+                    let perp = vec2(-dir_from_p.y * fsign, dir_from_p.x * fsign)
+                    perp.scale(100.0)
+                }
+                role_target = pivot.add(arm)
+            }
+            .Clyde => {
+                if npc.ai_shy {
+                    npc.ai_timer = std.f32.max(0.0, npc.ai_timer - dt)
+                    if d_player > 215.0 || npc.ai_timer <= 0.0 || d_player <= 72.0 {
+                        npc.ai_shy = false
+                    }
+                } else if d_player < 145.0 && d_player > 72.0 && n >= 2 {
+                    npc.ai_shy = true
+                    npc.ai_timer = 1.8
+                }
+                if npc.ai_shy {
+                    let tang = vec2(-dir_from_p.y * fsign, dir_from_p.x * fsign)
+                    let orbit_pt = p.add(tang.scale(150.0))
+                    role_target = home_pt.lerp(orbit_pt, 0.55)
+                } else {
+                    role_target = p
+                }
+            }
+        }
+
+        // Global Chase/Regroup (Scatter) wave: Blinkys & Tanks ignore Scatter (Cruise Elroy!)
+        if w.ai_scatter_active && !is_tank && !(npc.role is .Blinky) {
+            role_target = role_target.lerp(home_pt, 0.40)
+        }
+
+        // Anti-Orbit Commit Zone: <= 68u commits 100% directly to biting the player!
+        let alpha_tactic = smoothstep_f32(68.0, 165.0, d_player)
+        let blended_target = p.lerp(role_target, alpha_tactic)
+        let clamped_target = vec2(
+            std.f32.clamp(blended_target.x, 44.0, width - 44.0),
+            std.f32.clamp(blended_target.y, 44.0, height - 44.0)
+        )
+        let desired = safe_normalize(clamped_target.sub(npc.pos), npc.facing)
+
+        // 3. O(N) Spatial-Grid Neighbor Separation (3x3 cells)
+        let cx0 = std.f32.clamp(std.f32.floor(npc.pos.x / 48.0), 0.0, 19.0).to_i32()
+        let cy0 = std.f32.clamp(std.f32.floor(npc.pos.y / 48.0), 0.0, 11.0).to_i32()
+        let min_cx = if cx0 > 0i32 { cx0 - 1i32 } else { 0i32 }
+        let max_cx = if cx0 < 19i32 { cx0 + 1i32 } else { 19i32 }
+        let min_cy = if cy0 > 0i32 { cy0 - 1i32 } else { 0i32 }
+        let max_cy = if cy0 < 11i32 { cy0 + 1i32 } else { 11i32 }
+
+        let sep = vec2(0.0, 0.0)
+        let gy = min_cy
+        while gy <= max_cy {
+            let gx = min_cx
+            while gx <= max_cx {
+                let cur = cell_head[(gy * 20i32 + gx).to_u64()]
+                while cur >= 0i32 {
+                    let j = cur.to_u64()
+                    if j != i {
+                        let other = w.npcs[j]
+                        let diff = npc.pos.sub(other.pos)
+                        let min_sep = (npc.radius + other.radius) * 1.15
+                        let d_sq = diff.len_sq()
+                        if d_sq > 1.0e-5 && d_sq < min_sep * min_sep {
+                            let d = std.f32.sqrt(d_sq)
+                            sep = sep.add(diff.scale((1.0 / d) * ((min_sep - d) / min_sep)))
+                        }
+                    }
+                    cur = npc_next[j]
+                }
+                gx += 1i32
+            }
+            gy += 1i32
+        }
+
+        let sep_weight: f32 = if is_tank { 0.70 } else { 0.95 }
+        let move_dir = safe_normalize(desired.add(sep.scale(sep_weight)), desired)
         npc.vel = move_dir.scale(eff_speed)
         npc.pos = npc.pos.add(npc.vel.scale(dt))
-        npc.pos.x = std.f32.clamp(npc.pos.x, -outer_pad, w.config.width + outer_pad)
-        npc.pos.y = std.f32.clamp(npc.pos.y, -outer_pad, w.config.height + outer_pad)
-        npc.facing = safe_normalize(w.player.pos.sub(npc.pos), move_dir)
-        npc.anim_phase += dt * (if npc.in_water || frost_mult < 0.99 { 6.2 } else { 9.0 })
+        npc.pos.x = std.f32.clamp(npc.pos.x, -outer_pad, width + outer_pad)
+        npc.pos.y = std.f32.clamp(npc.pos.y, -outer_pad, height + outer_pad)
+        npc.facing = safe_normalize(p.sub(npc.pos), move_dir)
+        let anim_rate: f32 = if is_tank {
+            if npc.in_water || frost_mult < 0.99 { 4.4 } else { 6.2 }
+        } else {
+            if npc.in_water || frost_mult < 0.99 { 6.2 } else { 9.0 }
+        }
+        npc.anim_phase += dt * anim_rate
 
         npc.step_accum += eff_speed * dt
-        if npc.step_accum >= 32.0 {
+        if npc.step_accum >= step_thresh {
             npc.step_accum = 0.0
             w.events.push(VisualEvent {
                 kind: VisualEventKind.Footstep
                 prev_pos
                 pos: npc.pos
                 dir: move_dir.neg()
-                radius: 4.5
-                strength: 0.25
+                radius: if is_tank { 6.0 } else { 4.5 }
+                strength: if is_tank { 0.36 } else { 0.25 }
             })
         }
         w.npcs[i] = npc
@@ -2854,6 +3426,18 @@ pub fn ArenaWorld.step(mut w: ArenaWorld, dt: f32, input: InputState) {
     }
 
     w.survival_time += dt
+    if w.buffs.slow_minions_timer <= 0.0 {
+        w.ai_cycle_timer += dt
+        let phase_dur: f32 = if w.ai_scatter_active {
+            if w.current_game_phase() is .Late { 2.0 } else { 3.2 }
+        } else {
+            18.0
+        }
+        if w.ai_cycle_timer >= phase_dur {
+            w.ai_cycle_timer = 0.0
+            w.ai_scatter_active = !w.ai_scatter_active
+        }
+    }
     if !w.is_electro_coop() {
         w.update_water(dt)
     }
@@ -2863,6 +3447,7 @@ pub fn ArenaWorld.step(mut w: ArenaWorld, dt: f32, input: InputState) {
     w.update_dying_npcs(dt)
     w.update_lightning_arcs(dt)
     w.update_boss(dt)
+    w.update_spawn_telegraphs(dt)
     w.update_npcs(dt)
 
     if w.alive && w.auto_spawn && !w.boss.active && !w.victory {

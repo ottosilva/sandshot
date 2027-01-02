@@ -164,13 +164,17 @@ void main() {
         vec2 radial = (distC > 1e-4) ? (fromCenter / distC) : e.dir;
 
         if (e.kind == EV_FIREBALL_TRAIL) {
+            // Smooth swirling flame & smoke comet wake (zero sign() centerline split / hollow double-rail!)
             vec2 perp = vec2(-e.dir.y, e.dir.x);
-            float side = sign(dot(fromCenter, perp));
-            float gTight = exp(-(d * d) / (2.0 * (r * 0.48) * (r * 0.48)));
-            float gSmoke = exp(-(d * d) / (2.0 * (r * 0.85) * (r * 0.85)));
-            vel += (e.dir * 11.0 + perp * side * 5.2) * gTight * e.strength * fluidScale;
-            dye.rgb += vec3(1.65, 0.42, 0.06) * gTight * e.strength * 0.85;
-            dye.a   += (0.92 * gTight + 0.55 * gSmoke) * e.strength;
+            float lat = dot(fromCenter, perp) / max(r * 0.55, 1.0);
+            float smoothSide = lat * exp(-lat * lat * 0.70);
+            float swirl = sin(dot(arenaPos, e.dir) * 0.22 - uParams.time * 14.0) * 0.55;
+            float gCore  = exp(-(d * d) / (2.0 * (r * 0.46) * (r * 0.46)));
+            float gSmoke = exp(-(d * d) / (2.0 * (r * 0.84) * (r * 0.84)));
+            float injDt  = clamp(dtScale, 0.55, 1.35);
+            vel += (e.dir * 10.5 + perp * (smoothSide * 3.6 + swirl * 2.4)) * gCore * e.strength * fluidScale * injDt;
+            dye.rgb += vec3(2.25, 0.66, 0.10) * gCore * e.strength * injDt;
+            dye.a   += (0.98 * gCore + 0.58 * gSmoke) * e.strength * injDt;
         } else if (e.kind == EV_VOLLEY_TRAIL) {
             vel += e.dir * 16.0 * g * e.strength * fluidScale;
             dye.rgb += vec3(1.9, 0.96, 0.20) * g * e.strength;
@@ -199,10 +203,12 @@ void main() {
             dye.a   += 2.8 * (g + ring * 0.85) * e.strength;
         } else if (e.kind == EV_RICOCHET_TRAIL) {
             vec2 perp = vec2(-e.dir.y, e.dir.x);
-            float side = sign(dot(fromCenter, perp));
-            vel += (e.dir * 22.0 + perp * side * 8.0) * g * e.strength * fluidScale;
-            dye.rgb += vec3(0.48, 1.90, 3.0) * g * e.strength;
-            dye.a   += 1.15 * g * e.strength;
+            float lat = dot(fromCenter, perp) / max(r * 0.55, 1.0);
+            float smoothSide = lat * exp(-lat * lat * 0.70);
+            float injDt = clamp(dtScale, 0.55, 1.35);
+            vel += (e.dir * 18.0 + perp * smoothSide * 5.5) * g * e.strength * fluidScale * injDt;
+            dye.rgb += vec3(0.48, 1.90, 3.0) * g * e.strength * injDt;
+            dye.a   += 1.15 * g * e.strength * injDt;
         } else if (e.kind == EV_HEART_SPAWN) {
             float ring = exp(-pow((distC - r * 0.55) / (r * 0.32), 2.0));
             vel += radial * 12.0 * (g + ring * 0.4) * e.strength * fluidScale;
@@ -284,11 +290,13 @@ void main() {
         } else if (e.kind == EV_WATER_TRAIL) {
             // Crisp watery wake behind the Q pressurized water skillshot (zero black-smoke tint!)
             vec2 perp = vec2(-e.dir.y, e.dir.x);
-            float side = sign(dot(fromCenter, perp));
+            float lat = dot(fromCenter, perp) / max(r * 0.55, 1.0);
+            float smoothSide = lat * exp(-lat * lat * 0.70);
             float gTight = exp(-(d * d) / (2.0 * (r * 0.48) * (r * 0.48)));
-            vel += (e.dir * 12.0 + perp * side * 5.0) * gTight * e.strength * fluidScale;
-            dye.rgb += vec3(0.20, 0.92, 1.65) * gTight * e.strength * 0.65;
-            dye.a   += 0.08 * gTight * e.strength;
+            float injDt = clamp(dtScale, 0.55, 1.35);
+            vel += (e.dir * 11.5 + perp * smoothSide * 3.8) * gTight * e.strength * fluidScale * injDt;
+            dye.rgb += vec3(0.20, 0.92, 1.65) * gTight * e.strength * 0.65 * injDt;
+            dye.a   += 0.08 * gTight * e.strength * injDt;
         } else if (e.kind == EV_PICKUP_TREASURE || e.kind == EV_PICKUP_ATTACK ||
                    e.kind == EV_PICKUP_CONTROL || e.kind == EV_PICKUP_TEMPO) {
             // Enemy-death-style turbulent radial blast wave tinted cleanly per group (shared across both modes!)
