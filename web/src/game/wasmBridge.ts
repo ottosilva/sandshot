@@ -72,13 +72,17 @@ function finalizeInstance(instance: WebAssembly.Instance): BloodWasmRuntime {
   return rt;
 }
 
-export async function initBloodWasm(url = "./sandshot_game.wasm"): Promise<BloodWasmRuntime> {
+declare const __SANDSHOT_WASM_HASH__: string | undefined;
+
+export async function initBloodWasm(url?: string): Promise<BloodWasmRuntime> {
   if (cachedRuntime) return cachedRuntime;
   if (initPromise) return initPromise;
+  const wasmHash = typeof __SANDSHOT_WASM_HASH__ === "string" ? __SANDSHOT_WASM_HASH__ : "";
+  const resolvedUrl = url ?? (wasmHash ? `./sandshot_game.wasm?v=${wasmHash}` : "./sandshot_game.wasm");
   initPromise = (async () => {
-    const resp = await fetch(url);
+    const resp = await fetch(resolvedUrl, { cache: wasmHash ? "default" : "no-cache" });
     if (!resp.ok) {
-      throw new Error(`Failed to fetch Blood WASM core (${resp.status}): ${url}`);
+      throw new Error(`Failed to fetch Blood WASM core (${resp.status}): ${resolvedUrl}`);
     }
     const buf = await resp.arrayBuffer();
     const { instance } = await WebAssembly.instantiate(buf, {});
